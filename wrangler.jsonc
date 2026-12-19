@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // One Worker serves the original compiled frontend (public/) and a
+  // Base44-compatible API on the same paths the bundled SDK calls.
+  "name": "cap-vault",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // Browser navigations skip the Worker in SPA mode unless listed here.
+    "run_worker_first": ["/api/*", "/functions/*", "/parties/*", "/ws-user-apps/*", "/files/*"]
+  },
+  "vars": {
+    // The Base44 app id baked into the bundle; the API only answers for this id.
+    "APP_ID": "6ac421a97b16077abb520671"
+  },
+  "observability": { "enabled": true },
+
+  // Added in later phases (ids filled in once the Cloudflare account exists):
+  //   d1_databases: DB (Phase 3), r2_buckets: FILES (Phase 6),
+  //   durable_objects: CALL_ROOM (Phase 7), send_email: EMAIL (Phase 4), triggers.crons (Phase 5)
+
+  "env": {
+    "staging": {
+      "name": "cap-vault-staging",
+      "vars": { "APP_ID": "6ac421a97b16077abb520671" }
+    }
+  }
+}

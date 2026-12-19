@@ -1,0 +1,11 @@
+[
+  {
+    "name": "partner-api-url",
+    "description": "The copy still points linked websites at the original app (cap-vault.base44.app). Show this site's own endpoint instead.",
+    "file": "assets/index-.*\\.js$",
+    "find": "`https://cap-vault.base44.app/functions/siteBalanceApi`",
+    "replace": "(location.origin+`/functions/siteBalanceApi`)",
+    "expectCount": 1,
+    "required": true
+  }
+]

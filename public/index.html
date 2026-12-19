@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Citizen Vault (Copy)</title>
+    <meta name="description" content="A secure digital repository for citizens to access personal government identification, documentation, and capital balances through a unique encrypted verification system." />
+    <!-- The bundled Base44 SDK reads this; "off" stops its analytics heartbeats. -->
+    <meta name="base44-analytics" content="off" />
+    <link rel="icon" href="/icons/logo.png" />
+    <link rel="manifest" href="/manifest.json" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <meta name="apple-mobile-web-app-title" content="Citizen Vault (Copy)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Citizen Vault (Copy)" />
+    <meta property="og:site_name" content="Citizen Vault (Copy)" />
+    <meta property="og:description" content="A secure digital repository for citizens to access personal government identification, documentation, and capital balances through a unique encrypted verification system." />
+    <meta property="og:image" content="/icons/logo-og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      // Per-route titles, as Base44 served them.
+      (function () {
+        var site = "Citizen Vault (Copy)";
+        var titles = { "/login": "Login", "/register": "Register", "/forgot-password": "Forgot Password",
+          "/reset-password": "Reset Password", "/request": "Balance Request", "/signin": "Cap Sign In" };
+        function sync() {
+          var t = titles[location.pathname.replace(/\/+$/, "").toLowerCase()];
+          document.title = t ? t + " | " + site : site;
+        }
+        ["pushState", "replaceState"].forEach(function (k) {
+          var orig = history[k];
+          history[k] = function () { var r = orig.apply(this, arguments); try { sync(); } catch (e) {} return r; };
+        });
+        window.addEventListener("popstate", sync);
+        sync();
+      })();
+    </script>
+    <script type="module" crossorigin src="/assets/index-DzLh3DQ7.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-t1tdlHgE.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

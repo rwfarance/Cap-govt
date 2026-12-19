@@ -1,0 +1,11 @@
+node_modules/
+.wrangler/
+.dev.vars
+.dev.vars.*
+# Exported Base44 data holds personal information: never commit it.
+data/
+exports/
+*.ndjson
+*.csv
+test-results/
+playwright-report/
