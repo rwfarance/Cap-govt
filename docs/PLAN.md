@@ -1,5 +1,31 @@
 # Plan: Move "Citizen Vault (Copy)" from Base44 to Cloudflare
 
+## Decision: free forever (owner, 2026-12-19)
+
+The owner chose to run on Cloudflare's **free plans only, with no payment card**. This overrides anything below that assumes Workers Paid, a domain, email or R2.
+
+| Area | Free-forever choice | Why (Cloudflare Free-plan limit) |
+|---|---|---|
+| Hosting | Workers Free on `cap-vault.<subdomain>.workers.dev` | — |
+| Sign-in | **Google only**, through Better Auth's Google provider, with Base44-shaped endpoints. `/auth/login`, `/auth/register`, `/auth/verify-otp`, `/auth/resend-otp`, `/auth/reset-password-request` and `/auth/reset-password` answer 400 `{error:"Please use Continue with Google."}`. No lazy password migration. Imported users are matched by verified Google email (Base44 ids kept). | Password hashing doesn't fit in 10 ms of CPU per request |
+| Email | None: no domain, no email provider | Email Sending on Free reaches only verified addresses in the owner's account |
+| Files | **Workers KV** (1 GB, 25 MiB values) behind the same `/media/public/*` and `/media/private/*?exp=&sig=` URLs, in place of R2 | R2 needs a card on file |
+| Calls | `CallRoom` Durable Object on SQLite-backed storage (available on Free) | — |
+| Schedules | No Cron Trigger (assessments only by button, consolidated Q32 default) | — |
+| Budget | 100,000 requests/day. Chat polling (every 2 s, about 1,800/hour per open tab) is the main consumer. Keep every handler cheap: 10 ms CPU, 50 D1 queries per request. | Free daily request cap |
+
+**Upgrade path:** Workers Paid ($5/month) plus a domain can be switched on later without a rebuild. That turns email/password sign-in, OTP and reset emails, R2 and the lazy password migration back on.
+
+**Owner guide:** the setup steps are in the Claude Doc "Citizen Vault migration: your step-by-step setup".
+
+**Questions now moot:** Q2, Q6, Q7, Q9 and Q10 in the questions sheet (passwords and email).
+
+## Status (2026-12-19)
+
+- Pushed to GitHub: `rwfarance/Cap-govt` (`main`). The repository is public by the owner's choice; never commit exports, keys or secrets.
+- Done: Phases 1–2 and Phase 8 prep (mirrored frontend, Worker scaffold, specs in `docs/`, export scripts).
+- Waiting on the owner: Key answers in the questions sheet, a free Cloudflare account, a workers.dev subdomain, a Google OAuth client, the real-members app, CSV exports and the logo. The next build session starts at Phase 3.
+
 ## Context
 - **What exists:** `https://cap-govt.base44.app` (Base44 app id `6ac421a97b16077abb520671`, workspace on the **Free** plan). It is a member registry for the fictional "Cap Government":
   - member cards (13-digit member codes, PDF download, photo)
@@ -193,10 +219,9 @@ Reference material (MIT, read-only): `@base44/sdk@0.8.67` source for exact wire 
 - **Platform:** Workers Logs show no 5xx errors over 24 h of hypercare. The browser network log shows zero requests to `*.base44.*`.
 
 ## Costs
-- Workers Paid: $5/mo
-- Domain: about $10–15/yr
-- R2, D1 and email: free tiers are enough to start (Email Sending includes 3,000/mo on Paid)
-- Possibly Base44 Starter for one month (about $20) for the private-file export
+- **$0 under the free-forever decision** (Workers Free, D1, KV, Durable Objects).
+- Possibly Base44 Starter for one month (about $20) for the private-file export, if documents exceed the free integration credits.
+- If upgraded later: Workers Paid $5/mo plus a domain about $10–15/yr.
 
 ## Main risks
 - **Rebuilt business rules differ subtly:** mitigated by spec review, your answers and tests.
