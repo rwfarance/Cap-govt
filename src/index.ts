@@ -3,6 +3,7 @@ import type { AppEnv } from "./env";
 import { appRoutes } from "./compat/app";
 import { entityRoutes } from "./compat/entities";
 import { apiError, notMigrated } from "./compat/errors";
+import { declineRealtime } from "./compat/realtime";
 
 const app = new Hono<AppEnv>();
 
@@ -24,9 +25,11 @@ app.all("/api/apps/:appId/integration-endpoints/*", (c) => notMigrated(c, "File 
 app.all("/api/apps/:appId/actors/*", (c) => apiError(c, 503, "The call room is not available yet."));
 app.all("/functions/siteBalanceApi", (c) => notMigrated(c, "The balance API"));
 
-// Base44's realtime socket: declined (the chat already polls every 2 s).
+// Base44's realtime socket: declined politely (the chat already polls every 2 s).
+app.get("/ws-user-apps/socket.io/", declineRealtime);
 app.all("/ws-user-apps/*", (c) => c.body(null, 404));
 app.all("/parties/*", (c) => c.body(null, 404));
+app.all("/media/*", (c) => apiError(c, 404, "File not found"));
 app.all("/api/*", (c) => apiError(c, 404, "Not found"));
 
 // Everything else is the static frontend (SPA fallback handled by the assets config).
