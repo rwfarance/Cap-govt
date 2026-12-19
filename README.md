@@ -12,9 +12,10 @@ The full migration plan (phases, owners, risks) is in [`docs/PLAN.md`](docs/PLAN
 | Phase | State |
 |---|---|
 | 1. Frontend mirrored (`public/`) | Done: 7 files, partner-API URL patched to this site |
-| 1. Contract and behaviour specs (`docs/`) | Drafts in progress, then the owner reviews them |
+| 1. Contract and behaviour specs (`docs/`) | Done and cross-checked (`docs/specs/_coverage-review.md`). Waiting on the owner's answers to 119 questions, each with a default |
 | 2. Worker scaffold | Done: the UI runs locally, pixel-identical to Base44 on `/login` and `/signin`, with no requests to Base44 |
-| 3–7. Data, auth, functions, files, calls | Not started. API calls answer "not available yet" |
+| 3–7. Data, auth, functions, files, calls | Not started. API calls answer "not available yet". The realtime socket already declines correctly |
+| 8. Data export | Scripts ready in `scripts/export/` (the owner runs them); import checklist in `docs/specs/import.md` |
 
 ## Run locally
 
