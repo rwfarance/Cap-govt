@@ -2,11 +2,11 @@ import type { Context } from "hono";
 import type { AppEnv } from "../env";
 
 // Base44's realtime channel is socket.io over a WebSocket at /ws-user-apps/socket.io/.
-// Until live updates exist (contract.md 4.3 b), we decline the way socket.io
-// clients understand: open the Engine.IO session, then answer the namespace
-// CONNECT ("40") with CONNECT_ERROR ("44"). The client then destroys the socket
-// and never retries; the chat keeps working through its 2-second poll.
-// A 404 instead would make the client reconnect forever (contract.md 4.3 a).
+// This is the decided launch behaviour, contract.md 4.3 (a): open the Engine.IO
+// session, then answer the namespace CONNECT ("40") with CONNECT_ERROR ("44").
+// The client then destroys the socket and never retries; the chat keeps working
+// through its 2-second poll. A 404 instead would make it reconnect forever.
+// Live delivery (contract.md 4.3 b, a Durable Object hub) can replace this later.
 const DECLINE = JSON.stringify({ message: "Live updates are off; messages refresh every few seconds." });
 
 export function declineRealtime(c: Context<AppEnv>) {

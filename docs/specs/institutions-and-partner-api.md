@@ -1,5 +1,7 @@
 # Institutions, bank accounts and the partner balance API
 
+Reconciled with docs/specs/_coverage-review.md (conflicts I1, I8, I9, I14, I15, I16, I22; gaps M1, M3, M4, M9; fixes: none of W1–W5 concern this file).
+
 Backend spec for the Cloudflare rewrite of **Citizen Vault (Copy)**. It covers:
 
 - the `institutionAction` backend function (actions `list`, `create`, `balance`, `deposit`, `withdraw`)
@@ -20,7 +22,7 @@ We keep the compiled frontend as it is. The new Worker has to answer the same HT
 | **(medium)** | Strongly implied by the UI (copy text, which queries get invalidated, field names). |
 | **(low)** | A design choice we make because the UI gives no answer. It needs the owner's confirmation (see Open questions). |
 
-Open questions are numbered **Q1…Q27** across the whole document. Each one appears where it comes up and again in the list at the end (§8), together with what we will assume if there is no answer.
+Open questions are numbered **Q1…Q27** across the whole document. Each one appears where it comes up and again in the list at the end (§8), together with what we will assume if there is no answer. In §8 each question also names its number in the consolidated owner list (`docs/specs/_coverage-review.md` section 4), written "(= consolidated Qn)". The numbers in this file are unchanged.
 
 Nothing in this document came from the live Base44 app. No network requests were made.
 
@@ -119,9 +121,26 @@ Clients never write `InstitutionEntry` directly. Only the server does.
 | `last_used` | ISO date-time or empty | **server only** (siteBalanceApi) | `` e.last_used?`last used `+py(new Date(e.last_used)):`never used` `` **(high)** |
 | `created_date` + built-ins | | server | sorted `-created_date`, `limit:100` |
 
-### 2.4 Server-only table (not an entity): member holdings — proposed
+### 2.4 Server-only table (not an entity): member holdings — decided
 
-`institution_holdings(member_id, institution_id, amount_cents, updated_at)` with primary key `(member_id, institution_id)`. It records how much each member has put into each institution, so withdrawals can be limited to that amount (see Q1–Q3). **(low)**
+`institution_holdings(member_id, institution_id, amount_cents, updated_at)` with primary key `(member_id, institution_id)`. It records how much each member has put into each institution, so withdrawals can be limited to that amount (see Q1–Q3). **(low: our design, since nothing in the bundle tracks holdings)**
+
+**Decision (review I9):** this is a **real table**, not a figure derived from `institution_entries` grouped by member and institution (the alternative data-model T14 had proposed). The reason: a guarded update needs one row to test, and a sum over ledger lines cannot be guarded inside the same D1 batch as the transfer. data-model 6 adds the table (review M3 b):
+
+~~~sql
+CREATE TABLE institution_holdings (
+  member_id      TEXT NOT NULL REFERENCES members(id),
+  institution_id TEXT NOT NULL REFERENCES institutions(id),
+  amount_cents   INTEGER NOT NULL DEFAULT 0 CHECK (amount_cents >= 0),
+  updated_at     TEXT NOT NULL,
+  PRIMARY KEY (member_id, institution_id)
+);
+~~~
+
+- **Deposit:** `INSERT … ON CONFLICT(member_id, institution_id) DO UPDATE SET amount_cents = amount_cents + excluded.amount_cents, updated_at = excluded.updated_at`.
+- **Withdraw:** `UPDATE institution_holdings SET amount_cents = amount_cents - ?, updated_at = ? WHERE member_id = ? AND institution_id = ?`. The "enough holding" test is left to the `CHECK`, not put in the `WHERE` clause (see the next point).
+- **Why the `CHECK`:** in a D1 batch, an `UPDATE` whose `WHERE` matches 0 rows does not fail. A test in the `WHERE` clause (`… AND amount_cents >= ?`) would therefore not stop the rest of the batch, and the member would still be credited. The guard is the `CHECK (amount_cents >= 0)` instead: a decrement below 0 raises a constraint error, D1 rolls back the whole batch, and the Worker answers 409. The Worker also reads the holding before the batch, so it can give the precise message of §4 `withdraw` step 4 and refuse a member who has no row at all. Holdings rows are never deleted, so a row seen in that read is still there when the batch runs. The `CHECK` only comes into play when two requests race. **(medium)**
+- **Import (back-fill):** the table is filled once, when the Base44 data is imported. For every imported `InstitutionEntry` that names a member and is a member deposit (`funding`) or withdrawal (`spending`), add its `amount` to that member's holding in that institution. Skip `adjustment` lines. Also skip fee credits to the treasury, which name a member too but are not deposits; how to tell them apart in the export is known only once we see it (§9). If a total comes out below 0, store 0. After the import, the table is the only source of truth and is never rebuilt from entries. If the export's lines carry no member link (see §9), every holding starts at 0, and members cannot withdraw deposits made on Base44. In that case we send the owner the list of institutions that hold money. This step belongs in the import checklist (review M9). **(low)**
 
 **Money:** store all amounts as integer cents in D1 and return them as numbers with 2 decimals. The UI always formats with 2 decimals (`fy` = `toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})`, `function fy(` at bundle @460516), and every amount input uses `step:"0.01"`.
 
@@ -143,7 +162,7 @@ Header: "Your accounts, in one place." / "Deposit your capital into a chartered 
 3. Each institution is drawn as a card (`oE`) with `name`, `institution_code`, **"Held"** `fy(e.balance)`, an amount input ("Amount in CAP", `type=number min=0 step=0.01`), and **Deposit** / **Withdraw** buttons. Both buttons are disabled while the amount is empty or a request is running (`disabled:!!i||!n`).
 4. Empty states: "No institutions are chartered yet." and, when the user has no Member record, "Open your member card to hold an account." Loading text: "Opening your accounts…".
 5. **"Held" is ambiguous (Q1).** The number is whatever `balance` the list returns. Admins can read the entity directly, so for them it is the institution's total. For members it depends on whether the `Institution` entity is readable to them:
-   - **Option A (our default, low):** `Institution` is admin-only to read. Members therefore always get the `list` action, which returns **the member's own holding** in `balance`. That makes "Held" mean "your money in this account", and institution totals stay private.
+   - **Option A (our default, medium):** `Institution` is admin-only to read. Members therefore always get the `list` action, which returns **the member's own holding** in `balance`. That makes "Held" mean "your money in this account", and institution totals stay private. All specs now assume this option (review I1, consolidated Q98). Two clues support it. The tab is titled "Your accounts, in one place." (bundle @573197 `` e===`bank`?`Your accounts, in one place.` ``). And the screen reads the entity first and calls the function only when it gets an empty list (bundle @553394 `` return e.length?e:(await Z.functions.invoke(`institutionAction`,{action:`list`})).data.institutions||[] ``), which suggests that members could not read the entity.
    - **Option B:** everyone can read `Institution`, so "Held" shows the institution's total. The UI then never calls the `list` action.
 
 ### 3.2 Institutions (Charters) tab (admins only), component `aE` (bundle @549712)
@@ -168,7 +187,7 @@ Header: "Charters of the Cap." / "Schools, agencies, banks, and the Cap Governme
 |---|---|---|
 | `Institution` | admins: all records. Other signed-in users: Option A → empty page (200); Option B → all records | **refused for everyone**. All changes go through `institutionAction`, so a ledger line is always written. `403 {message}` |
 | `InstitutionEntry` | admins only; others get an empty page (200) | refused for everyone (server-only) |
-| `TrustedSite` | admins only; others get an empty page (200). **The key is readable**, see §6 | admins only. Field rules in §5 |
+| `TrustedSite` | admins only; others get an empty page (200). **The key is readable** (decrypted for admins), see §7.1 | admins only. Field rules in §5 (update: `status` only) |
 
 ---
 
@@ -182,7 +201,15 @@ async function c(i){a(i),s(``);try{await Z.functions.invoke(`institutionAction`,
 … onClick:()=>c(`deposit`) … onClick:()=>c(`withdraw`)
 ~~~
 
-An unknown `action` → `400 {"error":"Unknown action."}`. **(low; our wording)**
+An unknown `action` → `400 {"error":"Unknown action"}`, the same text as contract 6.3, from the one shared helper that every function uses (review I22). **(low; our wording)**
+
+**Status codes (review I15):** `400` for malformed or invalid input (a bad amount, an unknown `kind`, a missing field). `409` when the money is not there: not enough CAP, not enough holding, or an institution that cannot pay out. Any non-2xx status shows the same red text in the UI, so only the body text matters to users.
+
+**Money input rule (review I14)** for `balance`, `deposit` and `withdraw`, and the same for the partner API in §6. Trim the string, then it must match `^-?\d+(\.\d{1,2})?$`. Convert it to integer cents from the digits (`"12.5"` → 1250), never by multiplying a float. The cents must fit in a safe integer (`Number.isSafeInteger`). Anything else is refused with `400 {"error":"Enter an amount in CAP with at most two decimals, for example 25 or 25.50."}` and nothing is changed. Values are **never rounded**. Rounding `1.005` silently would move a different amount from the one typed. **(medium; the rule is shared with balances 0.4 rule 4 and data-model 2.2)**
+
+- This matters most on the Bank tab. Deposit and Withdraw are button clicks on a controlled input, not a form submit, so the browser never applies `step=0.01` or `min=0`, and `"1.005"` or `"-5"` can arrive as typed: `` value:n,onChange:e=>r(e.target.value),type:`number`,min:`0`,step:`0.01`,placeholder:`Amount in CAP` `` (bundle @552515) and `` onClick:()=>c(`deposit`) ``. **(high)**
+- The Charters "Set balance" form is a real submit (`` name:`balance`,type:`number`,step:`0.01`,defaultValue:e.balance,required:!0 ``, bundle @545252), so there the browser already blocks a third decimal. The server checks anyway.
+- A number input also accepts `.5` and `1e3`, and the browser sends them as typed. The strict rule refuses both with the 400 above. That is the intended cost of one shared rule. **(medium)**
 
 ### `institutionAction.list`
 
@@ -247,7 +274,7 @@ An unknown `action` → `400 {"error":"Unknown action."}`. **(low; our wording)*
 - **Behaviour (inferred):**
   1. Admin only, else `403`. **(high for the gate)**
   2. Find the institution, else `404 {"error":"Institution not found."}`.
-  3. Turn `balance` into a number. Reject if empty, not a number or not finite (`400`), and round to cents. Negative values are refused (`400`). **(low, Q7)**
+  3. Parse `balance` with the money input rule above (`400` if empty or not in the strict format; never rounded). **(medium, review I14)** Negative values are refused (`400`). **(low, Q7)**
   4. `delta = new − old`. In **one D1 transaction (batch)**: update `Institution.balance`, then, if `delta ≠ 0`, insert an `InstitutionEntry {institution_id, institution_name, kind:'adjustment', amount:delta, balance_after:new, note}`. **(medium)**
   5. Members' holdings are not touched (see Q3).
 - **Who may call it:** admins only.
@@ -277,9 +304,9 @@ An unknown `action` → `400 {"error":"Unknown action."}`. **(low; our wording)*
 - **Behaviour (inferred):**
   1. Signed in (`401`). Has a Member record, else `400 {"error":"Open your member card to hold an account."}` (reusing the UI's own wording). **(high for the requirement)**
   2. The institution exists (`404`).
-  3. `amount` is a number, finite, **> 0**, rounded to cents (`400`). **(high that it must be positive; the input has min 0 and the copy says "Move capital into")**
+  3. `amount` passes the money input rule above and is **> 0** in cents (`400` otherwise; never rounded, review I14). **(high that it must be positive; the input has min 0 and the copy says "Move capital into". Medium for the strict format)**
   4. `Member.balance ≥ amount`, else `409 {"error":"You do not have enough CAP for that deposit."}`. **(medium; wording ours)**
-  5. In **one D1 batch** using guarded updates (`… SET balance = balance - ? WHERE id = ? AND balance >= ?`, and stop if 0 rows changed), so two clicks at once cannot overdraw:
+  5. In **one D1 batch**, guarded so that two clicks at once cannot overdraw. A `… WHERE id = ? AND balance >= ?` guard that matches 0 rows does not stop a D1 batch by itself. The guard is therefore a `CHECK (balance_cents >= 0)` on the column, with the test kept out of the `WHERE` clause, as §2.4 does for holdings (consolidated Q35: no balance may go below zero). A failed guard rolls the whole batch back, so nothing is written. The batch:
      - `Member.balance −= amount`
      - `Institution.balance += amount`
      - `institution_holdings(member, institution) += amount` **(low, Q1/Q2)**
@@ -325,6 +352,8 @@ The UI shows the government record as "Government treasury", and the admin "Tran
 
 If no government institution exists yet, create one named "Cap Government" the first time a fee is paid. **(low)** The fee actions themselves are covered in the portalAction and chat specs. Q12 and Q13 cover the assessment and the welcome grant.
 
+**One shared "charge fee" helper (review M1, M4).** Every fee goes through one helper, so all fees behave the same: membership `orderCard` (12.3), `renew` (12.6), `accrue` and `assess` (12.7, 12.8), and chat `create`, `view` (stage pass), `promote` and `boost`. In one D1 batch the helper debits the member and writes the member's `LedgerEntry`. Its `kind` is chosen by the calling spec; any value other than `tax`/`renewal`/`adjustment` shows as "Charge" (`` _y[e.kind]||`Charge` ``). In the same batch it credits the government institution, creating it first if it is missing, and writes one `InstitutionEntry {kind:'funding', member_id: <payer>}`. For assessments this means **one `InstitutionEntry` per member per collection**, not one line per run (review M4, recommended option). The Charters history shows only the 8 newest lines (`` InstitutionEntry.list({sort:`-created_date`,limit:8}) ``, bundle @549992). A fee line never changes `institution_holdings`: a fee is not a deposit, so it cannot be withdrawn. **(medium)**
+
 ---
 
 ## 5. Linked websites screen (`TrustedSite` entity operations)
@@ -341,7 +370,7 @@ These operations are plain entity calls, not a backend function, so the entity e
 - **Request:** `GET /api/apps/{appId}/entities/TrustedSite/v2/list?limit=100&sort=-created_date`
 - **Response used by UI:** `.items[]`. For each item: `id`, `name`, `status` ("Active"/"Paused" badge), `website_url`, `api_key` (shown on "Show key" and copied by "Copy key"), `request_count`, `last_used`.
 - **UI error handling:** none. A failed load shows an empty list ("No websites linked yet…").
-- **Behaviour:** admins get all records with **the full `api_key`**. The UI needs the plaintext key: `` i?e.api_key:`cap_`+`•`.repeat(18) `` and `navigator.clipboard.writeText(e.api_key)`. **(high)** Non-admins get `{items:[],next_cursor:null}`. The key must never be shown to a non-admin.
+- **Behaviour:** admins get all records with **the full `api_key`**, decrypted from `api_key_enc` (§7.1). The UI needs the plaintext key: `` i?e.api_key:`cap_`+`•`.repeat(18) `` and `navigator.clipboard.writeText(e.api_key)`. **(high)** Non-admins get `{items:[],next_cursor:null}`. The key must never be shown to a non-admin.
 - **Who may call it:** admins only.
 - **Evidence:** bundle @539620 `` (await Z.entities.TrustedSite.list({sort:`-created_date`,limit:100})).items ``.
 
@@ -366,7 +395,7 @@ These operations are plain entity calls, not a backend function, so the entity e
   1. Admin only, else `403 {message:"Only administrators can link websites."}`. **(high for the gate)**
   2. Check again on the server: `name` trimmed, 1–80 characters. `website_url` parses, uses http/https, and is stored as `new URL(x).origin` (≤ 300). `api_key` matches `^cap_[0-9a-f]{48}$` and is unique, else `422 {message}`. **(medium)**
   3. Force `status:'active'`, `request_count:0`, `last_used:null`, whatever the client sent. **(medium)**
-  4. Store the key as described in §7.1 (a hash for lookup, plus the plaintext encrypted so the Show/Copy key buttons keep working).
+  4. Store the key as described in §7.1: `api_key_sha256` for lookup and uniqueness, plus `api_key_enc` (the key encrypted) so the Show/Copy key buttons keep working. The plaintext is never stored (review I8).
   5. The same origin may be linked more than once, which makes swapping keys easy: add a new one, then revoke the old one. **(low)**
 - **Side effects:** a new `TrustedSite` record. From then on the partner API accepts that key from that origin.
 - **Evidence:**
@@ -381,8 +410,11 @@ These operations are plain entity calls, not a backend function, so the entity e
 - **Request:** `PUT …/entities/TrustedSite/{id}` with body `{ "status": "paused" }` or `{ "status": "active" }`. Nothing else is sent.
 - **Response used by UI:** none. The list is refetched.
 - **UI error handling:** `e.response?.data?.error||e.message`, shown under the form at the top.
-- **Behaviour:** admin only. Accept `status` ∈ {`active`,`paused`}. **Refuse changes to `api_key`, `request_count` and `last_used`** (`403 {message}`); only the server sets these. **(medium)** The change takes effect on the next partner call. Do not cache key look-ups, or clear the cache on every change.
-- **Evidence:** bundle @542016 `` Z.entities.TrustedSite.update(e.id,{status:e.status===`active`?`paused`:`active`}) ``.
+- **Behaviour:** admin only. **An update may change `status` only** (review I16; contract E11 and data-model 7.3 say the same). **(high that the bundle sends nothing else; medium for refusing the rest)**
+  - `status` must be `active` or `paused`. If it is missing or has any other value, answer `400 {message}`.
+  - Any other field in the body is refused with `403 {"message":"Only the status of a linked website can be changed."}`, and nothing is saved. This covers `name`, `website_url`, `api_key`, `request_count`, `last_used` and the built-ins. Only the server sets `request_count` and `last_used`. `name`, `website_url` and the key are fixed once created. To rename a site, move it to another address or rotate its key, add a new site and revoke the old one.
+  - The change takes effect on the next partner call. Do not cache key look-ups, or clear the cache on every change.
+- **Evidence:** bundle @542016 `` Z.entities.TrustedSite.update(e.id,{status:e.status===`active`?`paused`:`active`}) ``. This is the only `TrustedSite.update` call in the bundle.
 
 ### `TrustedSite.delete` ("Revoke")
 
@@ -399,7 +431,7 @@ These operations are plain entity calls, not a backend function, so the entity e
 ### `siteBalanceApi` (POST `/functions/siteBalanceApi`)
 
 - **Called from:** **outside websites**, not from this app. The only trace in the bundle is the developer instructions on the Linked sites page. The server code is not in the bundle, so everything below is inferred from those instructions and from the UI fields above.
-- **Endpoint:** `POST <app origin>/functions/siteBalanceApi`. The page shows `` var ZT=(location.origin+`/functions/siteBalanceApi`) `` (bundle @539230). The original bundle pointed at the old Base44 host, and `scripts/patches.json` ("partner-api-url") rewrites it to the current origin. The Worker already has a placeholder route `app.all("/functions/siteBalanceApi", …)` in `src/index.ts`. This path is **not** under `/api/apps/...` and does not use the user's sign-in token. **(high)**
+- **Endpoint:** `POST <app origin>/functions/siteBalanceApi`. The page shows `` var ZT=(location.origin+`/functions/siteBalanceApi`) `` (bundle @539230). The original bundle pointed at the old Base44 host, and `scripts/patches.json` ("partner-api-url") rewrites it to the current origin. The Worker already has a placeholder route `app.all("/functions/siteBalanceApi", …)` in `src/index.ts`. This path is **not** under `/api/apps/...` and does not use the user's sign-in token. **(high)** `/functions/*` is in the Worker's `run_worker_first` list, together with `/api/*`, `/media/*`, `/ws-user-apps/*` and `/parties/*`. The SPA fallback therefore never answers a partner POST or preflight with `index.html`.
 - **Request (as documented to developers):**
   ~~~text
   POST ${ZT}
@@ -414,14 +446,16 @@ These operations are plain entity calls, not a backend function, so the entity e
   |---|---|---|
   | header `x-api-key` | `cap_` + 48 hex | Required. Header names are case-insensitive. **(high)** |
   | `member_code` | string (a JSON number is also accepted) | Strip non-digits; must then be exactly 13 digits. Other screens clean member numbers the same way: ``` .replace(/\D/g,``).slice(0,13) ``` and "Enter the 13-digit member number." (bundle @619870, @637569). **(medium)** |
-  | `change` | number (a numeric string is also accepted) | Optional. Signed amount to add; rounded to cents. **(high for meaning)** |
-  | `balance` | number (a numeric string is also accepted) | Optional. New absolute balance; rounded to cents. **(high for meaning)** |
+  | `change` | number (a numeric string is also accepted) | Optional. Signed amount to add. Parsed with the strict money rule (below), **never rounded**. **(high for meaning; medium for the format, review I14)** |
+  | `balance` | number (a numeric string is also accepted) | Optional. New absolute balance. Same strict parsing, never rounded. **(high for meaning; medium for the format, review I14)** |
   | `note` | string | Optional. Trimmed and capped at 300 characters, the same limit as the other "reason" boxes in the app. **(low)** |
+
+  **Amount parsing (review I14), the same rule as §4.** A JSON number is first turned into text with `String(value)`, so `-25` becomes `"-25"` and `25.5` becomes `"25.5"`. A string is trimmed. Either way the text must match `^-?\d+(\.\d{1,2})?$`, and it is converted to integer cents from the digits, never by multiplying a float. Anything else gets `400 {"ok":false,"error":"Amounts must be numbers with at most two decimals."}` and nothing changes. A field that is missing or `null` counts as not given. **(low)** Refused examples: `1.005`, `"1e3"`, `".5"`, `"+5"`, `"abc"`, `true`, and a float that prints with an exponent or extra digits (`1e21`, `0.30000000000000004`). A partner that rounds before sending is never surprised, and a partner that sends `1.005` learns at once that its value was not used.
 
 - **Behaviour (inferred, in order):**
   1. **CORS preflight** (`OPTIONS`). Browsers always send one, because `x-api-key` is a custom header. A preflight carries no key, so the server can only check whether the `Origin` equals the `website_url` of **some active** TrustedSite. If it does: `204` with `Access-Control-Allow-Origin: <that origin>`, `Access-Control-Allow-Methods: POST, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, x-api-key`, `Access-Control-Max-Age`, `Vary: Origin`. If not: `403` with no CORS headers, and the browser blocks the call. Never send `*` and never send `Allow-Credentials`. **(medium)**
   2. Only `POST` is allowed. Any other method → `405` with `Allow: POST, OPTIONS`. **(medium)**
-  3. **Find the key.** Missing → `401`. Not found (never existed, or revoked) → `401`. Found but `status:'paused'` → `403 "This key is paused."` **(high that paused or revoked keys must fail: "pause or revoke it at any time")**
+  3. **Find the key** by the SHA-256 of the header value, through `api_key_sha256` (§7.1). Missing → `401`. Not found (never existed, or revoked) → `401`. Found but `status:'paused'` → `403 "This key is paused."` **(high that paused or revoked keys must fail: "pause or revoke it at any time")**
   4. **Origin rule.** "Calls from a browser are only allowed from the address you linked." (bundle @543161). If the request has an `Origin` header and it is not exactly the key's `website_url`, refuse with `403` and no CORS headers. If there is **no** `Origin` header, it is a server-to-server call and is allowed. "For anything sensitive, call it from your server so the key stays private." When the origin matches, every response, errors included, carries `Access-Control-Allow-Origin: <origin>` and `Vary: Origin`. **(high for the rule; medium for the mechanics)** CORS only protects keys from use by *other websites in a browser*. The key itself is what authenticates the caller.
   5. **Count the call.** `request_count += 1`, `last_used = now` on the site (`UPDATE … SET request_count = request_count + 1` via `ctx.waitUntil`). This happens for every call that passes steps 3–4, reads included, so the "N calls · last used <date>" line on the Linked sites page stays true. **(medium, Q25)**
   6. **Rate limit** per key, plus a per-IP limit on failed key attempts → `429` with `Retry-After`. **(low, Q24)**
@@ -429,12 +463,13 @@ These operations are plain entity calls, not a backend function, so the entity e
   8. Work out what to do:
      - neither `balance` nor `change` (or `change: 0`) → **read only**: no change, no ledger line **(high)**
      - both given → `400` **(low, Q20)**
+     - a value that fails the strict amount parsing above → `400`, nothing changed (review I14)
      - `change` → `new = old + change` **(high)**
      - `balance` → `new = balance` **(high)**
-     - a value that is not a finite number → `400`
-     - `new < 0` → `409 "Not enough balance."`, nothing changed **(low, Q18/Q19)**
+     - `balance` below zero → `400 "The balance cannot be set below zero."`. This is invalid input, as for a negative institution balance in §4. **(low, Q19; status per review I15)**
+     - a `change` that would make `new < 0` → `409 "Not enough balance."`, nothing changed. This is the "not enough CAP" case. **(low, Q18; status per review I15)**
      - no maximum on the size of a change **(low, Q23)**
-  9. **Write it atomically** (one D1 batch, guarded update so two simultaneous orders cannot both spend the same money): `Member.balance = new`, then insert `LedgerEntry {member_id, kind:'adjustment', amount:new−old, balance_after:new, note:"<site name>: <note>"}` (or just `"<site name>"` if there is no note). Also store `site_id` (a server-only column) for audit. **(medium for writing a ledger line, because every other balance change writes one; low for the note format, Q21)**
+  9. **Write it atomically** (one D1 batch, guarded update so two simultaneous orders cannot both spend the same money): `Member.balance = new`, then insert `LedgerEntry {member_id, kind:'adjustment', amount:new−old, balance_after:new, note:"<site name>: <note>"}` (or just `"<site name>"` if there is no note). Also store `site_id` (a server-only column) for audit. That column is `ledger_entries.site_id TEXT`, nullable, which data-model 6 adds (review M3 e). It has **no foreign key**: revoking deletes the `trusted_sites` row, and data-model's default `NO ACTION` foreign keys would block that delete once a site has written a line. The site name in the note keeps the line readable after a revoke. **(medium for writing a ledger line, because every other balance change writes one; low for the note format, Q21)**
   10. **Respond** (format is our proposal, Q17):
       ~~~json
       200 { "ok": true, "member_code": "1234567890123", "balance": 975.00, "previous_balance": 1000.00, "change": -25.00 }
@@ -450,12 +485,12 @@ These operations are plain entity calls, not a backend function, so the entity e
   |---|---|
   | 200 | success, read or change |
   | 204 | preflight allowed |
-  | 400 | bad JSON, bad `member_code`, non-numeric amount, both `balance` and `change` |
+  | 400 | bad JSON, bad `member_code`, an amount that fails the strict parsing, both `balance` and `change`, a `balance` below zero |
   | 401 | missing or unknown key |
   | 403 | key paused; browser origin not the linked address; preflight from an unknown origin |
   | 404 | no member with that number |
   | 405 | method other than POST/OPTIONS |
-  | 409 | the result would be below zero |
+  | 409 | a `change` would take the balance below zero (not enough CAP, review I15) |
   | 429 | rate limit |
   | 500 | unexpected |
 
@@ -480,10 +515,12 @@ These operations are plain entity calls, not a backend function, so the entity e
 
 ### 7.1 Key storage
 
-- The admin screen **must be able to show and copy the full key at any time** ("Show key" / "Copy key", which read `e.api_key`). Storing only a one-way hash would break that.
-- Proposal **(low)**:
-  - Store `api_key_sha256` (hex, unique index) and look keys up by it. The keys carry 192 random bits, so a plain SHA-256 is enough; no slow hash is needed.
-  - Also store the key **encrypted** (AES-GCM, using a Worker secret through WebCrypto), and decrypt it only when answering an admin's `TrustedSite` read.
+- The admin screen **must be able to show and copy the full key at any time** ("Show key" / "Copy key", which read `e.api_key`). Storing only a one-way hash would break that. **(high)**
+- **Decided design (review I8; consolidated Q118: keep showing keys, store them encrypted).** The design is ours, so it stays **(low)** for evidence, but every spec now uses it. data-model 3.7 and 6 drop the plaintext `api_key TEXT NOT NULL` column and its `sites_api_key_uq` index in favour of these columns (review M3 d):
+  - `api_key_sha256 TEXT NOT NULL`, lowercase hex, with a `UNIQUE` index. Partner calls and the create-time uniqueness check look keys up by it. The keys carry 192 random bits, so a plain SHA-256 is enough; no slow hash is needed.
+  - `api_key_enc TEXT NOT NULL`: the key **encrypted** with AES-GCM through WebCrypto, under a 256-bit Worker secret. It is stored as `v1:` + base64(12-byte random IV ‖ ciphertext with tag). The `v1:` prefix lets the secret be rotated later. **(low)**
+  - The entity layer maps the API field `api_key` to these columns. On `TrustedSite.create` it checks the format, hashes the key and encrypts it; no plaintext is stored. On an **admin** `TrustedSite.list` it decrypts `api_key_enc` and returns the plaintext as `api_key`, which the screen needs: `` i?e.api_key:`cap_`+`•`.repeat(18) `` and `navigator.clipboard.writeText(e.api_key)`. No other caller, response, realtime event or log ever gets it (data-model 7.1 rule 5).
+  - **Import:** keys from the Base44 export are hashed and encrypted during the import, so the old keys keep working (consolidated Q111). The plaintext is never written to D1.
 - Never write keys to logs, error messages or analytics. Redact the `x-api-key` header in any request logging.
 - Check the key format on create (`^cap_[0-9a-f]{48}$`). Never let the client change `api_key` on update. Rotating a key means adding a new site and revoking the old one.
 - Revoking is a hard delete, and pausing is checked on every call. If look-ups are ever cached, the cache must be cleared on update or delete.
@@ -504,7 +541,7 @@ These operations are plain entity calls, not a backend function, so the entity e
 ### 7.4 Other
 
 - Do **not** add permissive CORS to `/api/*`. Only `/functions/siteBalanceApi` gets the per-origin CORS of §6.
-- Every money change (deposit, withdraw, set balance, partner change, fees) is one D1 batch with guarded `UPDATE … WHERE balance >= ?` statements, so two requests at once cannot overdraw.
+- Every money change (deposit, withdraw, set balance, partner change, fees) is one D1 batch, guarded so that two requests at once cannot overdraw. A failed guard must make the whole batch fail or turn its later statements into no-ops. A `WHERE` guard that matches 0 rows does not stop a D1 batch by itself; §2.4 shows the `CHECK (… >= 0)` way. Amounts are always parsed strictly and never rounded (§4, review I14).
 - Since the linked-sites page shows every key in plain text, any script injected into the admin pages could steal all keys. Serve the app with a strict Content-Security-Policy where the bundle allows it.
 - Anyone who has a key can read any member's balance from their 13-digit number. Admins should link only sites they really trust. That is the existing design, not something new.
 
@@ -516,33 +553,33 @@ Each question says what we will do if we don't hear back.
 
 | # | Question | If you don't answer, we will… |
 |---|---|---|
-| Q1 | On the **Bank** page, each institution card shows a "Held" amount. Should a member see **their own** money in that institution, or the institution's **total**? | Show members their own money in it. Admins will still see totals. |
-| Q2 | Can a member withdraw **more than they put in** to an institution? | No. A member can only take out what they put in (minus what they already took out). |
-| Q3 | If an admin lowers an institution's balance below what members have put in, can members still withdraw? | No. A withdrawal also needs the institution to have enough money; otherwise it is refused with a clear message. |
-| Q4 | The Bank page lists the **Cap Government treasury** too. Should members be able to deposit into it and withdraw from it? | Yes, because the page allows it today. Withdrawals are limited to their own deposits. |
-| Q5 | Is there a **fee, a minimum or a maximum** for deposits or withdrawals? | No fee and no limits, except that the amount must be more than 0 and the member must have the money. |
-| Q6 | Does a newly chartered institution start with **0 CAP**? | Yes, 0. The admin can then use "Set balance". |
-| Q7 | May an admin set an institution's balance **below zero**? | No, it is refused. |
-| Q8 | Should there be only **one** "Cap Government" institution? | Yes. A second one is refused. |
-| Q9 | Besides administrators, may anyone else (for example members ranked **Treasurer or higher**) charter institutions or set their balances? | No, administrators only, as the screens do today. |
-| Q10 | The form says "A 13-digit code is issued **on approval**". Is there an approval step, or is the code given immediately? | The code is given immediately. There is no approval screen. |
-| Q11 | May an institution's 13-digit code ever be the **same as a member's number**? | Never. Codes are unique across members and institutions. |
-| Q12 | Do the **monthly assessments** that members pay go into the Cap Government treasury? (The screens say this for card, chat-area, promotion, boost and stage-pass fees, but not for assessments.) | Yes, they go into the treasury as well. |
-| Q13 | Is the **10,000 CAP welcome balance** of a new member paid out of the Cap Government treasury? | No. It is new money and the treasury is not touched. |
-| Q14 | Should admins be able to **rename, close or delete** an institution? (There is no button for this today.) | No. We keep institutions as they are; changes would need a new screen. |
-| Q15 | Besides administrators, should anyone else (for example the Founder rank) be able to **link websites**? | No, administrators only. |
-| Q16 | Is any outside website **already using** the balance API with the old Base44 address? | We assume none. Any linked websites and keys we import keep working once their developer switches to the new address shown on the Linked sites page. |
-| Q17 | What should a website **get back** after a call? Do you have an example the original sent? | Send `ok`, the member number, the new balance and (for changes) the old balance and the change. |
-| Q18 | Can a website's **change** push a member **below zero**? | No. The call is refused and nothing changes. |
-| Q19 | Can a website **set** a balance below zero? | No, it is refused. |
-| Q20 | What if a website sends **both** "balance" and "change"? | Refuse the call as unclear. |
-| Q21 | How should a website's change appear in the member's **history**? | As "<website name>: <their note>", or just the website name if there is no note. |
-| Q22 | Should the API tell the website the member's **name**? | No. Only the member number and the balance. |
-| Q23 | Is there a **largest single change** a website may make? | No limit. |
-| Q24 | How many calls per minute should one website be allowed? | Start with a cautious limit that we tell you before launch and can change later without a redeploy. |
-| Q25 | Should **just reading** a balance count towards the "N calls" counter on the Linked sites page? | Yes. Every accepted call counts. Calls with a paused or wrong key don't. |
-| Q26 | If a shop accidentally sends the **same order twice**, should the member be charged twice? | No, if the shop sends an order reference with the call (the second one is ignored). Without a reference, each call counts. |
-| Q27 | Should the API work for members whose membership has **lapsed**? | Yes. Lapsed status does not block it. |
+| Q1 | On the **Bank** page, each institution card shows a "Held" amount. Should a member see **their own** money in that institution, or the institution's **total**? (= consolidated Q98) | Show members their own money in it. Admins will still see totals. |
+| Q2 | Can a member withdraw **more than they put in** to an institution? (= consolidated Q99) | No. A member can only take out what they put in (minus what they already took out). |
+| Q3 | If an admin lowers an institution's balance below what members have put in, can members still withdraw? (= consolidated Q100) | No. A withdrawal also needs the institution to have enough money; otherwise it is refused with a clear message. |
+| Q4 | The Bank page lists the **Cap Government treasury** too. Should members be able to deposit into it and withdraw from it? (= consolidated Q101) | Yes, because the page allows it today. Withdrawals are limited to their own deposits. |
+| Q5 | Is there a **fee, a minimum or a maximum** for deposits or withdrawals? (= consolidated Q102) | No fee and no limits, except that the amount must be more than 0 and the member must have the money. |
+| Q6 | Does a newly chartered institution start with **0 CAP**? (= consolidated Q103) | Yes, 0. The admin can then use "Set balance". |
+| Q7 | May an admin set an institution's balance **below zero**? (= consolidated Q35) | No, it is refused. |
+| Q8 | Should there be only **one** "Cap Government" institution? (= consolidated Q104) | Yes. A second one is refused. |
+| Q9 | Besides administrators, may anyone else (for example members ranked **Treasurer or higher**) charter institutions or set their balances? (= consolidated Q105) | No, administrators only, as the screens do today. |
+| Q10 | The form says "A 13-digit code is issued **on approval**". Is there an approval step, or is the code given immediately? (= consolidated Q106) | The code is given immediately. There is no approval screen. |
+| Q11 | May an institution's 13-digit code ever be the **same as a member's number**? (= consolidated Q107) | Never. Codes are unique across members and institutions. |
+| Q12 | Do the **monthly assessments** that members pay go into the Cap Government treasury? (The screens say this for card, chat-area, promotion, boost and stage-pass fees, but not for assessments.) (= consolidated Q37) | Yes, they go into the treasury as well. |
+| Q13 | Is the **10,000 CAP welcome balance** of a new member paid out of the Cap Government treasury? (= consolidated Q38) | No. It is new money and the treasury is not touched. |
+| Q14 | Should admins be able to **rename, close or delete** an institution? (There is no button for this today.) (= consolidated Q109) | No. We keep institutions as they are; changes would need a new screen. |
+| Q15 | Besides administrators, should anyone else (for example the Founder rank) be able to **link websites**? (= consolidated Q110) | No, administrators only. |
+| Q16 | Is any outside website **already using** the balance API with the old Base44 address? (= consolidated Q111) | We assume none. Any linked websites and keys we import keep working once their developer switches to the new address shown on the Linked sites page. |
+| Q17 | What should a website **get back** after a call? Do you have an example the original sent? (= consolidated Q111) | Send `ok`, the member number, the new balance and (for changes) the old balance and the change. |
+| Q18 | Can a website's **change** push a member **below zero**? (= consolidated Q35) | No. The call is refused and nothing changes. |
+| Q19 | Can a website **set** a balance below zero? (= consolidated Q35) | No, it is refused. |
+| Q20 | What if a website sends **both** "balance" and "change"? (= consolidated Q112) | Refuse the call as unclear. |
+| Q21 | How should a website's change appear in the member's **history**? (= consolidated Q113) | As "<website name>: <their note>", or just the website name if there is no note. |
+| Q22 | Should the API tell the website the member's **name**? (= consolidated Q114) | No. Only the member number and the balance. |
+| Q23 | Is there a **largest single change** a website may make? (= consolidated Q115) | No limit. |
+| Q24 | How many calls per minute should one website be allowed? (= consolidated Q15) | Start with a cautious limit that we tell you before launch and can change later without a redeploy. |
+| Q25 | Should **just reading** a balance count towards the "N calls" counter on the Linked sites page? (= consolidated Q116) | Yes. Every accepted call counts. Calls with a paused or wrong key don't. |
+| Q26 | If a shop accidentally sends the **same order twice**, should the member be charged twice? (= consolidated Q117) | No, if the shop sends an order reference with the call (the second one is ignored). Without a reference, each call counts. |
+| Q27 | Should the API work for members whose membership has **lapsed**? (= consolidated Q28) | Yes. Lapsed status does not block it. |
 
 ---
 
@@ -550,7 +587,7 @@ Each question says what we will do if we don't hear back.
 
 - **The `siteBalanceApi` and `institutionAction` server code.** Neither is in the bundle. The response bodies, error texts and status codes above are our own proposals.
 - **How the original app stored Institution read permissions.** This decides whether members saw institution totals or their own amounts under "Held" (Q1).
-- **Whether the original tracked each member's deposits per institution.** Nothing in the UI shows it. We add it so withdrawals are safe.
+- **Whether the original tracked each member's deposits per institution.** Nothing in the UI shows it. We add it so withdrawals are safe (`institution_holdings`, §2.4, review I9). Until we see the Base44 export, we do not know whether its `InstitutionEntry` lines name the member, or how deposit lines can be told apart from fee credits. Both decide whether the import can back-fill holdings.
 - **Which `LedgerEntry.kind` the original used for deposits, withdrawals and partner changes.** The member history labels only `tax`, `renewal` and `adjustment` (anything else shows as "Charge"). We use `adjustment` with a descriptive note.
 - **How the original formatted `chartered_on`** (date or timestamp), and how it generated `institution_code` (random or sequential).
 - **The rate limits and any amount limits** of the original partner API.

@@ -1,5 +1,7 @@
 # Cap Vault backend: HTTP contract
 
+Reconciled with docs/specs/_coverage-review.md (conflicts I1, I2, I3, I11, I12, I13, I14, I15, I16, I17, I18, I22, I24, gaps M5, M6, fixes W2).
+
 This file says what our Cloudflare Worker must answer so that the compiled
 Base44 front end works without changes. It covers entities, realtime,
 integrations (file uploads), backend functions (at the wire level) and the
@@ -21,6 +23,9 @@ points to them.
   factory `p_` (bundle @411426) matches SDK `client.js:63-392`.
 - The confidence of inferred rules is marked **(high)**, **(medium)** or **(low)**.
 - Owner-facing questions are collected in **§9 Open questions** and referred to as **Q1…Q10**.
+  Each one also names its number in the review's merged list
+  (`docs/specs/_coverage-review.md` §4, "consolidated Q1…Q119"), for example
+  "(= consolidated Q98)". The numbers in this file are not changed.
 - `APP` below always means the app id `6ac421a97b16077abb520671`.
 
 ---
@@ -170,6 +175,12 @@ Use the usual statuses: 400 bad input, 401 not signed in, 403 not allowed,
 404 not found, 409 conflict, 413 file too large, 429 rate limited, 500 internal
 error. **(medium; only 401/403/429/5xx change UI behaviour)**
 
+Two of these are fixed for every spec (review I15, decided): **409** for
+"not enough CAP" (a fee, transfer or partner change the balance cannot
+cover), and **400** for malformed input (a missing field, a bad money
+string, an unknown enum value). Any non-2xx shows the same red text, so the
+choice is cosmetic, but one rule keeps the specs and tests in step.
+
 **Do not return 200 with `{error}` for business failures.** One screen
 tolerates it: the `/signin` enroll checks ``if(e?.error){m(e.error);return}``
 (bundle @602790). But the main-page enroll passes the body straight to
@@ -274,7 +285,7 @@ first, `entities-router.ts:132-133`).
 - **Permission filtering:** rows the caller may not read are *left out*.
   This is not an error: the CLI filters list results through RLS
   (`entities-router.ts:179-183`). It matters for the Bank tab, which falls
-  back to a function **only when it gets an empty list** (§3.4, E11). **(high)**
+  back to a function **only when it gets an empty list** (§3.4, E9). **(high)**
 
 **`GET …/count`** gives `{"count": <number of readable rows matching q>}`. A bare
 number would make `result.count` `undefined`, and the dashboard would show "—".
@@ -314,7 +325,7 @@ Neither reads `truncated`. One D1 query covers both:
 | 9 | Admin overview "Balance change requests" | `` BalanceRequest.filter({status:`pending`},{sort:`-created_date`,limit:10}) `` | `GET BalanceRequest/v2/list?q={"status":"pending"}&limit=10&sort=-created_date` | `.items` |
 | 10 | Admin dashboard | `` BalanceRequest.count({status:`pending`}) `` | `GET BalanceRequest/count?q={"status":"pending"}` | number |
 | 11 | Institutions tab (admin) | `` Institution.list({sort:`-created_date`,limit:100}) `` | `GET Institution/v2/list?limit=100&sort=-created_date` | `.items` |
-| 12 | Bank tab (any member) | `` Institution.list({sort:`-created_date`,limit:100}) `` | same as #11 | `{items}`. If empty, calls `institutionAction list`. |
+| 12 | Bank tab (any member) | `` Institution.list({sort:`-created_date`,limit:100}) `` | same as #11 | `{items}`. If empty, calls `institutionAction list`. Always empty for non-admins (§3.4, Q2). |
 | 13 | Admin dashboard | `Institution.count({})` | `GET Institution/count?q={}` | number |
 | 14 | Institutions tab "Charter balance history" | `` InstitutionEntry.list({sort:`-created_date`,limit:8}) `` | `GET InstitutionEntry/v2/list?limit=8&sort=-created_date` | `.items` |
 | 15 | Documents section (member's own view, not staff) | `` Document.filter({member_id:e.id,...i===`all`?{}:{status:i}},{sort:`-created_date`,limit:20,...o?{cursor:o}:{}}) `` | `GET Document/v2/list?q={"member_id":"<id>"[,"status":"pending"]}&limit=20[&cursor=…]&sort=-created_date` | `items`, `has_more`, `next_cursor` |
@@ -357,9 +368,9 @@ gives 403.
 | `Member` | Own record (`user_id = me`) for everyone; all records for admins | **none** (writes go through `portalAction`) | #1 runs for everyone; #2–#5 are admin-only screens | high |
 | `LedgerEntry` | Entries of your own member; entries of any member for **staff** (the dues panel shows charge history for the selected card); all for admins | none | #6 is rendered for `p` (selected card); #7–#8 admin only | medium (**Q1**) |
 | `BalanceRequest` | admins | none (created through `portalAction request`) | #9–#10 admin overview | high |
-| `Institution` | admins: all. Others: either the same list or **empty** (never an error), because the Bank tab falls back to `institutionAction list` when the list is empty. | none | `` return e.length?e:(await Z.functions.invoke(`institutionAction`,{action:`list`})).data.institutions\|\|[] `` (bundle @553183) | high for "never error"; **Q2** for what to show |
+| `Institution` | admins: all. Others: **always an empty page** (`200`, `items: []`, never an error), so the Bank tab falls back to `institutionAction list`, which returns each institution with the caller's **own holding** as `balance` (§6.2, Q2). Totals stay private to admins. | none | `` return e.length?e:(await Z.functions.invoke(`institutionAction`,{action:`list`})).data.institutions\|\|[] `` (bundle @553183, in `sE`); tab title `` `Your accounts, in one place.` `` (bundle @573196) | high for "never error"; medium for "own holding" (review I1, decided; **Q2**) |
 | `InstitutionEntry` | admins | none | #14 | high |
-| `Document` | Own member's documents for everyone; admins for aggregate. Staff browse through `portalAction documents`. | none (created through `portalAction submit`) | #15 runs only when `admin` prop (= staff) is false; #16 admin | high |
+| `Document` | `filter`: own member's documents only, **for every caller, staff and admins included**. `aggregate`: admins. Staff and admins browse other members' documents through `portalAction documents` only. | none (created through `portalAction submit`) | #15 runs only when `admin` prop (= staff) is false; #16 admin | high (review I17, decided) |
 | `TrustedSite` | admins | admins: create, update, delete | Sites tab is behind `` e===`sites`&&d `` (bundle @571555) | high |
 | `ChatArea` | admins: count | none | #21 | high |
 | `Promotion` | admins: count | none | #22 | high |
@@ -367,7 +378,13 @@ gives 403.
 
 Every entity call above happens on signed-in screens: `/request` and
 `/signin` use functions only. So answer **401** to entity calls without a
-valid token. **(high)**
+valid token: missing, malformed, expired or revoked (the same test as auth
+spec R3–R4). **(high)**
+
+The default-deny rules above (unreadable rows left out of `list`, `count`
+and `aggregate`; 404 on `get`; 403 on writes) apply to **signed-in callers
+only**. An anonymous caller never gets an empty `200` page or a 404 from the
+entity API; it gets 401 first (review I18, decided). **(high)**
 
 ### 3.5 Per-entity specs
 
@@ -472,7 +489,8 @@ valid token. **(high)**
 - **Response used by UI:** `.items`. Institution fields: `id`, `name`, `kind` (`government`, `school`, `agency`, `bank`, `other`), `institution_code`, `balance`, `note`, `chartered_on`. Tab (a) treats ``r.find(e=>e.kind===`government`)`` as the treasury card. InstitutionEntry fields: `id`, `institution_name`, `kind`, `note`, `amount`, `balance_after`, `created_date`.
 - **UI error handling:** the Bank tab shows `a?.response?.data?.error||a?.response?.data?.message||a.message`.
 - **Behaviour (inferred):** the Bank tab calls `institutionAction {action:'list'}` **only when `items` is empty**. So for people who may not read the entity, return `items: []` with status 200. A 403 here would show an error and skip the fallback. **(high)**
-- **Who may call it:** admins read all. For others, see §3.4 and **Q2**.
+- **What "Held" shows (decided, review I1, institutions spec 3.1 Option A):** each Bank tab card (`oE`) prints `e.name`, `e.institution_code` and, under the label "Held", `fy(e.balance)` (bundle @552312 ``children:`Held`}),(0,L.jsx)(`p`,{className:`text-lg font-medium tracking-tight`,children:fy(e.balance)})``). Admins read the entity, so for them `balance` is the institution's **total**. Every other caller gets the empty page above, so the tab always uses `institutionAction list`, whose `balance` is **the caller's own holding** in that institution (0 if none). The tab's own wording points that way: title `` `Your accounts, in one place.` `` (bundle @573196) and `` `Deposit your capital into a chartered institution and withdraw it whenever you like.` `` (bundle @573468). **(medium; Q2)**
+- **Who may call it:** admins read all. Everyone else: empty page (§3.4), never totals.
 - **Side effects:** none.
 - **Evidence:** ``let{items:e}=await Z.entities.Institution.list({sort:`-created_date`,limit:100});return e.length?e:(await Z.functions.invoke(`institutionAction`,{action:`list`})).data.institutions||[]`` (bundle @553183); ``(await Z.entities.InstitutionEntry.list({sort:`-created_date`,limit:8})).items`` (bundle @549712).
 - **Open questions:** Q2.
@@ -483,7 +501,7 @@ valid token. **(high)**
 - **Response used by UI:** `l.items` (rows), `l.has_more` (shows "Next documents"), `l.next_cursor`. Row fields: `id`, `title`, `category`, `created_date`, `status` (`pending` is shown as "Awaiting approval"), `review_note`, `file_uri` (passed to CreateFileSignedUrl).
 - **UI error handling:** `d.response?.data?.error||d.message`.
 - **Behaviour (inferred):** equality filter, cursor paging, and the same `q`/`sort` sent again with each cursor (see §3.2). **(high)**
-- **Who may call it:** the owner of the member. The server must restrict `member_id` to the caller's own member unless the caller is staff or admin. **(high)**
+- **Who may call it:** the owner of the member. The server restricts `member_id` to the caller's own member **for every caller, staff and admins included** (any other `member_id` gives an empty page, as in §3.2). Staff and admins read other members' documents only through `portalAction documents`: the UI picks that function whenever `t` (= `admin:f`, staff or admin) is true and never sends this entity call for them (`` t?(await Z.functions.invoke(`portalAction`,{action:`documents`,…})).data:Z.entities.Document.filter(…) ``, bundle @563511). Least privilege; review I17, decided (data-model 7.2 agrees). **(high)**
 - **Side effects:** none.
 - **Evidence:** ``` queryFn:async()=>t?(await Z.functions.invoke(`portalAction`,{action:`documents`,status:i,member_id:e?.id||``,cursor:o||``})).data:Z.entities.Document.filter({member_id:e.id,...i===`all`?{}:{status:i}},{sort:`-created_date`,limit:20,...o?{cursor:o}:{}}) ``` (bundle @563302).
 - **Open questions:** Q10.
@@ -497,7 +515,8 @@ valid token. **(high)**
   - `DELETE …/TrustedSite/<id>`
 - **Response used by UI:** list `.items`, with `id`, `name`, `website_url`, `api_key` (shown masked, can be revealed and copied), `status` (`active`/`paused`), `request_count`, `last_used`. Write responses are ignored. Return the record (create, update) or `{success:true}` (delete), as the CLI does (`entities-router.ts:228,345,382`).
 - **UI error handling:** `o(e.response?.data?.error||e.message)`, which shows the Base44Error `message`. The browser checks the input before sending ("Enter the website address, for example https://example.com", "Give the website a name you will recognise.").
-- **Behaviour (inferred):** standard CRUD. Recommended server checks: admin only; `status` must be `active` or `paused`; `api_key` must match `^cap_[0-9a-f]{48}$` and be unique; `website_url` stored as an origin; updates limited to `name` and `status`; on create, `request_count` forced to 0. **(medium; the UI never sends other fields)**
+- **Behaviour (inferred):** standard CRUD. Recommended server checks: admin only; `status` must be `active` or `paused` (anything else: 400); `api_key` must match `^cap_[0-9a-f]{48}$` and be unique; `website_url` stored as an origin; on create, `request_count` forced to 0. **(medium; the UI never sends other fields)**
+- **Update accepts `status` only (decided, review I16).** A body that tries to change any other field (`name`, `website_url`, `api_key`, `request_count`, `last_used`) is a forbidden write: answer 403 with the §2.3 body and change nothing. The bundle never sends anything else: `` onToggle:()=>d(()=>Z.entities.TrustedSite.update(e.id,{status:e.status===`active`?`paused`:`active`})) `` (bundle @541986). Rotating a key or renaming a site means adding a new site and revoking the old one. Same rule as data-model 7.3 and the institutions spec 5. **(high)**
 - **Who may call it:** admins only, for reads too, because `api_key` is a secret. **(high)**
 - **Side effects:** these rows are what `siteBalanceApi` checks (§6.4). Deleting a row revokes the key at once.
 - **Evidence:** bundle @539416 (`$T`), @540065 (create), @542005 (update), @542108 (delete), @537364 (`XT` row fields).
@@ -559,22 +578,38 @@ Wire frames (text WebSocket messages; Engine.IO type digit, then Socket.IO type 
 
 ### 4.3 Minimum server behaviour
 
-**(a) Decline politely (recommended for launch).** Chat still works through the 2-second poll.
+**(a) Decline politely: the decided launch behaviour (review M5 / I11).** Chat
+still works through the 2-second poll. Every spec that mentions the socket
+(chat 6.2, auth 3.2) points here; none of them may answer it with a 404.
 1. Accept the WebSocket upgrade on `GET /ws-user-apps/socket.io/` in the Worker
-   itself (`new WebSocketPair()`). No Durable Object is needed.
+   itself (`new WebSocketPair()`). No Durable Object is needed. The path is
+   reached because `/ws-user-apps/*` is in the Worker's `run_worker_first`
+   list (A6).
 2. Send the open frame `0{…}` (above).
 3. When `40` arrives, reply `44{"message":"Live updates are off; messages refresh every few seconds."}`
    and close the socket.
 4. Result: the client logs one `connect_error` (plus the SDK's `error` log) per
    page load, destroys the socket and never retries (§4.2). Later
    `subscribe()` calls only buffer `join` packets locally. **(high)**
+5. A plain GET without `Upgrade: websocket` is not sent by this client
+   (`transports:["websocket"]`); answer it 400 with Engine.IO's own error
+   body `{"code":3,"message":"Bad request"}`. Other paths under
+   `/ws-user-apps/` are never requested and may 404. **(medium: the error
+   body follows Engine.IO's server, not these files; nothing reads it)**
 
-*Not recommended:* answering the upgrade with 404 or 426, or not handling
-the path at all (the SPA fallback would return HTML). The transport then
-fails, and the manager reconnects forever every 1–5 s, logging a console error
-each time. **(high)**
+The scaffold already does this: `declineRealtime` in `src/compat/realtime.ts`,
+mounted as `app.get("/ws-user-apps/socket.io/", declineRealtime)` in
+`src/index.ts` ahead of the catch-all `/ws-user-apps/*` 404.
 
-**(b) Full parity.** A Durable Object (for example `RealtimeHub`, one instance
+**Do not** answer the upgrade with 404 or 426, and do not leave the path
+unhandled (the SPA fallback would return HTML). The transport then fails, and
+the manager reconnects forever every 1–5 s, logging a console error each time:
+`` this.reconnectionAttempts(t.reconnectionAttempts||1/0),this.reconnectionDelay(t.reconnectionDelay||1e3),this.reconnectionDelayMax(t.reconnectionDelayMax||5e3) ``
+(bundle @389131). Only a CONNECT_ERROR packet stops it:
+`` case X.CONNECT_ERROR:this.destroy();let t=Error(e.data.message) `` (bundle
+@385753). **(high)**
+
+**(b) Full parity (later; not needed for launch).** A Durable Object (for example `RealtimeHub`, one instance
 per app) holds the sockets:
 1. Handshake as in the table. Check the `token` query parameter with the
    auth spec's verifier. Anonymous sockets (`anonymous_id`) may connect but
@@ -608,9 +643,10 @@ CreateFileSignedUrl ×1).
 #### I1. `integrations.Core.UploadPublicFile`
 - **Called from:** (a) member card → "Upload your photo" / "Replace photo" (`ty`). (b) Chat area Studio → logo and background pictures (`hD`). (c) Chat "Promote" form → promotion image (`nD`). Each runs when a file is picked.
 - **Request:** `POST /api/apps/APP/integration-endpoints/Core/UploadPublicFile`, `multipart/form-data` with one part named **`file`** (filename = original name, content type = file type).
-- **Response used by UI:** **`{ "file_url": "<URL>" }`**. The URL is then saved through `portalAction photo` (`photo_url`), `chatAction customize` (`logo_url` / `background_url`) or `chatAction promote` (`image_url`), and later used as `<img src>`. **The member card renders the photo with `crossOrigin="anonymous"`** (bundle @455966) so that `html2canvas` can turn the card into a PDF. The URL must therefore be **same-origin** (for example `https://<host>/media/public/<key>`) or send `Access-Control-Allow-Origin`. Otherwise the photo does not load at all. **(high)**
+- **Response used by UI:** **`{ "file_url": "<URL>" }`**. The URL is then saved through `portalAction photo` (`photo_url`), `chatAction customize` (`logo_url` / `background_url`) or `chatAction promote` (`image_url`), and later used as `<img src>`. **The member card renders the photo with `crossOrigin="anonymous"`** (`` src:e.photo_url,alt:`${e.full_name} portrait`,crossOrigin:`anonymous` ``, bundle @455920) so that `html2canvas` can turn the card into a PDF. That makes the browser fetch the image in CORS mode, so `Access-Control-Allow-Origin` is needed **only when the URL is cross-origin**; a cross-origin photo without it does not load at all. **(high)**
+- **URL layout (decided, review M6 / I12):** every public upload (photo, chat logo, chat background, promotion image) gets `file_url` = **`https://<our host>/media/public/<key>`**, which is same-origin, so it loads without any header. **No spec uses another layout** (no `/files/…`, no bare `public/<uuid>` key). The `/media/public/*` route also sends `Access-Control-Allow-Origin: *` (review I24), so a stored URL still loads when the page is opened from another of our hostnames (for example `*.workers.dev` or staging) or after an import rewrote URLs. **(medium for the layout, our design; high for the CORS reasoning)**
 - **UI error handling:** photo: `t?.error||t?.message||e.message||'Could not save that photo.'` with `t=e?.response?.data` (undefined for a Base44Error), so `message` is shown. Chat: `p(e.message)`, or the retry wrapper `pD` (§2.3).
-- **Behaviour (inferred):** store the file in R2 under a random key and keep the extension. Return an absolute or root-relative URL that serves the file publicly with a long cache life. The browser checks **photos only**: it must be `image/*` and no larger than 5 MB (``var ey=5242880 … if(!a.type.startsWith(`image/`)){o(`Choose an image file.`);return}if(a.size>ey){o(`Keep the photo under 5 MB.`);return}``, bundle @451649). Chat and promotion images have no check in the browser. Base44's platform limit is 50 MB (CLI `routes/integrations.ts:30-32`, citing Base44 docs). Answer 413 with the §2.3 body above our limit. **(medium, Q5)**
+- **Behaviour (inferred):** store the file in R2 under a random key and keep the extension. Return the `/media/public/<key>` URL above, which serves the file publicly with a long cache life. The browser checks **photos only**: it must be `image/*` and no larger than 5 MB (``var ey=5242880 … if(!a.type.startsWith(`image/`)){o(`Choose an image file.`);return}if(a.size>ey){o(`Keep the photo under 5 MB.`);return}``, bundle @451649). Chat and promotion images have no check in the browser. Base44's platform limit is 50 MB (CLI `routes/integrations.ts:30-32`, citing Base44 docs). Answer 413 with the §2.3 body above our limit. **(medium, Q5)**
 - **Note:** `UploadPublicFile` is **not** in SDK 0.8.67's typings, which only list `UploadFile` → `{file_url}` (`modules/integrations.types.d.ts:79-88`). The CLI implements only `/Core/UploadFile` (`routes/integrations.ts:56-67`), and other names are proxied to production (`:93-104`). The response shape comes from the bundle's `let{file_url:n}=…` destructuring. **(high for the shape)**
 - **Who may call it:** signed-in users. All three screens need sign-in. **(high)**
 - **Side effects:** one R2 object.
@@ -624,7 +660,7 @@ CreateFileSignedUrl ×1).
 - **UI error handling:** `o(e.response?.data?.error||e.message)`, which shows `message` for a Base44Error. Before upload the browser checks ``if(!a?.size||a.size>20971520){o(`Choose a file up to 20 MB.`);return}``.
 - **Behaviour (inferred):** store in a private R2 prefix. `file_uri` is a key, not a URL (the CLI returns the bare filename, `integrations.ts:69-80`; the SDK example is `"private/user123/document.pdf"`, `integrations.types.d.ts:366`). Enforce 20 MB on the server as well. **(high)**
 - **Who may call it:** signed-in users. **(high)**
-- **Side effects:** one private R2 object. Recommended: record the uploader with the key, so that I3 can check access before a Document row exists.
+- **Side effects:** one private R2 object. Recommended: record the uploader with the key, so that I3 can check access before a Document row exists (the upload record `file_uri → uploader` that the review lists as missing from the D1 schema, M3c; data-model owns the table).
 - **Evidence:** ``let{file_uri:n}=await Z.integrations.Core.UploadPrivateFile({file:a});await Z.functions.invoke(`portalAction`,{action:`submit`,member_id:e.id,title:r.get(`title`),category:r.get(`category`),file_uri:n,file_name:a.name})`` (bundle @560804).
 - **Open questions:** Q6.
 
@@ -633,15 +669,19 @@ CreateFileSignedUrl ×1).
 - **Request:** `POST …/Core/CreateFileSignedUrl` with JSON `{"file_uri":"<Document.file_uri>"}`. **No `expires_in` is sent.**
 - **Response used by UI:** **`{ "signed_url": "<URL>" }`**, opened with `window.open(t,'_blank','noopener,noreferrer')`.
 - **UI error handling:** `o(e.message)`, which shows the Base44Error `message`.
-- **Behaviour (inferred):** `expires_in` is in seconds, between 60 and 3600, default **300** when missing (SDK typedoc, `integrations.types.d.ts:150-157`). Return a URL on our own host, for example `/media/private/<key>?exp=<unix>&sig=<HMAC>`, served by a GET route that checks the signature and expiry and streams the R2 object. The CLI's `?token=sha256(file_uri)` without expiry (`main.ts:132-149`, `integrations.ts:82-91`) is **dev only**: never copy it. **(high for shape and default; medium for the URL design)**
+- **Behaviour (inferred):** `expires_in` is in seconds, between 60 and 3600, default **300** when missing (SDK typedoc, `integrations.types.d.ts:150-157`). Return a URL on our own host, **`/media/private/<key>?exp=<unix>&sig=<hmac>`** (decided layout, review M6 / I12; the balances spec 3.5 uses the same), served by a GET route that checks the signature and expiry and streams the R2 object. `exp` is the expiry as Unix seconds; `sig` is an HMAC over the key and `exp` with a Worker secret. The CLI's `?token=sha256(file_uri)` without expiry (`main.ts:132-149`, `integrations.ts:82-91`) is **dev only**: never copy it. **(high for shape and default; medium for the URL design)**
 - **Who may call it:** the CLI and the SDK do not check who owns the file. We should sign only if the caller may read a `Document` with that `file_uri` (owner, staff, admin) or uploaded it. **(medium, Q10)**
 - **Side effects:** none.
 - **Evidence:** ``let{signed_url:t}=await Z.integrations.Core.CreateFileSignedUrl({file_uri:e.file_uri});window.open(t,`_blank`,`noopener,noreferrer`)`` (bundle @558606).
 - **Open questions:** Q4, Q10.
 
-**File-serving routes (ours, not part of the SDK):** `GET /media/public/<key>`
-(public, cacheable) and `GET /media/private/<key>?exp=&sig=` (signed). Also
-answer `HEAD`. The SPA fallback must not catch these paths.
+**File-serving routes (ours, not part of the SDK; decided, review M6 / I12):**
+`GET /media/public/<key>` (public, cacheable, `Access-Control-Allow-Origin: *`)
+and `GET /media/private/<key>?exp=<unix>&sig=<hmac>` (signed; a bad or expired
+signature gives 403, a missing object 404). Also answer `HEAD`. This is the
+only file layout: the balances spec (3.5) and the chat spec (7) use it too.
+The SPA fallback must not catch these paths: `/media/*` is in the Worker's
+`run_worker_first` list (A6).
 
 ---
 
@@ -657,7 +697,7 @@ answer `HEAD`. The SPA fallback must not catch these paths.
 | Success | any 2xx with a JSON body. The UI reads `response.data.<field>`. No wrapper. | `interceptResponses:!1` |
 | Failure | non-2xx with `{ "error": "<sentence>" }` (§2.3). The UI shows `e.response.data.error`. | every call site with an error handler (§2.3) |
 | Anonymous calls | `portalAction request` (`/request` page) and `codeLogin lookup` (`/signin`) come **without** `Authorization` | §6.2 |
-| Strings from forms | Values from `FormData.get` or text inputs arrive as **strings**, even numeric ones: `balance`, `requested_balance`, `amount`, `rank_min`. Parse them on the server. | for example ``balance:new FormData(t.currentTarget).get(`balance`)`` (bundle @458618) |
+| Strings from forms | Values from `FormData.get` or text inputs arrive as **strings**, even numeric ones: `balance`, `requested_balance`, `amount`, `rank_min`. Parse them on the server. **Money** (`balance`, `requested_balance`, `amount`, and the partner API's `balance`/`change`) is parsed strictly by one shared helper: the trimmed string (or a JSON number's decimal text, as partners send `"change": -25`) must match `^-?\d+(\.\d{1,2})?$`, otherwise 400; store it as integer cents. Never round: `1.005` is refused, not turned into `1.01` (review I14, decided). The Bank tab's deposit and withdraw are button clicks, not a form submit, so the input's `step="0.01"` is never enforced by the browser. | for example ``balance:new FormData(t.currentTarget).get(`balance`)`` (bundle @458618); Bank tab ``type:`number`,min:`0`,step:`0.01`,placeholder:`Amount in CAP` `` with `amount:n` sent from `` onClick:()=>c(`deposit`) `` (bundle @552589, @552715) |
 | Empty cursor | ``` cursor:o||`` ``` sends `""` for the first page. Treat `""` as "no cursor". | `roster` and `documents` |
 
 The behaviour of each action (balances, fees, ledger lines, rank rules) lies
@@ -668,14 +708,17 @@ fields and UI gates.
 
 Legend for the gate column: **admin** = `User.role==="admin"`; **staff** =
 admin or own rank at or above treasurer (§3.4); **any** = any signed-in user;
-**anon** = no sign-in needed. The server must enforce the gate itself.
+**anon** = no sign-in needed. The server must enforce the gate itself. Where
+a decided rule makes the server stricter than the UI (review I1, I2, I3), the
+row shows both, as "UI: … Server: …"; the refusal then appears as the
+screen's usual red error text.
 
 | Function · action | Called from (trigger) | Request fields (besides `action`) | Response fields the UI reads | Gate |
 |---|---|---|---|---|
 | `portalAction` · `enroll` | (a) Main page "Your identity starts here." form `V_` (submit); (b) `/signin` "open a card" step | `full_name`, `dob` (strings from the form) | (a) whole body passed to `onComplete` and treated as the new **Member record** (admins get it selected); (b) `data.error` (also tolerated with status 200), `data.member_code` | any (signed-in; /signin checks `isAuthenticated` first) |
 | `portalAction` · `photo` | member card, after UploadPublicFile | `member_id`, `photo_url` | ignored (`t?.()` refresh) | own card or admin (`canEdit:m\|\|d`) |
-| `portalAction` · `balance` | balance card "edit" form `ly` | `member_id`, `balance` (string) | body = **Member record** → `onChange` | staff (`ly` gets `admin:f`) |
-| `portalAction` · `renew` | dues panel "Renew — 50 CAP" (disabled when `balance < 50`) | `member_id` | **Member record**; reads `renewed_until` (`YYYY-MM-DD`) for "Renewed through …" | any viewer of the card |
+| `portalAction` · `balance` | balance card "edit" form `ly` | `member_id`, `balance` (string) | body = **Member record** → `onChange` | UI: staff (`ly` gets `admin:f`). Server: staff, but a non-admin may not edit **their own** card; admins may edit any card (review I2, decided) |
+| `portalAction` · `renew` | dues panel "Renew — 50 CAP" (disabled when `balance < 50`) | `member_id` | **Member record**; reads `renewed_until` (`YYYY-MM-DD`) for "Renewed through …" | UI: any viewer of the card. Server: **the member themself or an admin** only, because it spends the member's money (review I3, decided) |
 | `portalAction` · `assess` | dues panel "Run assessments now" | none | `charges`, `total`, `members` (numbers) | admin |
 | `portalAction` · `rank` | Ranks tab selector (`t&&e`) | `member_id`, `rank` (rank key) | **Member record** → `onChange` | admin |
 | `portalAction` · `reviewRequest` | admin "Balance change requests" Approve / Reject | `request_id`, `decision` (`approve`\|`reject`), `review_note` (`""` by default) | ignored | admin |
@@ -683,11 +726,11 @@ admin or own rank at or above treasurer (§3.4); **any** = any signed-in user;
 | `portalAction` · `review` | document row Approve / Reject (pending documents only) | `document_id`, `status` (`approved`\|`rejected`), `review_note` | ignored | staff (`fE` `admin:f`) |
 | `portalAction` · `submit` | "Submit document" dialog | `member_id`, `title`, `category`, `file_uri`, `file_name` | ignored | own card or staff |
 | `portalAction` · `documents` | Documents section for staff | `status` (`all`\|`pending`\|`approved`\|`rejected`), `member_id` (`""` = all members), `cursor` | `items` (Document records, as in E10), `has_more`, `next_cursor`, the **same page shape as `v2/list`** | staff |
-| `portalAction` · `orderCard` | "Order card — 80 CAP" / "Restore card" `_E` | `member_id` | **Member record** (`card_ordered_on`) → `onChange` | any viewer of the card |
+| `portalAction` · `orderCard` | "Order card — 80 CAP" / "Restore card" `_E` | `member_id` | **Member record** (`card_ordered_on`) → `onChange` | UI: any viewer of the card. Server: **the member themself or an admin** only (review I3, decided) |
 | `portalAction` · `accrue` | main page effect, when the own Member id is known | `member_id` | `charges` (truthy → refresh). Errors swallowed (`.catch(()=>{})`). | any (own) |
 | `portalAction` · `openingGrant` | same effect | `member_id` | `granted` (truthy → refresh). Errors swallowed. | any (own) |
 | `portalAction` · `request` | `/request` page "Request a balance change" | `member_code`, `requested_balance` (string), `note` | any object (shows "Request received"); optional `full_name` | **anon** |
-| `institutionAction` · `list` | Bank tab fallback (E9) | none | `institutions` (array of Institution: `id`, `name`, `institution_code`, `balance`) | any |
+| `institutionAction` · `list` | Bank tab fallback (E9) | none | `institutions` (array of Institution: `id`, `name`, `institution_code`, `balance`). `balance` is **the caller's own holding** in that institution, 0 if none (decided, review I1; E9, Q2) | any |
 | `institutionAction` · `create` | Institutions tab "Charter an institution" | `name`, `kind` (`government`\|`school`\|`agency`\|`bank`\|`other`), `note` | ignored (refresh) | admin |
 | `institutionAction` · `balance` | institution card "Set balance" | `institution_id`, `balance` (string), `note` | ignored (refresh) | admin |
 | `institutionAction` · `deposit` / `withdraw` | Bank tab, per institution | `institution_id`, `amount` (string) | ignored. Error fallback text: "That transfer did not go through." | any member with a card |
@@ -735,9 +778,11 @@ them is a security requirement.
 
 ### 6.3 Unknown function names and actions
 
-Answer `404 {"error":"Unknown function"}` for an unknown function and
-`400 {"error":"Unknown action"}` for an unknown `action`. **(medium; the UI
-never sends these)**
+Answer `404 {"error":"Unknown function."}` for an unknown function and
+`400 {"error":"Unknown action."}` for an unknown `action`. Use one shared
+helper for every function (`portalAction`, `institutionAction`, `chatAction`,
+`codeLogin`), so the text is the same everywhere (review I22). **(medium; the
+UI never sends these)**
 
 ### 6.4 `siteBalanceApi`: external partner API (not called by the bundle)
 
@@ -789,9 +834,19 @@ Nothing runs on a timer except the chat poll (E12). Analytics is off.
   `auth_required` ("Authentication required") or `user_not_registered`
   (the "Access Restricted … not registered" screen). Any other error →
   `{type:'unknown', message}`, which blocks the app.
-- **Behaviour:** minimal answer `200 {"id":"6ac421a97b16077abb520671","public_settings":{}}`.
+- **Behaviour:** minimal answer `200 {"id":"6ac421a97b16077abb520671","public_settings":"public_without_login"}`.
   **Never answer 403 here** unless the auth spec deliberately wants those
   screens. **(high)**
+- **`public_settings` is a string, not an object (corrected, review W2 / I13).**
+  The SDK types it as the app's visibility:
+  `export type AppPublicSettings = "private_with_login" | "public_with_login" | "public_without_login" | "workspace_with_login" | string;`
+  (SDK `modules/app.types.d.ts:19`) and `public_settings: AppPublicSettings;`
+  (`:30`). `public_without_login` ("Public (no login): Anyone", `:13`) matches
+  this app: `/request` and `/signin` work without signing in. Nothing in the
+  bundle reads the value today, so `{}` was harmless, but a later SDK that
+  checks it would misbehave. Same value as auth spec 5.1 and R2; the scaffold
+  already sends it (`src/compat/app.ts`). **(high for the type; medium for the
+  exact value)**
 - **Who may call it:** anyone.
 - **Side effects:** none.
 - **Evidence:** ``let e=await Z.app.getPublicSettings();m(e),m_.token?await g():(o(!1),i(!1),f(!0)),c(!1)}catch(e){…if(e.status===403&&e.data?.extra_data?.reason){let t=e.data.extra_data.reason;u(t===`auth_required`?…:t===`user_not_registered`?…`` (bundle @418049); SDK `modules/app.js:11-12`.
@@ -806,7 +861,8 @@ Nothing runs on a timer except the chat poll (E12). Analytics is off.
 - Defined in the SDK (`modules/app-logs.js:14-19`) but **never called** by this bundle (`logUserInApp(` appears only in its definition), and it is gated on analytics consent anyway. **No route needed.** A `200 {}` stub costs nothing. **(high)**
 
 #### A4. Realtime socket: `/ws-user-apps/socket.io/`
-- See §4. Opened only when a chat area is shown.
+- See §4. Opened only when a chat area is shown. Answered with the §4.3 (a)
+  decline (decided, review M5), never a 404.
 
 #### A5. Out of scope here (listed so the router reserves them)
 - Auth: `/api/apps/APP/entities/User/me` (GET, PUT) and `/api/apps/APP/auth/*` (auth spec).
@@ -816,7 +872,8 @@ Nothing runs on a timer except the chat poll (E12). Analytics is off.
   "Actors are not available in local development" (`main.ts:93-97`).
 
 #### A6. Static files and SPA routes
-- Serve `public/` unchanged. Client routes (fall back to `index.html`): `/`, `/login`, `/register`, `/forgot-password`, `/reset-password`, `/request`, `/signin`, `/c`, `/c/:code`, and `*` (the 404 page) (``path:`…` `` list in the bundle). Never fall back for `/api/*`, `/functions/*`, `/media/*`, `/ws-user-apps/*` or `/parties/*`.
+- Serve `public/` unchanged. Client routes (fall back to `index.html`): `/`, `/login`, `/register`, `/forgot-password`, `/reset-password`, `/request`, `/signin`, `/c`, `/c/:code`, and `*` (the 404 page) (``path:`…` `` list in the bundle, ending with `` (0,L.jsx)(rc,{path:`*`,element:(0,L.jsx)(y_,{})}) ``, bundle @656427). Never fall back for `/api/*`, `/functions/*`, `/media/*`, `/ws-user-apps/*` or `/parties/*`.
+- **Decided `run_worker_first` list (review M6):** exactly `/api/*`, `/functions/*`, `/media/*`, `/ws-user-apps/*`, `/parties/*`, under `assets` in `wrangler.jsonc`, with `not_found_handling: "single-page-application"`. In SPA mode a browser navigation to a path that is not a file in `public/` gets `index.html` without the Worker running, unless the path is in this list. That matters for files: the document "View" button opens the signed URL as a navigation (`window.open(t,'_blank','noopener,noreferrer')`, I3), so `/media/*` must be listed or the person would see the app instead of their document. There is **no `/files/*` entry**, because no route uses that layout (§5). `wrangler.jsonc` already has this list (in another order, which does not matter). **(high for the mechanism; the list itself is our decision)**
 - `index.html` points to `/icons/logo.png`, `/manifest.json` and `/icons/logo-og.png`. **These are not in `public/`**, so they 404 harmlessly unless we add them.
 
 ---
@@ -840,18 +897,18 @@ Nothing runs on a timer except the chat poll (E12). Analytics is off.
 | `/api/apps/APP/integration-endpoints/Core/UploadPrivateFile` | POST (multipart `file`) | document upload (I2) | **yes** |
 | `/api/apps/APP/integration-endpoints/Core/CreateFileSignedUrl` | POST (JSON) | document "View" (I3) | **yes** |
 | `/api/apps/APP/integration-endpoints/Core/*` (others), `/installable/*`, `/api/apps/APP/integrations/custom/*` | POST | nothing | no |
-| `/media/public/{key}` (our design) | GET, HEAD | `<img src>` of `file_url` | **yes** |
-| `/media/private/{key}?exp&sig` (our design) | GET, HEAD | `signed_url` | **yes** |
+| `/media/public/{key}` (our design, the only public layout) | GET, HEAD | `<img src>` of `file_url` (photos, chat logos and backgrounds, promotion images) | **yes** |
+| `/media/private/{key}?exp=<unix>&sig=<hmac>` (our design, the only private layout) | GET, HEAD | `signed_url` (documents) | **yes** |
 | `/api/apps/APP/functions/portalAction` | POST | 15 actions (§6.2) | **yes** |
 | `/api/apps/APP/functions/institutionAction` | POST | 5 actions | **yes** |
 | `/api/apps/APP/functions/chatAction` | POST | 16 actions | **yes** |
 | `/api/apps/APP/functions/codeLogin` | POST | `/signin` lookup | **yes** (behaviour in the auth spec) |
 | `/functions/siteBalanceApi` | POST, OPTIONS | partner websites (§6.4) | **yes** |
 | `/api/apps/APP/functions/siteBalanceApi` | POST, OPTIONS | possibly partners | stub (alias of the above) |
-| `/api/apps/public/prod/public-settings/by-id/APP` | GET | auth provider on boot (A1) | **stub**: `200 {"id":APP,"public_settings":{}}` |
+| `/api/apps/public/prod/public-settings/by-id/APP` | GET | auth provider on boot (A1) | **stub**: `200 {"id":APP,"public_settings":"public_without_login"}` (a string, W2) |
 | `/api/apps/APP/analytics/track/batch` | POST | only if the analytics meta tag is removed (A2) | stub `200 {}` |
 | `/api/app-logs/APP/log-user-in-app/{page}` | POST | never | no |
-| `/ws-user-apps/socket.io/?EIO=4&transport=websocket…` | GET (WebSocket) | ChatMessage.subscribe (§4) | **stub** (open + `44`) now; yes for full parity |
+| `/ws-user-apps/socket.io/?EIO=4&transport=websocket…` | GET (WebSocket) | ChatMessage.subscribe (§4) | **yes, decided:** the §4.3 (a) decline (open + `44`), never 404; full parity (§4.3 b) later |
 | `/api/apps/APP/actors/…`, `wss://…/parties/…` | POST, WebSocket | CallRoom | see actors spec |
 | `/assets/*`, `/index.html`, SPA routes | GET | browser | **yes** (static) |
 | `/icons/logo.png`, `/icons/logo-og.png`, `/manifest.json` | GET | `index.html` head | optional (missing today) |
@@ -866,44 +923,50 @@ Each question has an answer we will assume if we hear nothing.
    above, who is *not* an administrator opens another member's card, should
    they see that member's charge history?
    *If no answer:* yes. The screen is built to show it for any card a senior
-   member opens.
-2. **Institution balances on the Bank tab.** Should every signed-in member see
-   the list of chartered institutions, with their codes and balances, on the
-   Bank tab?
-   *If no answer:* yes, as the app shows today.
+   member opens. (= consolidated Q47)
+2. **What "Held" means on the Bank tab.** On the Bank tab each institution
+   shows a "Held" amount. Should a member see **their own** money in that
+   institution, or the institution's **total**?
+   *If no answer:* members see their own money in each institution (0 where
+   they have put nothing in); administrators see the totals. Members cannot
+   read the institution list directly, so the tab always asks the server for
+   "your accounts", and institution totals stay private. The tab is titled
+   "Your accounts, in one place." (E9, §6.2; review I1, institutions spec
+   3.1 Option A). (= consolidated Q98)
 3. **Live chat.** Is it acceptable if new chat messages appear within about 2
    seconds, rather than instantly?
    *If no answer:* yes. We launch with the 2-second refresh the app already
-   has, and may add instant delivery later.
+   has, and may add instant delivery later. (= consolidated Q66)
 4. **Document "View" links.** How long should the link that opens a private
    document keep working?
-   *If no answer:* 5 minutes, which was Base44's default.
+   *If no answer:* 5 minutes, which was Base44's default. (= consolidated Q61)
 5. **Picture sizes for chat areas and promotions.** The app limits member
    photos to 5 MB and documents to 20 MB, but sets no limit for chat logos,
    chat backgrounds and promotion pictures. What should their limit be?
-   *If no answer:* 5 MB, the same as member photos.
+   *If no answer:* 5 MB, the same as member photos. (= consolidated Q64)
 6. **Files already uploaded.** Do you have copies of the photos and documents
    that members uploaded to Base44 (for example in a data export)?
    *If no answer:* we import whatever the export contains. Photos or documents
    we cannot copy will show as missing, and members would need to upload them
-   again.
+   again. (= consolidated Q65)
 7. **Outside websites.** Does any outside website already use the balance link
    (`siteBalanceApi`)? If so, can its developer tell us exactly what reply
    their site expects?
    *If no answer:* nobody depends on the exact reply. We will send back a small,
-   documented reply with the member number and the balance.
+   documented reply with the member number and the balance. (= consolidated Q111)
 8. **Number of members.** About how many members does the registry have? The
    admin "Transactions" list can only put names on the 200 newest members.
    Older members show as "A member".
    *If no answer:* fewer than 200 members, so this does not matter yet.
+   (= consolidated Q25)
 9. **Visitor statistics.** Base44 offered visitor analytics, and this copy has
    them switched off. Do you want any visitor statistics?
-   *If no answer:* no. Analytics stay off.
+   *If no answer:* no. Analytics stay off. (= consolidated Q119)
 10. **Who may open private documents.** Who should be able to open a member's
     private documents: only that member and administrators, or also
     Treasurers and above?
     *If no answer:* the member, administrators, and Treasurers and above,
-    because the app shows all documents to that group.
+    because the app shows all documents to that group. (= consolidated Q60)
 
 ---
 
@@ -912,11 +975,15 @@ Each question has an answer we will assume if we hear nothing.
 - **The reply format of `siteBalanceApi`.** The bundle never reads it (Q7).
 - **Base44's own permission rules for these entities.** The schemas are not in
   the bundle. §3.4 follows the UI's gates; whether Base44 enforced the same
-  rules is unknown.
+  rules is unknown. In particular, whether members could read `Institution`
+  (and so saw totals under "Held") is unknown; we decided they cannot (Q2,
+  review I1).
 - **The live data's timestamp format** (naive versus `Z`, §2.4). Check it in
   the export.
 - **`UploadPublicFile`.** It is missing from SDK 0.8.67's typings and from the
   CLI. The `{file_url}` shape comes from the bundle's destructuring only.
-- **The exact Base44 `public-settings` body and `v2/list` cursor format.** The
-  UI ignores the first and treats the second as opaque, so our own choices are
-  safe.
+- **The exact Base44 `public-settings` value and `v2/list` cursor format.** The
+  SDK types `public_settings` as a visibility string, so we send
+  `"public_without_login"` (A1); which value Base44 stored for this app is
+  unknown. The UI ignores that value and treats the cursor as opaque, so our
+  own choices are safe.

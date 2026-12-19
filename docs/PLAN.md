@@ -54,14 +54,14 @@
 ## Target architecture (one Worker: `cap-vault`)
 | Base44 piece | Cloudflare replacement |
 |---|---|
-| Hosting / SPA | Workers Static Assets: `not_found_handling: "single-page-application"`, `run_worker_first: ["/api/*", "/functions/*", "/parties/*", "/ws-user-apps/*", "/files/*"]` |
+| Hosting / SPA | Workers Static Assets: `not_found_handling: "single-page-application"`, `run_worker_first: ["/api/*", "/functions/*", "/parties/*", "/ws-user-apps/*", "/media/*"]` |
 | Entities | **D1**, one typed table per entity, with Base44 ids kept as primary keys, envelope columns (`id`, `created_date`, `updated_date`, `created_by`, `created_by_id`), integer money and an `extra` JSON column. Uses Drizzle schema and migrations. |
 | Entity permissions (RLS) | An explicit per-entity policy module (rank and ownership), enforced in SQL `WHERE` clauses and covered by tests. Base44's default is allow-all, so nothing is copied blindly. |
 | Backend functions | Hono routes `POST /api/apps/:appId/functions/:name` that dispatch on `action`. Money changes use a single conditional `UPDATE` plus a ledger insert in `db.batch()`. |
 | Partner API | `POST /functions/siteBalanceApi`, with the `x-api-key` checked against TrustedSite, CORS limited to the linked origin, and a rate limit |
 | Auth | **Better Auth** on D1: email+password, email OTP, Google and the admin plugin. It sits behind Base44-shaped endpoints that mint a Bearer JWT tied to a revocable D1 session. |
 | Password carry-over | Lazy migration: on a user's first login, the password is checked once against Base44's `/auth/login` and re-hashed locally. Email OTP or reset is the fallback. |
-| Files | **R2** private bucket. Upload endpoints are compatible with Base44's. Public files are served from `/files/public/*`; private files use HMAC-signed `/files/private/*` URLs. |
+| Files | **R2** private bucket. Upload endpoints are compatible with Base44's. Public files are served from `/media/public/*`; private files use HMAC-signed `/media/private/*?exp=&sig=` URLs. |
 | Calls | **Durable Object `CallRoom`** (partyserver), using the same message protocol: `you`, `denied`, `callers`, `signal`, `leave` |
 | Live chat | The UI already polls every 2 s, so it works as-is. Optional: a socket.io-compatible Durable Object hub. |
 | Email | Cloudflare Email Sending (`send_email` binding) from `mail.<domain>`, with a pluggable provider (Resend as fallback) |

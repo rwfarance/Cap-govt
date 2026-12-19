@@ -1,5 +1,7 @@
 # `chatAction` — backend specification (chat areas, direct messages, stage passes, promotions)
 
+Reconciled with docs/specs/_coverage-review.md (conflicts I4, I5, I6, I11, I12, I14, I15, I22, I23, gaps M1, M2, M5, M6, fixes W1, W5).
+
 Status: reverse-engineered from the compiled bundle `public/assets/index-DzLh3DQ7.js` (no source code available).
 Scope: every value of `action` the bundle sends to the `chatAction` backend function, plus the direct entity
 calls the chat screens make (`ChatMessage` list + realtime, `ChatArea`/`Promotion` counts, image uploads).
@@ -8,8 +10,9 @@ Confidence tags: **[high]** = read directly from the bundle/SDK; **[medium]** = 
 wiring; **[low]** = best guess, needs the data export or the owner to confirm. Evidence snippets are verbatim from the
 bundle (byte offsets given as `@123456` so they can be found with `python3 -I -c "s=open(F).read();print(s[N-200:N+400])"`).
 
-Owner questions are numbered **Q1…Q25** (section 10). Technical unknowns that the Base44 data export should answer
-are numbered **T1…T8** (section 11).
+Owner questions are numbered **Q1…Q25** (section 10). Each one also names its number in the consolidated list of
+`docs/specs/_coverage-review.md` section 4, written "(= consolidated Qn)"; elsewhere in this file "Qn" alone means this
+file's own number. Technical unknowns that the Base44 data export should answer are numbered **T1…T8** (section 11).
 
 ---
 
@@ -29,6 +32,12 @@ ordinary refusal with 429/502/503/504 and never put the words "rate limit", "too
 unavailable" in an error message — the UI would silently retry twice (12 s) and then hide the real reason behind the
 "busy" text. Use 400/403/404/409 for refusals; use 429 only for genuine throttling. Because these five actions can be
 retried automatically, they must be **idempotent** (banning the same member twice must not create two bans).
+
+**Status codes used in this file (shared rule, review I15):** `400` for malformed input (missing or over-long fields,
+unknown keys, bad colour, bad URL), `401` no or invalid token, `403` not allowed, `404` not found, **`409` for "not
+enough CAP"** and other conflicts with the current state. Every non-2xx shows the same red text in the UI, so this is
+for consistency with `portalAction` and `institutionAction`, not for the UI **[high that the UI does not care: every
+screen reads only `e.response?.data?.error||e.message`]**.
 
 ### 1.1 Rank ladder (shared with all specs)
 
@@ -84,18 +93,99 @@ messages (the "Open direct chat" button shows no price), calls, moderation and s
 *"Everyone at or above an area's rank reads and writes there for free."* (`@622389` area), *"Once your rank or a stage
 pass opens it, reading and writing cost nothing."* (`@632005`).
 
-All fees "go to the Cap Government" (UI text). In the transactions list a ledger line is drawn as
-`member → Cap Government` **only if its `note` contains "Cap Government"** (case-insensitive):
+All four chat fees "go to the Cap Government", and the chat screens say so in so many words:
+
+```js
+// @612094 (create form)
+[`Costs `,gE.start,` CAP, paid to the Cap Government. Your balance is `,Number(e||0).toFixed(2),` CAP.`]
+// @617554 (Spotlight)
+`Promote a chat area or a link: `,gE.promotion,` CAP, then `,gE.boost,` CAP per boost. Fees go to the Cap Government.`
+// @622404 (directory)
+` CAP opens a new area; a stage pass is `,gE.stageView,` CAP. Those fees go to the Cap Government.`
+```
+
+The Cap Government is a real balance that administrators see: the Charters tab picks the `kind:'government'`
+Institution and draws it as the **"Government treasury"** card with its balance **[high]**:
+
+```js
+// @550183 (Charters tab aE)
+let s=r.find(e=>e.kind===`government`),c=r.filter(e=>e.id!==s?.id);
+// @543650 / @544910 (institution card)
+u=e.kind===`government`; … children:u?`Government treasury`:`Institutional balance`
+```
+
+So every chat fee must **move the CAP from the payer to that treasury**, not just remove it from the payer **[medium:
+the UI text and the treasury card together; the original server code is not visible]**. This is the same rule
+`portalAction.orderCard` follows (`portalAction-membership.md` §12.3 and §13) and `institutions-and-partner-api.md`
+§4.1 requires. Owner question: consolidated Q37 (all fees go into the treasury; default yes).
+
+In the admin Transactions list a ledger line is drawn as `member → Cap Government` **only if its `note` contains
+"Cap Government"** (case-insensitive) **[high]**:
 
 ```js
 // @565991
 function pE(e,t){let n=Number(e.amount)||0,r=e.note||``;return/cap government/i.test(r)?{from:t,to:`Cap Government`,label:r}:n<0?{from:t,to:``,label:r||`Just a change in balance`}:…}
 ```
 
-So every chat fee must write one `LedgerEntry` on the payer: `{ member_id, amount: -fee, balance_after, note }` where
-`note` includes the words "Cap Government" (e.g. `"Opened chat area ABC123 — paid to the Cap Government"`; exact
-wording is ours) **[high for the "Cap Government" substring, low for the rest of the wording]**. There is no
-Government balance on any screen (see Q19 about negative balances).
+### 1.3 Charging a fee: the shared `chargeFee` helper
+
+All four chat fees (`create`, `view`, `promote`, `boost`) go through **one server helper that is shared with
+`portalAction.orderCard`** (membership §12.3), so the fee, the ledger line and the treasury credit are written the same
+way everywhere; membership may reuse it for the treasury credits of `renew` / `accrue` / `assess` (§12.6–12.8).
+Nothing in `chatAction` touches a balance any other way **[our design, follows review M1]**.
+
+`chargeFee(db, { member, feeCents, ledgerKind, ledgerNote, treasuryNote, extra })` builds **one D1 `batch()`** (D1 runs
+a batch as a single transaction):
+
+1. **Ledger line on the payer, which is also the guard.** `INSERT INTO ledger_entries (id, member_id, kind,
+   amount_cents, balance_after_cents, note, created_date, …) SELECT :id, id, :kind, -:fee, balance_cents - :fee, :note,
+   :now … FROM members WHERE id = :member AND balance_cents >= :fee`. If this statement changed 0 rows, the balance was
+   too low (or the member vanished) and nothing else in the batch may take effect.
+2. **Every later statement runs only if that line exists:** each one ends in
+   `… AND EXISTS (SELECT 1 FROM ledger_entries WHERE id = :id)`. Statements, in order:
+   - debit the member: `UPDATE members SET balance_cents = balance_cents - :fee …`;
+   - create the treasury if missing: `INSERT INTO institutions (… kind, name …) SELECT …, 'government', 'Cap Government', …
+     WHERE NOT EXISTS (SELECT 1 FROM institutions WHERE kind = 'government')` with a fresh 13-digit `institution_code`
+     and `chartered_on` = now (institutions §4.1) **[low]**;
+   - credit the treasury: `UPDATE institutions SET balance_cents = balance_cents + :fee WHERE id = (the newest
+     kind='government' row, ORDER BY created_date DESC, id DESC LIMIT 1)`. The newest is the one the Charters tab shows
+     (`r.find` over a `-created_date` list) **[high for which card is shown, low for picking it]**;
+   - one `InstitutionEntry {institution_id, institution_name: <treasury name>, member_id, kind:'funding', amount:+fee,
+     balance_after: <treasury balance after>, note: treasuryNote}` (kinds shown:
+     `` var rE={funding:`Funding`,spending:`Spending`,adjustment:`Adjustment`} `` @548318) **[medium]**;
+   - the action's own writes (`extra`: the new ChatArea, the stage-pass row, the new Promotion, or the boost), so a fee
+     is never taken without the thing it pays for, and never the other way round.
+3. After the batch: if statement 1 changed 0 rows, answer **`409 {"error":"Not enough CAP. This costs <fee> CAP and
+   your balance is <balance> CAP."}`** (wording ours; status per review I15). Balances never go below zero (Q19 =
+   consolidated Q35) **[medium]**.
+
+**Money format (review I14):** balances and fees are stored as integer cents (`*_cents`). The fees are server
+constants (`2000`, `3000000`, `25000`, `30000` cents); **no chat request carries an amount**, so there is no money string
+to parse, and any `amount`/`fee` field a client sends is ignored. Responses send decimal CAP numbers (e.g.
+`data.balance` in `list`), as every other spec does **[high]**.
+
+**Ledger kinds and notes written by chat fees.** The charge history labels only three kinds and shows everything else
+as **"Charge"**, with the note underneath **[high]**:
+
+```js
+// @461310 / @462100 (charge history vy)
+var _y={tax:`Assessment`,renewal:`Renewal`,adjustment:`Adjustment`};
+… children:_y[e.kind]||`Charge`} … children:e.note||e.period||py(new Date(e.created_date))
+```
+
+So the chat kinds must be anything **other than** `tax`, `renewal` or `adjustment`. We pick:
+
+| Action | Fee (cents) | `LedgerEntry.kind` | `LedgerEntry.note` (must contain "Cap Government") | `InstitutionEntry.note` |
+|---|---|---|---|---|
+| `create` | 2000 | `chat_area` | `Opened chat area <code> — paid to the Cap Government` | `Chat area <code> opened by <full_name>` |
+| `view` | 3000000 | `stage_pass` | `Stage pass for chat area <code> — paid to the Cap Government` | `Stage pass for <code> bought by <full_name>` |
+| `promote` | 25000 | `promotion` | `Spotlight promotion — paid to the Cap Government` | `Spotlight promotion by <full_name>` |
+| `boost` | 30000 | `boost` | `Spotlight boost — paid to the Cap Government` | `Spotlight boost by <full_name>` |
+| *(membership `orderCard`, for comparison)* | 8000 | `card` | `Printed member card — paid to the Cap Government` | `Card fee from <full_name>` |
+
+Confidence: **[high]** for "Charge" being shown and for the "Cap Government" substring; **[low]** for the kind values and
+the rest of the wording (ours). The notes deliberately contain no text the member typed (title, blurb), so a
+promotion headline can never change how the line is drawn.
 
 ---
 
@@ -173,10 +263,10 @@ Notation: `L` = caller's level `iy(member.rank)`, `A` = area level `iy(area.rank
 | `is_guest` (internal) | caller is on the area's guest list (`whitelist`) | Moderation "Guest list" | high |
 | `is_banned`, `ban_reason` | caller has an active ban in this area | banned card | high |
 | `has_pass` (internal) | caller bought a stage pass for this area (`view`) | — | high |
-| `can_read` | `!is_banned && (is_admin \|\| is_owner \|\| is_guest \|\| (visibility==='public' && (L ≥ A \|\| has_pass)))` | "Private — guest list only" / "Public — anyone at the rank can enter" (`@636269`) | medium (guest-overrides-rank is Q9) |
+| `can_read` | `!is_banned && (is_owner \|\| is_guest \|\| (visibility==='public' && (is_admin \|\| L ≥ A \|\| has_pass)))`. **Administrators read every public area, but a private area or a direct chat only if they own it or are on its guest list** (review I4) | "Private — guest list only" / "Public — anyone at the rank can enter" (`@636269`) | medium (guest-overrides-rank is Q9); admin rule is the privacy default of Q21 (= consolidated Q71) |
 | `can_post` | `can_read && !(read only because of a stage pass)` i.e. false when the only reason the caller can read is `has_pass` | `@625410` "You hold a stage pass for this area — reading only." | medium (Q3) |
 | `can_enter` (list) | same as `can_read` | "Locked" badge when `!e.can_enter` | medium |
-| `can_moderate` | `is_owner \|\| is_admin \|\| L ≥ iy('treasurer')` | Owner must have it: Studio says *"Add members by their 13-digit number under Moderation."* (`@636675`) but Moderation renders only `c.can_moderate&&(0,L.jsx)(gD` (`@655059`). Treasurer threshold borrowed from `ay` | high (owner), low (others, Q6) |
+| `can_moderate` | Public area: `is_owner \|\| is_admin \|\| L ≥ iy('treasurer')`. Private area: `is_owner \|\| (is_guest && (is_admin \|\| L ≥ iy('treasurer')))`. Direct chat: `is_owner` only (Q14). Administrators and Treasurers get no moderation power over private areas or direct chats they are not invited to (review I4) | Owner must have it: Studio says *"Add members by their 13-digit number under Moderation."* (`@636675`) but Moderation renders only `c.can_moderate&&(0,L.jsx)(gD` (`@655059`). Treasurer threshold borrowed from `ay` | high (owner), low (others, Q6) |
 | `can_waive` | `is_admin \|\| L ≥ iy('treasurer')` — may toggle stage passes | *"A Treasurer has closed stage passes for this area."* (`@631563`); toggle shown only `c.can_waive&&!C` (`@654632`) | medium (Q7) |
 | `can_pass` | `area.visibility !== 'private' && area.allow_stage_pass !== false && !is_banned` | lD shows the buy button only for `stage_gap===1&&e.can_pass`; toggle hidden for private areas | medium |
 
@@ -184,7 +274,16 @@ Notes:
 - The Settings tab only appears for `can_moderate || is_owner` (`@650066` `w=c.can_moderate||c.is_owner`), so a
   Treasurer can only reach the stage-pass toggle if they also get `can_moderate` — another reason `can_moderate`
   includes Treasurer+ **[low]**.
-- `is_admin` = Base44 `User.role === 'admin'` (Q21).
+- `is_admin` = Base44 `User.role === 'admin'` (Q21). Being an administrator never opens a private area or a direct chat
+  by itself: `get` answers 403 (step 4), `list` does not show it, the message list (§6.1) and the CallRoom (§8) refuse it,
+  and `moderation`, `ban`, `unban`, `whitelist`, `unwhitelist`, `customize` refuse it with 403, unless the administrator
+  is the owner or on the guest list **[low: owner's privacy default, review I4 / consolidated Q71]**. The UI has no
+  admin-only chat control, so nothing in the bundle depends on the old "admins see everything" rule **[high: every
+  chat gate in the bundle reads a server flag (`can_read`, `can_moderate`, `can_waive`, `is_owner`); the only `role`
+  the chat pages touch is the user handed to the navigation header, `` (0,L.jsx)(O_,{user:i||{role:`user`},tab:`chats`… ``
+  (`@621373`, `@649235`)]**.
+- The Settings content itself is only drawn inside `c.can_read` (`@653963` `` c.can_read?T?(0,L.jsxs)(`div`,… ``), so a
+  caller who cannot read an area never reaches Moderation or Studio from the UI **[high]**.
 - UI quirk: a private area the caller is not invited to, with `stage_gap ≤ 0`, would render "This area is reserved for
   … and above / Your rank opens every area at or below it." — misleading. We will answer `get` with an error instead
   (see `get`, Q10).
@@ -210,13 +309,16 @@ Notes:
 | `promote` | create a promotion | 250 | any member | nothing (refetches) |
 | `boost` | boost a promotion | 300 | any member | nothing (refetches) |
 
+Every fee in this table is taken by `chargeFee` (§1.3) and paid into the Cap Government treasury (review M1, I6).
+
 **Actions passed as a variable [high]:** `lD` calls `Z.functions.invoke("chatAction",{action:e,area_id:o.id,allow:!0})`
 and is only ever called as `c("view")` (`@630545`, `@631825`). `nD` forwards whole objects through `v(e)` — only
 `{action:"promote",…}` and `{action:"boost",…}` (`@614310`, `@616016`, `@617138`). `fD(e)` receives `customize`, `ban`,
 `whitelist`, `unban`, `unwhitelist` (`@633029`, `@633229`, `@638137`, `@638333`, `@639284`, `@640113`). No other action
 strings exist for `chatAction` in the bundle (11 `chatAction` occurrences, all accounted for).
 
-Unknown actions should return `400 {"error":"Unknown chat action."}` (our wording).
+Unknown actions return the shared unknown-action answer of `docs/contract.md` §6.3, `400 {"error":"Unknown action"}`,
+from the same helper every function uses (review I22; the UI never sends one) **[medium]**.
 
 ---
 
@@ -239,7 +341,9 @@ Unknown actions should return `400 {"error":"Unknown chat action."}` (our wordin
      "Every public chat area." and the "Locked" badge.
   3. Also return **private** areas where the caller is owner or guest (incl. their direct chats) **[medium]** — the card
      can show a "Private" badge, so private areas do appear for someone; but *"Private areas disappear from the
-     directory."* (`@636675`) means they must be hidden from everyone else **[high]**.
+     directory."* (`@636675`) means they must be hidden from everyone else **[high]**. Administrators get no extra
+     private areas here: they see a private area or direct chat only if they own it or are a guest (review I4, §3)
+     **[low, Q21]**.
   4. Compute `can_enter` / `is_owner` per area (§3).
   5. Order: newest first (Q23) **[low]**.
 - **Who may call it:** any signed-in member.
@@ -272,8 +376,9 @@ Unknown actions should return `400 {"error":"Unknown chat action."}` (our wordin
   2. Compute all flags (§3) for the caller.
   3. If the caller cannot read, **still return `200` with `area` and the flags** for public areas — the locked view
      needs `area.rank_min`, `stage_gap` and `can_pass` **[high]**.
-  4. Private area, caller not owner/guest/admin → `403 {"error": "This area is private. Ask its owner to add you to the
-     guest list."}` (our wording; Q10) **[low]**.
+  4. Private area (direct chats included), caller neither owner nor guest → `403 {"error": "This area is private. Ask its
+     owner to add you to the guest list."}` (our wording; Q10) **[low]**. This applies to administrators too (review
+     I4, Q21).
   5. If `is_banned`, return `is_banned:true` and `ban_reason` (and `can_read:false`) **[high]**.
   6. Do **not** return message history here — the panel loads messages itself **[high]**.
   7. Optional: record the caller as a visitor for `member_count` (Q18) **[low]**.
@@ -304,16 +409,19 @@ Unknown actions should return `400 {"error":"Unknown chat action."}` (our wordin
   `promotions`, `self` and closes the form. Return `{ area }` (unused) **[high]**.
 - **UI error handling:** red text next to the button (`role="alert"`).
 - **Behaviour (inferred):**
-  1. Validate: `name` trimmed non-empty ≤ 80; `purpose` ≤ 200; `rank_min` one of the 12 keys **[high]** (client limits).
+  1. Validate: `name` trimmed non-empty ≤ 80; `purpose` ≤ 200; `rank_min` one of the 12 keys **[high]** (client
+     limits). Anything else → `400` (malformed input, I15).
   2. Optional rule: refuse `rank_min` above the caller's own rank (Q5) **[low]**.
-  3. Check `member.balance ≥ 20`; otherwise `400 {"error": "…"}` (Q19) **[medium]**.
-  4. Debit 20 CAP, write a LedgerEntry with "Cap Government" in the note (§1.2) **[high]**.
-  5. Create ChatArea: new unique `code` (format T2), `name`, `purpose`, `rank_min`, `visibility:"public"`,
-     `theme_color:"#2F6D5B"` (UI default), `allow_stage_pass:true` (Q8), owner = caller, `member_count` start value
-     (Q18) **[medium]**.
-  6. Debit + create must be atomic (single D1 batch/transaction).
+  3. Charge 20 CAP through `chargeFee` (§1.3) with `ledgerKind:"chat_area"` and the ChatArea insert as its `extra`
+     write: the debit, the "Cap Government" ledger line, the treasury credit, the `InstitutionEntry {kind:'funding'}`
+     and the new area are one D1 batch **[medium]** (review M1). Balance below 20 → `409 {"error": "Not enough CAP. …"}`
+     (Q19; status per review I15) **[medium]**.
+  4. The ChatArea written in that batch: new unique `code` (format T2), `name`, `purpose`, `rank_min`,
+     `visibility:"public"`, `theme_color:"#2F6D5B"` (UI default), `allow_stage_pass:true` (Q8), owner = caller,
+     `member_count` start value (Q18) **[medium]**.
 - **Who may call it:** any member with enough balance.
-- **Side effects:** `Member.balance −20`; `LedgerEntry` (−20); new `ChatArea`.
+- **Side effects:** `Member.balance −20`; `LedgerEntry {kind:"chat_area", amount:−20}`; Cap Government `Institution.balance
+  +20` (created if missing); `InstitutionEntry {kind:"funding", amount:+20}`; new `ChatArea`.
 - **Evidence:**
   ```js
   // @611667
@@ -385,13 +493,19 @@ Unknown actions should return `400 {"error":"Unknown chat action."}` (our wordin
   `can_read:true` and, for a pass holder, `can_post:false` ("reading only") **[medium]**.
 - **UI error handling:** red text under the button.
 - **Behaviour (inferred):**
-  1. Recompute flags; require `stage_gap === 1`, `can_pass`, not banned, not already able to read **[high]**.
-  2. Require `balance ≥ 30000` (Q1, Q19) **[medium]**.
-  3. Debit 30 000 CAP, LedgerEntry with "Cap Government" note, record the pass `(area, member)` (storage T1)
-     **[high]**.
-  4. Pass duration: permanent (Q2) **[low]**.
+  1. Recompute flags; require `stage_gap === 1`, `can_pass`, not banned, not already able to read **[high]**
+     (refusal → `403`; already holding a pass → `409`).
+  2. Charge 30 000 CAP through `chargeFee` (§1.3) with `ledgerKind:"stage_pass"` and the pass row `(area, member)`
+     (storage T1) as its `extra` write, so the debit, the "Cap Government" ledger line, the treasury credit, the
+     `InstitutionEntry {kind:'funding'}` and the pass are one D1 batch **[medium]** (review M1). Balance below 30 000 →
+     `409` (Q1, Q19; I15) **[medium]**. The pass row has a unique `(area_id, member_id)`, so a double click cannot buy
+     two passes: the second batch fails on the unique key, D1 rolls the whole batch back so nothing is taken, and we answer
+     `409` rather than `500` **[medium]**.
+  3. Pass duration: permanent (Q2) **[low]**.
 - **Who may call it:** members exactly one rank below the area, when stage passes are on and the area is public.
-- **Side effects:** `Member.balance −30000`, `LedgerEntry`, stage-pass record.
+- **Side effects:** `Member.balance −30000`; `LedgerEntry {kind:"stage_pass", amount:−30000}`; Cap Government
+  `Institution.balance +30000` (created if missing); `InstitutionEntry {kind:"funding", amount:+30000}`; stage-pass
+  record. Gaining access is not pushed to the CallRoom (only losing it is, §8.1).
 - **Evidence:**
   ```js
   // @630545
@@ -414,10 +528,13 @@ Unknown actions should return `400 {"error":"Unknown chat action."}` (our wordin
 - **Response used by UI:** none; on success `m()` refetches.
 - **UI error handling:** **none** — the call is not wrapped in try/catch, so a failure shows nothing and the button just
   keeps its old state **[high]**. Keep this action simple and reliable.
-- **Behaviour (inferred):** check `can_waive`; refuse for private areas; set `area.allow_stage_pass = !!allow`
-  **[medium]**. Existing passes stay valid when closed (Q2) **[low]**.
+- **Behaviour (inferred):** check `can_waive`; refuse for private areas; `allow` must be a boolean, else `400`; set
+  `area.allow_stage_pass = allow` **[medium]**. Existing passes stay valid when closed (Q2) **[low]**.
 - **Who may call it:** `can_waive` (Treasurer+ / admin, Q7).
-- **Side effects:** `ChatArea.allow_stage_pass` updated.
+- **Side effects:** `ChatArea.allow_stage_pass` updated. **When stage passes are switched off, notify the CallRoom for
+  this area: `recheck({})` for everyone (§8.1).** With the default answer to Q2 (passes stay valid) nobody loses access
+  and the recheck changes nothing; it matters if the owner decides that closing passes revokes them (review M2)
+  **[low]**. The recheck runs after the D1 write, and its failure never fails this action (§8.1).
 - **Evidence:**
   ```js
   // @648855
@@ -442,14 +559,22 @@ Unknown actions should return `400 {"error":"Unknown chat action."}` (our wordin
 - **UI error handling:** `pD()` → busy text after retries, else `error || message || "Something went wrong."`, shown
   under the Studio. Sent through `fD` (auto-retry, §2.4).
 - **Behaviour (inferred):**
-  1. Owner only (plus admin, Q21) → else `403` **[high]** (Studio renders only for `is_owner`).
+  1. Owner → allowed **[high]** (Studio renders only for `is_owner`). Administrators: allowed on public areas, and on a
+     private area only if they are on its guest list (review I4, Q21); never on a direct chat they did not start (Q14).
+     No screen offers this to administrators. Anyone else → `403` **[low]**.
   2. Update only the fields present (partial update) **[high]** — the upload calls send a single field.
   3. Validate `theme_color` as `#RRGGBB` (ideally one of the six) **[medium]**, `visibility` ∈ {public, private},
-     `purpose` ≤ 200.
-  4. Accept `logo_url`/`background_url` only if they point at our own upload storage (§7) **[medium, security]**.
+     `purpose` ≤ 200; anything else → `400` (I15).
+  4. Accept `logo_url`/`background_url` only if they are one of our own public file URLs, `/media/public/<key>` (§7)
+     **[medium, security]**.
   5. Switching to private hides it from the directory for non-guests; stage-pass toggle disappears for private areas.
-- **Who may call it:** `is_owner`.
-- **Side effects:** `ChatArea.{purpose, theme_color, visibility, logo_url, background_url}`.
+  6. **If `visibility` changed from public to private, notify the CallRoom for this area: `recheck({})` for everyone
+     (§8.1)**, so callers who are neither owner nor guest (administrators included) are dropped (review M2) **[low]**.
+     Logo, background, colour and purpose changes, and private → public, take nobody's access away and need no
+     recheck.
+- **Who may call it:** `is_owner` (and administrators as in step 1).
+- **Side effects:** `ChatArea.{purpose, theme_color, visibility, logo_url, background_url}`; CallRoom `recheck({})` when
+  the area becomes private.
 - **Evidence:**
   ```js
   // @632700
@@ -472,8 +597,9 @@ Unknown actions should return `400 {"error":"Unknown chat action."}` (our wordin
   - `data.guests[]`: `id` (sent back as `guest_id`), `member_name`, `member_code`.
 - **UI error handling:** none for the load — on error the lists simply show *"Nobody is banned."* / *"No guests yet."*
   **[high]**.
-- **Behaviour (inferred):** check `can_moderate`; return the area's active bans and guest list with the members'
-  current names and numbers **[high]**.
+- **Behaviour (inferred):** check `can_moderate` (for private areas and direct chats this keeps out administrators who
+  are not owner or guest, §3, review I4); return the area's active bans and guest list with the members' current names
+  and numbers **[high]**.
 - **Who may call it:** `can_moderate`.
 - **Side effects:** none.
 - **Evidence:**
@@ -501,8 +627,11 @@ Unknown actions should return `400 {"error":"Unknown chat action."}` (our wordin
   5. Idempotent: if already banned, update the reason and return success **[high]** (retries).
   6. Store ban `{ id, area_id, member_id, member_code, member_name, reason, banned_by, created_date }` (T1). A banned
      member loses read/post immediately; remove them from the guest list? — keep both lists independent (ban wins) **[low]**.
+  7. **Notify the CallRoom for this area: `recheck({ userId: <banned member's user_id> })` (§8.1)**, so a banned member
+     who is on the call or listening for it is dropped at once (review M2; CallRoom §9.3) **[low]**. Send it also when
+     the call only updated the reason of an existing ban: it is cheap and keeps retries simple.
 - **Who may call it:** `can_moderate` and higher rank than the target.
-- **Side effects:** new ban record.
+- **Side effects:** new (or updated) ban record; CallRoom `recheck` for the banned member.
 - **Evidence:**
   ```js
   // @637634 / @638137
@@ -552,9 +681,12 @@ Unknown actions should return `400 {"error":"Unknown chat action."}` (our wordin
 - **Response used by UI:** none (refetch).
 - **UI error handling:** `pD()`.
 - **Behaviour (inferred):** `can_moderate`; guest must belong to the area; delete; idempotent **[high]**. In a direct
-  chat, removing one of the two participants should be refused **[low]** (Q14).
+  chat, removing one of the two participants should be refused **[low]** (Q14). After the delete, **notify the CallRoom
+  for this area: `recheck({ userId: <removed guest's user_id> })` (§8.1)**, so a former guest who can no longer read
+  the area (private area, or a public one above their rank) is dropped from the call (review M2) **[low]**. When the
+  guest row was already gone (a retry), skip the recheck or send it anyway; both are safe.
 - **Who may call it:** `can_moderate`.
-- **Side effects:** guest removed.
+- **Side effects:** guest removed; CallRoom `recheck` for that member.
 - **Evidence:**
   ```js
   // @640113
@@ -572,8 +704,10 @@ Unknown actions should return `400 {"error":"Unknown chat action."}` (our wordin
   `code`, `url`, `owner_name` (fallback "member"), `priority` (number).
 - **UI error handling:** none; with no data the empty text *"Nothing promoted yet — put yours at the top of the
   spotlight."* is shown.
-- **Behaviour (inferred):** return all running promotions sorted most-boosted first **[medium]**; for `kind:"chat"`
-  include the area's current `code` **[high]**; `owner_name` = promoter's `full_name` **[medium]**. Meaning of
+- **Behaviour (inferred):** return all promotions sorted most-boosted first **[medium]** (they never end, Q17); for
+  `kind:"chat"` include the area's **current** `code`, joined from `chat_areas.code` on `area_id` at read time, not a
+  stored copy (review I23, data-model §3.8) **[high that the link needs it; medium for the join]**; `owner_name` =
+  promoter's `full_name` **[medium]**. Meaning of
   `priority` (position vs. boost score) is T3 / Q16. Hide chat promotions whose area is private? (our choice: hide)
   **[low]**.
 - **Who may call it:** any member.
@@ -602,16 +736,20 @@ Unknown actions should return `400 {"error":"Unknown chat action."}` (our wordin
 - **Response used by UI:** none; then the form closes, picture cleared, `c()` refetches `chatAreas`, `promotions`, `self`.
 - **UI error handling:** red text under the form. (Upload errors also land here via `e.message`.)
 - **Behaviour (inferred):**
-  1. Validate title/blurb lengths **[high]**; `kind` ∈ {chat, link} **[high]**.
-  2. `kind:"chat"`: area must exist (and be public or the caller's own; Q15); store `area_id` and `code` **[medium]**.
+  1. Validate title/blurb lengths **[high]**; `kind` ∈ {chat, link} **[high]**. Malformed input → `400` (I15).
+  2. `kind:"chat"`: area must exist (and be public or the caller's own; Q15); store `area_id` only. The `code` is not
+     stored: `promotions` joins it from `chat_areas` (review I23, data-model §3.8) **[medium]**.
   3. `kind:"link"`: `url` must be `http://` or `https://` — **reject `javascript:`/`data:`** because it is rendered as
      `<a href={url}>` **[high, security]**.
-  4. `image_url` must be our own upload URL or empty (§7) **[medium]**.
-  5. Balance ≥ 250; debit 250; LedgerEntry with "Cap Government" note **[high]**.
-  6. Create Promotion `{ title, blurb, image_url, kind, url, area_id, code, owner member, owner_name, priority: 0 }`
-     (start value of `priority` is T3) **[low]**.
+  4. `image_url` must be one of our own public file URLs (`/media/public/<key>`, §7) or empty **[medium]**.
+  5. Charge 250 CAP through `chargeFee` (§1.3) with `ledgerKind:"promotion"` and the Promotion insert as its `extra`
+     write: the debit, the "Cap Government" ledger line, the treasury credit, the `InstitutionEntry {kind:'funding'}`
+     and the new Promotion are one D1 batch (review M1) **[medium]**. Balance below 250 → `409` (Q19; I15).
+  6. The Promotion written in that batch: `{ title, blurb, image_url, kind, url, area_id, owner_member_id, owner_name,
+     priority: 0 }` (start value of `priority` is T3) **[low]**.
 - **Who may call it:** any member with balance.
-- **Side effects:** `Member.balance −250`, `LedgerEntry`, new `Promotion`.
+- **Side effects:** `Member.balance −250`; `LedgerEntry {kind:"promotion", amount:−250}`; Cap Government
+  `Institution.balance +250` (created if missing); `InstitutionEntry {kind:"funding", amount:+250}`; new `Promotion`.
 - **Evidence:**
   ```js
   // @614310
@@ -630,10 +768,14 @@ Unknown actions should return `400 {"error":"Unknown chat action."}` (our wordin
 - **Request:** `{ action: "boost", promotion_id }`.
 - **Response used by UI:** none; `c()` refetches (order may change).
 - **UI error handling:** red text under the promote form area (shared `f` state).
-- **Behaviour (inferred):** promotion must exist; balance ≥ 300; debit 300 + LedgerEntry ("Cap Government");
-  increase the promotion's ranking (amount per boost unknown, Q16; we assume `+1`) **[low]**; re-sort.
+- **Behaviour (inferred):** promotion must exist (`404`); charge 300 CAP through `chargeFee` (§1.3) with
+  `ledgerKind:"boost"` and the ranking update (`priority = priority + 1`; amount per boost unknown, Q16) as its `extra`
+  write, all in one D1 batch (review M1) **[low for +1, medium for the fee handling]**; balance below 300 → `409` (Q19;
+  I15); re-sort.
 - **Who may call it:** any member with balance (Q16 — can anyone boost anyone's promotion?).
-- **Side effects:** `Member.balance −300`, `LedgerEntry`, `Promotion.priority` (or boost counter) updated.
+- **Side effects:** `Member.balance −300`; `LedgerEntry {kind:"boost", amount:−300}`; Cap Government
+  `Institution.balance +300` (created if missing); `InstitutionEntry {kind:"funding", amount:+300}`;
+  `Promotion.priority` (or boost counter) updated.
 - **Evidence:**
   ```js
   // @616016 / @617138
@@ -664,8 +806,26 @@ Unknown actions should return `400 {"error":"Unknown chat action."}` (our wordin
   `{type, data, id, timestamp}` (`modules/entities.js:164-197`; CLI `realtime.ts:42-53` emits to every member of the
   room; entity creates are emitted from `entities-router.ts:227`).
 - The UI keeps only `type==="create"` events for the open area and de-duplicates by `id` **[high]**.
-- Our Worker currently declines `/ws-user-apps/*` (404, `src/index.ts`), and the chat still works through polling
-  (≤ 2 s delay) **[high]**. If realtime is added later, events **must be filtered per subscriber's read access** —
+- **Launch behaviour: decline the socket the way socket.io understands, as `docs/contract.md` §4.3 (a) specifies**
+  (review M5, I11, W5). Accept the WebSocket upgrade on `GET /ws-user-apps/socket.io/` in the Worker, send the
+  Engine.IO open frame `0{"sid":…,"upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}`, answer
+  the client's namespace CONNECT `40` with CONNECT_ERROR `44{"message":"Live updates are off; messages refresh every few
+  seconds."}` and close. The client then destroys the socket and never reconnects, and the chat works through the
+  2-second poll (≤ 2 s delay, consolidated Q66) **[high]**:
+
+  ```js
+  // @385753 (socket.io-client in the bundle): CONNECT_ERROR ends the socket for good
+  case X.CONNECT_ERROR:this.destroy();let t=Error(e.data.message);t.data=e.data.data,this.emitReserved(`connect_error`,t)
+  // @389136 (manager defaults): any other failure is retried without limit, every 1–5 s
+  reconnectionAttempts(t.reconnectionAttempts||1/0),this.reconnectionDelay(t.reconnectionDelay||1e3),this.reconnectionDelayMax(t.reconnectionDelayMax||5e3)
+  ```
+
+  **A 404 (or 426, or letting the path fall through to the SPA) is not acceptable**, although the chat would still work:
+  the manager would retry forever every 1–5 s with a console error each time, on every open chat page **[high]**. This
+  corrects the earlier note here that a 404 was fine (review W5). The scaffold now does the decline in
+  `src/compat/realtime.ts` (`declineRealtime`, routed at `src/index.ts:29`); `/ws-user-apps/*` is in the Worker's
+  `run_worker_first` list, together with `/api/*`, `/functions/*`, `/media/*` and `/parties/*`.
+- If realtime is added later (contract §4.3 (b)), events **must be filtered per subscriber's read access** —
   Base44's room is app-wide, so a naive broadcast would leak private/DM messages to anyone subscribed **[high]**.
 
 ### 6.3 Counts on the admin dashboard
@@ -694,12 +854,20 @@ browser writes to these three entities** so nobody can bypass fees, rank gates o
   (`routes/integrations.ts:56-66`; CLI limit 50 MB, line 31) **[high]**.
 - **Client checks:** only `accept="image/*"`; **no size check** for chat images (the profile photo uses
   `ey=5242880` / "Keep the photo under 5 MB." — not applied here) **[high]**. Server must enforce type and size (Q20).
-- **Storage (our design):** R2 bucket, public-read key like `public/<uuid>.<ext>`, served by the Worker; the URL stored
-  as-is in `ChatArea.logo_url`/`background_url` or `Promotion.image_url`. Existing images in the Base44 export point at
-  Base44 storage and must be copied to R2 and rewritten during migration (T8).
+- **Storage and URL layout (one layout for the whole app, `docs/contract.md` §5, review M6 / I12):** the file goes to
+  R2 under a random key that keeps the extension (`<uuid>.<ext>`), and the upload answers
+  `{ "file_url": "https://<host>/media/public/<key>" }`. The Worker serves it at **`GET /media/public/<key>`** (and
+  `HEAD`), public and long-cached, same-origin with the page. The URL is stored as-is in
+  `ChatArea.logo_url`/`background_url` or `Promotion.image_url` **[medium: our design, shared with the member photo]**.
+  `/media/*` is in the Worker's `run_worker_first` list (with `/api/*`, `/functions/*`, `/ws-user-apps/*`,
+  `/parties/*`), so the SPA fallback never answers these paths with `index.html` (contract A6) **[high]**. Chat never
+  uses private files; the signed form `/media/private/<key>?exp=<unix>&sig=<hmac>` is only for documents
+  (contract I3). Existing images in the Base44 export point at Base44 storage and must be copied to R2 and rewritten
+  to `/media/public/<key>` during migration (T8).
 - **Rendering risks:** `background_url` is injected into CSS `backgroundImage: url(${b.background_url})`
-  (`@655204`) and all three are `<img src>`. Server should accept only URLs from our own upload prefix **[high,
-  security]**.
+  (`@654951` `` backgroundImage:b.background_url?`url(${b.background_url})`:`none` ``) and all three are `<img src>`.
+  `customize` and `promote` therefore accept only URLs of the form `https://<our host>/media/public/<key>` (or the
+  root-relative `/media/public/<key>`) whose object exists in our R2 bucket, plus `""` for "no picture" **[high, security]**.
 - **Upload error text:** upload errors are `Base44Error`s whose message is taken from `data.error.message ||
   data.message || data.detail` (`utils/axios-client.js:238`), so the upload endpoint should answer errors as
   `{ "message": "…" }` to get readable text in the UI **[high]**.
@@ -714,7 +882,35 @@ browser writes to these three entities** so nobody can bypass fees, rank gates o
   `{type:"signal",from,kind,data}` or `{type:"denied",reason}` (default text *"This call is not open to you."*,
   `@644494`).
 - **Access rule [medium]:** the actor must apply the same `can_read && !is_banned` check as `get` (the call bar is only
-  shown inside the readable chat view). Whether stage-pass (read-only) holders may join calls is Q24.
+  shown inside the readable chat view), computed by the **same helper** as §3, so the administrator rule of review I4
+  (no private areas or direct chats unless owner or guest) applies to calls without extra code. Whether stage-pass
+  (read-only) holders may join calls is Q24.
+
+### 8.1 Access changes pushed to the CallRoom (`recheck`)
+
+The CallRoom Durable Object checks access when a connection is minted and on `join`. When an action takes access
+**away**, the Worker must tell the DO for that area, so that people already on the call (or listening for it) are
+dropped with a `denied` message (CallRoom §9.3 and §13; review M2) **[low: not visible in the bundle; the default
+answer to CallRoom open question 4 = consolidated Q91 is "drop them at once"]**.
+
+| Trigger | When | Call |
+|---|---|---|
+| `chatAction.ban` | always (new ban or reason update) | `recheck({ userId })` for the banned member's user |
+| `chatAction.unwhitelist` | a guest row was removed | `recheck({ userId })` for the removed guest's user |
+| `chatAction.customize` | `visibility` changed from public to private | `recheck({})` for everyone in the room |
+| `chatAction.setStagePass` | stage passes switched off | `recheck({})`; changes nothing while passes stay valid (Q2), needed if closing them revokes them |
+| `portalAction.rank` (membership §12.5) | a member's rank was lowered | `recheck({ userId })` in every room where that user is connected (membership spec) |
+
+Rules for all triggers **[our design]**:
+- Call the DO **after** the D1 write has committed: `env.CALL_ROOM.get(env.CALL_ROOM.idFromName(area.id)).recheck(…)`
+  (binding and naming as in CallRoom §13). The DO re-evaluates each affected socket with the shared §3 helper and sends
+  `denied {reason}` with the matching text of CallRoom §10.1 to those who lost access.
+- Run it in `ctx.waitUntil(…)` and **never let it fail the action**: the change is already stored, and `ban`,
+  `unwhitelist` and `customize` are retried by `fD` on 429/502/503/504 (§2.4), so a DO error surfacing as a 5xx would
+  make the UI repeat the call and finally show "The registry is busy right now." Log the error instead.
+- Actions that only **grant** access (`unban`, `whitelist`, `view`, `customize` private → public, `setStagePass` on) send
+  nothing. A listener refused earlier does not come back by itself until the page is reloaded (review M7, CallRoom
+  spec).
 
 ---
 
@@ -764,7 +960,7 @@ Computed per caller (not stored): `can_enter`, `is_owner` (in `list`); `can_read
 | `image_url` | URL or `""` | picture | `promote` | high |
 | `kind` | `"chat"` \| `"link"` | link type | `promote` | high |
 | `area_id` | string \| null | — | `promote` (chat) | high |
-| `code` | string | `/c/{code}` link | — | copied from area by server [medium] |
+| `code` | string | `/c/{code}` link | — | **not stored**: joined from `chat_areas.code` on `area_id` when `promotions` answers (data-model §3.8, review I23) [medium]; an imported stored copy goes to `extra` only (data-model T11) |
 | `url` | http(s) URL \| null | external link | `promote` (link) | validate scheme [high] |
 | `owner_name` | string | "· name" (fallback "member") | — | server-set [medium] |
 | `priority` | number | "rank #N", order | — | meaning T3 |
@@ -780,8 +976,14 @@ Computed per caller (not stored): `can_enter`, `is_owner` (in `list`); `can_read
 ### 9.5 Other entities touched
 
 - `Member` (read): `id`, `user_id`, `rank`, `balance`, `member_code`, `full_name`; (write) `balance`.
-- `LedgerEntry` (write, one per fee): `member_id`, `amount` (negative), `balance_after`, `note` containing
-  "Cap Government" (`@565991`, `@566158`).
+- `LedgerEntry` (write, one per fee): `member_id`, `kind` (`chat_area`, `stage_pass`, `promotion` or `boost`, all shown
+  as "Charge"), `amount` (negative), `balance_after`, `note` containing "Cap Government" (`@565991`, `@566158`; §1.3).
+- `Institution` (write, one per fee): the `kind:'government'` record's `balance` `+fee`; created as "Cap Government"
+  if none exists (§1.3, review M1).
+- `InstitutionEntry` (write, one per fee): `institution_id`, `institution_name`, `member_id`, `kind:'funding'`,
+  `amount` (positive), `balance_after` (treasury), `note` (§1.3).
+- CallRoom Durable Object (internal call, no entity): `recheck` after `ban`, `unwhitelist`, `customize` (to private)
+  and `setStagePass` (off) (§8.1).
 
 ---
 
@@ -790,57 +992,59 @@ Computed per caller (not stored): `can_enter`, `is_owner` (in `list`); `can_read
 Plain-language questions; if there is no answer we go with the stated assumption.
 
 1. **Q1.** The app shows a stage pass as **30,000 CAP** (opening a new area is only 20 CAP). Is 30,000 correct?
-   *If no answer:* we charge exactly 30,000 CAP, as the screen says.
+   *If no answer:* we charge exactly 30,000 CAP, as the screen says. (= consolidated Q77)
 2. **Q2.** Once someone buys a stage pass for an area, how long does it last — forever, or for a period? And does it stay
-   valid if a Treasurer later closes stage passes? *If no answer:* it lasts forever and stays valid.
+   valid if a Treasurer later closes stage passes? *If no answer:* it lasts forever and stays valid. (= consolidated Q78)
 3. **Q3.** One screen says a stage pass lets you "read and write for free", but the chat box says "You hold a stage pass
-   — reading only". Can stage-pass holders write messages? *If no answer:* reading only.
+   — reading only". Can stage-pass holders write messages? *If no answer:* reading only. (= consolidated Q79)
 4. **Q4.** The app's price list contains a "join: 1 CAP" price that no screen ever shows. Was there ever a 1 CAP charge
-   (for joining an area, or per message)? *If no answer:* nothing costs 1 CAP; joining and messaging are free.
+   (for joining an area, or per message)? *If no answer:* nothing costs 1 CAP; joining and messaging are free. (= consolidated Q76)
 5. **Q5.** When opening a new area, may a member pick a minimum rank higher than their own rank? *If no answer:* no —
-   they can only choose their own rank or lower.
+   they can only choose their own rank or lower. (= consolidated Q67)
 6. **Q6.** Besides the area's owner, who can ban and add guests in an area? *If no answer:* Treasurers and every rank
-   above, plus registry administrators.
+   above, plus registry administrators. (= consolidated Q82)
 7. **Q7.** Who can switch stage passes on or off for an area? Can the owner do it if they rank below Treasurer?
-   *If no answer:* only Treasurers and above (and administrators).
-8. **Q8.** Are stage passes switched on or off when a new area is opened? *If no answer:* on.
+   *If no answer:* only Treasurers and above (and administrators). (= consolidated Q80)
+8. **Q8.** Are stage passes switched on or off when a new area is opened? *If no answer:* on. (= consolidated Q81)
 9. **Q9.** If an owner adds someone to the guest list ("Allow"), can that person enter even when their rank is below the
-   area's minimum? *If no answer:* yes, the guest list lets them in; a ban still keeps them out.
+   area's minimum? *If no answer:* yes, the guest list lets them in; a ban still keeps them out. (= consolidated Q83)
 10. **Q10.** What should someone see if they open a link to a private area they were not invited to? *If no answer:* a
-    short message: "This area is private. Ask its owner to add you to the guest list."
+    short message: "This area is private. Ask its owner to add you to the guest list." (= consolidated Q72)
 11. **Q11.** Can a moderator ban the area's owner (for example a Governor banning a Citizen who owns the area)?
-    *If no answer:* no, the owner can never be banned from their own area.
-12. **Q12.** Who can lift a ban? *If no answer:* the area's owner, or a moderator ranked above the banned member.
+    *If no answer:* no, the owner can never be banned from their own area. (= consolidated Q84)
+12. **Q12.** Who can lift a ban? *If no answer:* the area's owner, or a moderator ranked above the banned member. (= consolidated Q85)
 13. **Q13.** Do direct (one-to-one) chats cost anything, and can any member message any other member regardless of rank?
-    *If no answer:* free, and anyone can message anyone.
+    *If no answer:* free, and anyone can message anyone. (= consolidated Q73)
 14. **Q14.** In a direct chat, who controls its look and guest list — the person who started it, or both? *If no
-    answer:* the person who started it is the owner; neither participant can be removed.
+    answer:* the person who started it is the owner; neither participant can be removed. (= consolidated Q74)
 15. **Q15.** When promoting a chat area, can a member promote any area, or only one they own? *If no answer:* any area
-    that is public (or their own private one).
+    that is public (or their own private one). (= consolidated Q86)
 16. **Q16.** How does boosting work: does each boost move a promotion up by one step, and can anyone boost someone else's
     promotion? *If no answer:* each 300 CAP boost adds one point, the most-boosted promotion is shown first, and anyone
-    can boost any promotion.
-17. **Q17.** Do promotions ever end on their own, and can the owner remove one? *If no answer:* they stay up until an
-    administrator removes them.
+    can boost any promotion. (= consolidated Q87)
+17. **Q17.** Do promotions ever end on their own, and can the owner remove one? *If no answer:* they never end and
+    there is no remove button; if you ask us, we remove one directly in the database (review I5). (= consolidated Q88)
 18. **Q18.** What does the "members" number on an area count? *If no answer:* the number of different members who have
-    opened the area at least once (we will keep the numbers from the old app for existing areas).
+    opened the area at least once (we will keep the numbers from the old app for existing areas). (= consolidated Q69)
 19. **Q19.** If a member does not have enough CAP for a fee, should the app refuse, or let the balance go below zero?
-    *If no answer:* refuse with a clear message.
+    *If no answer:* refuse with a clear message. (= consolidated Q35)
 20. **Q20.** Is there a size limit for chat logos, backgrounds and promotion pictures? (Profile photos are limited to
-    5 MB.) *If no answer:* images only, up to 5 MB.
-21. **Q21.** Should registry administrators be able to enter, moderate and change every chat area? *If no answer:* yes.
+    5 MB.) *If no answer:* images only, up to 5 MB. (= consolidated Q64)
+21. **Q21.** Should registry administrators be able to enter, moderate and change every chat area, including private
+    areas and one-to-one direct chats? *If no answer:* every public area, yes; private areas and direct chats only if
+    they own them or are on the guest list (review I4). (= consolidated Q71)
 22. **Q22.** Can someone who is signed in but has not enrolled as a member use the chat areas? *If no answer:* no — they
-    see a message asking them to enroll first.
-23. **Q23.** In what order should areas appear in the directory? *If no answer:* newest first.
+    see a message asking them to enroll first. (= consolidated Q70)
+23. **Q23.** In what order should areas appear in the directory? *If no answer:* newest first. (= consolidated Q68)
 24. **Q24.** Can stage-pass holders join voice/video calls in that area? *If no answer:* yes, anyone who can read the
-    area can join its calls.
+    area can join its calls. (= consolidated Q89)
 25. **Q25.** The app has no button to delete or edit a message. Should moderators be able to delete messages?
-    *If no answer:* no; we keep the app as it is.
+    *If no answer:* no; we keep the app as it is. (= consolidated Q75)
 
 ## 11. Technical unknowns (to resolve from the Base44 data export, not owner questions)
 
 - **T1.** Where bans, guests and stage passes were stored (no separate entity is listed; possibly arrays on
-  `ChatArea`). We will use D1 tables `chat_bans`, `chat_guests`, `chat_passes` either way and import whatever the export
+  `ChatArea`). We will use D1 tables `chat_area_bans`, `chat_area_guests`, `chat_area_passes` (data-model 3.9.1) either way and import whatever the export
   contains.
 - **T2.** Format/length/case of `ChatArea.code` (only ever displayed and used in URLs). New codes must match the old
   format so links keep working; existing codes are kept unchanged.
@@ -853,4 +1057,4 @@ Plain-language questions; if there is no answer we go with the stated assumption
   itself states: "Chat area not found." and "You can only ban someone ranked below you.").
 - **T7.** Whether Base44 filtered realtime `ChatMessage` events by read access (the CLI emulator does not).
 - **T8.** Image URLs in existing `logo_url`, `background_url`, `image_url` point at Base44 storage — copy to R2 and
-  rewrite during migration (without contacting the live app beyond the sanctioned export).
+  rewrite to `/media/public/<key>` (§7) during migration (without contacting the live app beyond the sanctioned export).

@@ -1,5 +1,7 @@
 # `portalAction`: membership, the member card and dues (plus `codeLogin.lookup`)
 
+Reconciled with docs/specs/_coverage-review.md (conflicts I3, I7, I10, I14, I15, I21, I24, gaps M1, M2, M3, M4, M6, M8, M9, fixes W3).
+
 Backend spec for the Cloudflare rewrite of **Citizen Vault (Copy)**. We keep the compiled frontend exactly as it is. The new Worker (D1 + R2) has to answer the same HTTP calls in a way this UI accepts.
 
 This document covers:
@@ -26,7 +28,7 @@ Nothing in this document came from the live Base44 app. No network requests were
 | **(medium)** | Strongly implied by the UI (copy text, which caches it refreshes, field names). |
 | **(low)** | A design choice we make because the UI gives no answer. It needs the owner's confirmation (see §16). |
 
-Open questions are numbered **Q1…Q24**. Each one is raised where it comes up and appears again in the list at the end (§16), together with what we will assume if there is no answer.
+Open questions are numbered **Q1…Q24**. Each one is raised where it comes up and appears again in the list at the end (§16), together with what we will assume if there is no answer. In §16 each one also names the merged owner question it belongs to in `_coverage-review.md` section 4 ("= consolidated Qn"); the numbers here are unchanged.
 
 ### 0.1 Correction: `/c` and `/c/:code` are chat pages, not member-card pages
 
@@ -74,12 +76,15 @@ A signed-out visitor who opens `/` is sent to `/signin`. **(high)**
 - **Errors must be non-2xx** with JSON `{ "error": "Human readable text" }`. Every caller in this document shows `e.response?.data?.error||e.message`. If `error` is missing, the user sees axios's generic "Request failed with status code 400". Base44's own local backend uses the same shape (CLI `routes/functions.ts:66`: `res.status(500).json({ error: message })`). The existing helper `src/compat/errors.ts` (`{message, detail, error}`) is fine. **(high)**
 - **Never return 200 with an `error` field.** Only one caller (the "Open a card" tab) checks for it (`if(e?.error){m(e.error);return}`). The other enrol form would treat it as a new member card. **(high)**
 - The error text is shown to members word for word, so it must be plain English.
+- **Status codes (review I15, shared with the other specs):** 400 for malformed input (a missing or wrongly typed field, an unknown rank key, a bad date, digits that are not exactly five); 401 when not signed in; 403 when signed in but not allowed; 404 when the member does not exist; **409 for a conflict with the current state**, which includes **"not enough CAP"** (renewal and card fees), "You already have a member card." and five digits that match more than one card. Every non-2xx shows the same red text, so the choice is cosmetic for the UI, but all specs use the same mapping. **(low, our choice)**
 
 ### 1.3 Identity and permissions
 
 Base44 ran backend functions with a service-role token in addition to the user's token (CLI `routes/functions.ts:27-33`: "Base44 always injects a service role token when forwarding to functions"). The function therefore has full data access and **must check the caller itself**. Our Worker resolves the caller from the `Authorization` bearer token and applies the gates below. **(high)**
 
 `User.role` is `"admin"` or `"user"` (CLI `routes/entities/current-user.ts:18`).
+
+How the Worker gets the caller (decided, review I10; details in `auth.md` §8): the bearer token is our own Base44-style HS256 JWT, tied to a session row in D1 that Better Auth manages. The Worker verifies the JWT, checks that the session row still exists (so a token can be revoked), and loads Better Auth's `user` row. `User.role` is that row's `role` column from the Better Auth admin plugin (`"admin"` or `"user"`). Base44 user ids are kept as Better Auth user ids, so `Member.user_id` keeps pointing at the right account after import. **(medium)**
 
 | Gate | UI definition | Evidence |
 |---|---|---|
@@ -168,13 +173,15 @@ Every Member field that the screens in this document read or send. "Platform" me
 | `member_code` | string of exactly 13 digits | card ("Unique member number", bar pattern, PDF file name, "Use this card"), directory, "Your CAP code" after enrolment | `enroll` | ``"data-testid":`member-code`,children:e.member_code`` | high |
 | `rank` | one of the 12 keys in §1.4; empty = resident | card badge, directory badge, ranks tab, rank counts, code lookup | `rank` (default at `enroll`) | `o=ry(e.rank)`, `` e.rank\|\|`resident` `` | high |
 | `balance` | number (CAP, 2 decimals) | balance panel, renew button (≥ 50), assessment estimate, bank tab | `enroll`/`openingGrant`, `renew`, `orderCard`, `accrue`, `assess` (and `balance`, other spec) | `Number(e.balance)>=50`, `Number(e.balance).toLocaleString(…)` | high |
-| `photo_url` | string (public https URL) or empty | card portrait, directory, sidebar | `photo` | `` e.photo_url?(0,L.jsx)(`img`,{src:e.photo_url,…crossOrigin:`anonymous` `` | high |
+| `photo_url` | string or empty: a same-origin URL `https://<our host>/media/public/<key>` (review M6; imported photos are copied to R2 and rewritten to this layout, §15.6) | card portrait, directory, sidebar | `photo` | `` e.photo_url?(0,L.jsx)(`img`,{src:e.photo_url,…crossOrigin:`anonymous` `` | high (field); medium (URL layout) |
 | `renewed_until` | date `YYYY-MM-DD` or empty | card "Expires", dues "Membership term" | `renew` | ``e.renewed_until?new Date(e.renewed_until+`T00:00:00`):W_(i,6)`` | high |
 | `tax_anchor` | date `YYYY-MM-DD` or empty | dues "Next on", "awaiting collection" | `accrue`, `assess` | ``e?.tax_anchor?new Date(e.tax_anchor+`T00:00:00`):new Date(e?.created_date…)`` | high |
 | `card_ordered_on` | date `YYYY-MM-DD` or empty | printed card panel ("Last issued …") | `orderCard` | `o=!!e.card_ordered_on`, ``py(new Date(e.card_ordered_on+`T00:00:00`))`` | high |
 | `created_date` | ISO timestamp | card "Issued", default expiry, default assessment anchor | platform | `i=new Date(e.created_date)` | high |
 | `updated_date`, `created_by`, `created_by_id` | platform | not read by these screens | platform | CLI `entities-router.ts:101-128` | high |
-| *(our own)* `opening_granted_at` | ISO timestamp or empty | **not read by the UI** | `enroll` / `openingGrant` | needed to make the grant one-time (§6) | low (our design) |
+| *(our own)* `opening_granted_at` | ISO timestamp, or NULL = not yet granted | **not read by the UI** | `enroll` / `openingGrant`; set on every imported member | needed to make the grant one-time (§6). **A real column `members.opening_granted_at TEXT`** in the D1 schema: not a key in `extra` and not derived from the ledger (review I7 and M3 (a); `data-model.md` 3.1 and 6 add it). The guarded update in §12.2 needs a column it can test in `WHERE opening_granted_at IS NULL`. | low (our design); column decided |
+
+**Money (review I14).** D1 stores every balance and amount as integer cents (`balance_cents`, `amount_cents`, …); responses send JSON decimal numbers with at most two decimals, as every other spec does. No action in this document receives a money amount from the client (the fees are server constants: 50, 80, 3%, 10,000), so there is nothing to parse here; any other spec that does parse one uses the strict rule `^-?\d+(\.\d{1,2})?$` and refuses anything else with 400. An `amount`/`fee` field sent to these actions is ignored. Assessment charges are rounded to whole cents the way the panel's estimate is (`Math.round(…*uy*100)/100`, §5.1), see §5.2 step 2. **(high** for the UI's number format; **low** for the storage, our design)
 
 **Every action here that returns a member must return the full record**, never a partial one. The UI swaps the selected member for the returned object (`function h(e){e&&n?.id===e.id&&r(e),…}`, bundle @571555). A record without `dob` or `created_date` then crashes the card (§1.6). **(high)**
 
@@ -204,7 +211,7 @@ The bar pattern under the number is decoration, worked out from the digits in th
 
 1. Store `member_code` as a **string of exactly 13 digits**. Make the first digit 1–9 so it survives anyone who treats it as a number. **(medium)**
 2. It must be unique across members. **(high)**
-3. **Its last five digits must also be unique across members.** `codeLogin.lookup` receives only those five digits (§12.10). If two cards shared them, the lookup could not tell them apart. **(medium-high)** This caps the registry at 100,000 cards. On import, check the existing data for clashes (Q17).
+3. **Its last five digits must also be unique across members.** `codeLogin.lookup` receives only those five digits (§12.10). If two cards shared them, the lookup could not tell them apart. **(medium-high)** This caps the registry at 100,000 cards. On import, check the existing data for clashes (Q17). Imported clashes are **kept as they are** (no number changes without the owner's OK); for those digits `codeLogin.lookup` answers 409 "matches more than one card" and the person signs in with email or Google instead (§12.10, review M8).
 4. Generate random digits (for example with `crypto.getRandomValues`) and retry on any clash. Do not derive digits from the name or date of birth unless the owner asks (Q16). **(low)**
 5. Never change a member's number after it is issued. It is printed on cards and used by partner sites and in chats. **(medium)**
 
@@ -235,11 +242,11 @@ a=e.renewed_until?new Date(e.renewed_until+`T00:00:00`):W_(i,6) … [`Expires`,q
 
 ### 4.2 Renewal rules we will implement
 
-1. Fee: 50 CAP from the member's own balance. Refuse (400) if the balance is below 50. **(high)**
+1. Fee: 50 CAP from the member's own balance. Refuse with **409** if the balance is below 50 (review I15). **(high** that it is refused)
 2. New end date: **6 months** added. If the term is still running, add to the current end date; if it has lapsed, start from today. **(low)** (Q1, Q2)
 3. Store the new end as `renewed_until` (`YYYY-MM-DD`) and return the full Member. **(high)**
-4. Write one LedgerEntry `kind: "renewal"`, `amount: -50`. **(medium)** Where the 50 CAP goes is Q5.
-5. No automatic renewal. The member, or staff, presses the button. **(low)** (Q4)
+4. Write one LedgerEntry `kind: "renewal"`, `amount: -50`. **(medium)** The 50 CAP goes to the Cap Government treasury (Q5, assumed yes): one InstitutionEntry per renewal, in the same batch (§12.6, review M4).
+5. No automatic renewal. The member, or an administrator, presses the button; staff who are not administrators are refused (§12.6, review I3). **(low)** (Q4, Q13)
 
 ---
 
@@ -270,10 +277,12 @@ For one member:
 
 1. `anchor` = `tax_anchor` or the date part of `created_date`. `k` = floor((today − anchor) / 30 days). If `k` = 0, nothing is due. **(high)** Every member is included, whatever their rank or role (Q10). **(low)**
 2. For each period i = 1…k: charge = round(max(0, balance) × 0.03, 2 decimals). Each charge is taken from the balance that is left after the previous one. **(low)** (Q7)
-3. Write one LedgerEntry per period: `kind: "tax"` (shown as "Assessment"), `amount: −charge`, `balance_after`, `note` = `Monthly assessment (3%) — Cap Government` (so the admin Transactions list shows it as a payment to the Cap Government, §7; only if Q6 is answered that way), and `period` = that period's dates as text (for example `2026-11-19 → 2026-12-18`). The charge history prints `note` first and `period` only when there is no note. **(medium** for `kind`; **low** for the texts.) Skip writing a line when the charge is 0, but still count the period as handled. **(low)**
+3. Write one LedgerEntry per period: `kind: "tax"` (shown as "Assessment"), `amount: −charge`, `balance_after`, `note` = `Monthly assessment (3%) — Cap Government` (so the admin Transactions list shows it as a payment to the Cap Government, §7; Q6 is assumed to be answered that way), and `period` = that period's dates as text (for example `2026-11-19 → 2026-12-18`). The charge history prints `note` first and `period` only when there is no note. **(medium** for `kind`; **low** for the texts.) Skip writing a line when the charge is 0, but still count the period as handled. **(low)**
 4. Move `tax_anchor` forward by **k × 30 days**, keeping the original cycle. The UI expects "awaiting collection" to drop to 0 after a collection, and only this keeps "Next on" on the same cycle. **(medium)** (Q24)
-5. Do steps 2–4 in one transaction, and only if `tax_anchor` still has the value read in step 1. A second request at the same moment then finds nothing to do (§1.7). **(high)**
-6. Where the assessed CAP goes (destroyed, or paid into the Cap Government treasury) is Q6. We assume the treasury, as for the other fees (§7). **(low)**
+5. Do steps 2–4 and step 6 in one transaction, and only if `tax_anchor` still has the value read in step 1. A second request at the same moment then finds nothing to do (§1.7). **(high)**
+6. **Treasury line (review M4).** Where the assessed CAP goes (destroyed, or paid into the Cap Government treasury) is Q6. We assume the treasury, as for the other fees (§7). **(low)** In the same batch as steps 2–4: add the member's total for this collection (the sum of the k charges) to the `kind:"government"` Institution's `balance`, and write **one InstitutionEntry for this member for this collection**, never one per period: `{institution_id, institution_name (the treasury's name, copied), member_id, kind:"funding", amount:+total, balance_after, note:"Monthly assessment from <full_name>"}` (add ` — <k> periods` when k > 1). Write no InstitutionEntry when the total is 0. **(low** for the texts; **medium** that it must be one line per member and not per period.)
+
+   Why one line per member: `assess` covers every member and every overdue period, and the Charters "Charter balance history" shows only the 8 newest lines (``InstitutionEntry.list({sort:`-created_date`,limit:8})``, bundle @549992). One line per period could write thousands of rows in one run. One summary line per `assess` run was the other option; we did not pick it, because it would not fit in the per-member batches of §12.8 step 4. A large `assess` run will still fill the Charters history with assessment lines; that is expected.
 
 ---
 
@@ -290,7 +299,7 @@ Our design: **(low)**
 
 - `enroll` creates the card **and** applies the grant in the same transaction: `balance = 10000`, one LedgerEntry `kind: "adjustment"`, `amount: 10000`, `note: "Opening balance"`, and sets the hidden marker `opening_granted_at`. The enrol response then already shows 10,000. This matters for administrators: their screen keeps the object returned by `enroll` as the selected card and would show 0 until reloaded.
 - `openingGrant` is a safety net. If the marker is empty, it applies the same grant and answers `{granted:true}`. Otherwise it answers `{granted:false}` and changes nothing.
-- **Import:** every member imported from Base44 must get `opening_granted_at` set during import, so nobody is paid twice (Q19).
+- **Import:** every member imported from Base44 must get `opening_granted_at` set during import, so nobody is paid twice (Q19). The marker is the `members.opening_granted_at` column (§2, review I7); the import checklist in `docs/specs/import.md` (review M9) must include this step.
 - Whether the 10,000 comes out of the Cap Government treasury or is new money is Q11. We assume new money. In the admin "Transactions" list, a positive line without "Cap Government" in its note appears as "Registry office → Name" (`pE`, bundle @565920). **(high** for that display rule)
 
 ---
@@ -308,7 +317,8 @@ n?`Charging…`:o?`Restore card — ${gE.card} CAP`:`Order card — ${gE.card} C
 - Ordering and re-ordering ("restore") cost the same: 80 CAP. **(high)**
 - "The fee goes to the Cap Government." The Cap Government is the Institution with `kind: "government"`; its balance is shown as "Government treasury" (bundle @543312 ``government:{label:`Cap Government`…}``, and `` u?`Government treasury`:`Institutional balance` ``). So the 80 CAP should be added to that institution's balance. **(medium)**
 - The admin "Transactions" list shows a line as "Member → Cap Government" only if its `note` contains "cap government" (``/cap government/i.test(r)?{from:t,to:`Cap Government`,label:r}``, bundle @565920). So the ledger note for this fee must contain the words "Cap Government". **(medium)**
-- The button is never disabled for a low balance, so the server must refuse when the balance is below 80. **(high)**
+- The button is never disabled for a low balance, so the server must refuse (409, §12.3) when the balance is below 80. **(high)**
+- The panel is drawn for whichever card is on screen, with no admin or owner flag passed in (`` p&&(0,L.jsx)(_E,{member:p,onChange:h},`card-`+p.id) ``, bundle @575941). So a Treasurer viewing another member also sees the button; the server refuses them (§12.3, review I3).
 - Nothing in the bundle shows that an order is passed to anyone for printing (Q12).
 
 ---
@@ -323,10 +333,11 @@ r?`Saving photo…`:e.photo_url?`Replace photo`:`Upload your photo`
 
 Two calls, in this order:
 
-1. **Upload:** `POST /api/apps/6ac421a97b16077abb520671/integration-endpoints/Core/UploadPublicFile`, `multipart/form-data` with one part `file` (SDK `modules/integrations.js:43-68`). The answer goes through the unwrapping client, so the UI reads `file_url` straight from the JSON body: return `{ "file_url": "https://…" }`. (The CLI emulator only implements `Core/UploadFile` with the same `{file_url}` answer, CLI `routes/integrations.ts:56-66`.) **(high)**
+1. **Upload:** `POST /api/apps/6ac421a97b16077abb520671/integration-endpoints/Core/UploadPublicFile`, `multipart/form-data` with one part `file` (SDK `modules/integrations.js:43-68`). The answer goes through the unwrapping client, so the UI reads `file_url` straight from the JSON body: return `{ "file_url": "https://<our host>/media/public/<key>" }` (contract I1 layout, review M6). (The CLI emulator only implements `Core/UploadFile` with the same `{file_url}` answer, CLI `routes/integrations.ts:56-66`.) **(high)**
    - Upload errors become a `Base44Error`, which has no `.response`. The UI then shows `e.message`, which the SDK takes from `data.error.message || data.message || data.detail` (SDK `utils/axios-client.js:238`). So an upload error body **must contain `message`** (the `src/compat/errors.ts` helper does). **(high)**
    - The browser already stops non-images and files over 5 MB. The server should check again: an `image/*` type, at most 5 MB. **(medium)** (Base44's own limit was 50 MB, CLI `routes/integrations.ts:30-32`.)
-   - Store the file in a **public** R2 bucket or route. **It must send `Access-Control-Allow-Origin: *`.** The card shows the photo with `` crossOrigin:`anonymous` ``. Without that header the browser refuses to show the image at all, and the PDF download cannot include it. **(high)**
+   - Store the file in R2 under a random key (keep the extension) and serve it from our own origin at **`GET`/`HEAD /media/public/<key>`**, the layout every spec uses (contract §5 file-serving routes, review M6). `/media/*` is in the Worker's `run_worker_first` list (with `/api/*`, `/functions/*`, `/ws-user-apps/*`, `/parties/*`), so the SPA fallback never answers it with `index.html`. **(medium** for the layout, our design)
+   - **CORS (corrected, review W3 and I24).** The card draws the photo with `` crossOrigin:`anonymous` `` (`` src:e.photo_url,alt:`${e.full_name} portrait`,crossOrigin:`anonymous` ``, bundle @455966). That makes the browser fetch it in CORS mode, and `Access-Control-Allow-Origin` is needed **only when the image URL is cross-origin**. Our `/media/public/<key>` URL is same-origin, so it loads and is drawn into the PDF without the header. **(high)** We still send `Access-Control-Allow-Origin: *` on `/media/public/*` (keep the header). It covers photo URLs that reach this route from another origin, for example an absolute URL saved under another of our host names (the `workers.dev` address, or an older domain that now points at this Worker). **(low**, a safety choice) Imported photos that still live on the old file host are copied into R2 and rewritten (§15.6), because that host may not send the header. Without the header, a **cross-origin** photo would not load at all and the PDF download could not include it. **(high)**
 2. **Save:** `portalAction` `photo` with `member_id` and that `photo_url` (§12.4).
 
 After saving, the UI ignores the answer and only refreshes its caches (`t?.()`). An administrator looking at a member they picked keeps seeing the old photo until they pick the member again. The original app behaves the same way; the backend cannot fix it. **(high)**
@@ -401,7 +412,7 @@ let[{default:n},{jsPDF:r}]=await Promise.all([Qv(()=>import(`./html2canvas-DxPZQ
 The PDF is made entirely in the browser: a picture of the card, 148 mm wide, saved as `CAP-member-card-<member_code>.pdf`. The Worker's only jobs are: **(high)**
 
 - serve the lazily loaded files `assets/html2canvas-DxPZQtJP.js`, `assets/jspdf.es.min-BdvvnCut.js` and `assets/typeof-B5XbjTb1.js` (`__vite__mapDeps` lists `["assets/jspdf.es.min-BdvvnCut.js","assets/typeof-B5XbjTb1.js"]`), plus whatever those import (`purify.es-BlAnjfs_.js`, `index.es-CwEb_SBr.js` are in `public/assets/`), as JavaScript;
-- serve member photos with `Access-Control-Allow-Origin` (§8). Otherwise the photo is missing from the PDF or blocks it.
+- serve member photos same-origin from `/media/public/<key>`, and send `Access-Control-Allow-Origin: *` as well (§8). A same-origin photo needs no header; a cross-origin photo without it is missing from the card and from the PDF.
 
 ---
 
@@ -422,10 +433,10 @@ The PDF is made entirely in the browser: a picture of the card, 148 mm wide, sav
 - **UI error handling:** `V_`: red text `e.response?.data?.error||e.message` under the form. `/signin`: red box with `e?.response?.data?.error||e.message||'Could not open a card.'`; it also shows `data.error` if a 200 answer carries one (we never do that, §1.2).
 - **Behaviour (inferred):**
   1. Require a signed-in user; otherwise 401 `{"error":"Sign in to the Cap first, then open your card."}` **(high)**: the UI needs a Cap account (`A card is issued to a Cap account, so sign in first.`).
-  2. Trim `full_name`; require 1–120 characters. **(medium)** (120 is the main form's limit.)
-  3. Require `dob` to be a real calendar date `YYYY-MM-DD` between 1900-01-01 and today. **(medium)** This is also what keeps the card from crashing (§1.6). No minimum age is shown (Q20).
-  4. One card per account. If a Member with this `user_id` exists, answer 409 `{"error":"You already have a member card."}` and create nothing. **(medium** that it is one per account: the overview finds "my card" with `Member.filter({user_id:s.id},{limit:1})`; **low** for refusing rather than showing the existing code, Q15).
-  5. Generate `member_code` (§3.2).
+  2. Trim `full_name`; require 1–120 characters, otherwise 400 (malformed input, review I15). **(medium)** (120 is the main form's limit.)
+  3. Require `dob` to be a real calendar date `YYYY-MM-DD` between 1900-01-01 and today, otherwise 400. **(medium)** This is also what keeps the card from crashing (§1.6). No minimum age is shown (Q20).
+  4. One card per account. If a Member with this `user_id` (the Better Auth `user.id`, §1.3) exists, answer 409 `{"error":"You already have a member card."}` and create nothing. **(medium** that it is one per account: the overview finds "my card" with `Member.filter({user_id:s.id},{limit:1})`; **low** for refusing rather than showing the existing code, Q15).
+  5. Generate `member_code` (§3.2), retrying until neither the full number nor its last five digits are already in use (imported clashes included).
   6. Create the Member: `user_id` = caller's id, `email` = caller's email, `full_name`, `dob`, `member_code`, `rank: "resident"`, `photo_url: null`, `card_ordered_on: null`, `tax_anchor: null`, `renewed_until` = created + 6 months (§4.1, low, Q23), plus the opening grant (§6): `balance: 10000`, ledger line, `opening_granted_at`.
   7. Return the full record with `id` and `created_date`.
 - **Who may call it:** any signed-in user, administrators included, **for themselves only**. Neither screen can create a card for someone else. **(high)**
@@ -451,7 +462,7 @@ The PDF is made entirely in the browser: a picture of the card, 148 mm wide, sav
 - **Request:** `{ action: "openingGrant", member_id: <own Member.id> }`.
 - **Response used by UI:** only `data.granted`. If truthy, the UI refreshes `self`, `ledger` and `directory`.
 - **UI error handling:** none. Errors are silently ignored (`.catch(()=>{})`).
-- **Behaviour (inferred):** see §6. Load the member; if `opening_granted_at` is set, return `{granted:false}`. Otherwise, in one transaction and only if the marker is still empty: `balance += 10000`, write the ledger line, set the marker; return `{granted:true, amount:10000, balance:<new>}` (the extra fields are unused but harmless). **(high** that it must be one-time and repeat-safe; **low** for the mechanism.)
+- **Behaviour (inferred):** see §6. Load the member; if `opening_granted_at` is set, return `{granted:false}`. Otherwise, in one transaction and only if the marker is still empty (`UPDATE members SET … WHERE id = ? AND opening_granted_at IS NULL`, on the `opening_granted_at` column, review I7): `balance += 10000`, write the ledger line, set the marker; return `{granted:true, amount:10000, balance:<new>}` (the extra fields are unused but harmless). **(high** that it must be one-time and repeat-safe; **low** for the mechanism.)
 - **Who may call it:** the UI only sends the caller's own card. Server: the card's owner or an administrator; anyone else gets 403. **(medium)**
 - **Side effects:** at most once per member: Member `balance`, `opening_granted_at`; LedgerEntry `kind:"adjustment"`, `+10000`, note "Opening balance". **(low)**
 - **Evidence:**
@@ -468,16 +479,17 @@ The PDF is made entirely in the browser: a picture of the card, 148 mm wide, sav
 ### 12.3 `portalAction.orderCard`
 
 - **Called from:** the **Printed member card** panel (`_E`) under the member on screen; button `Order card — 80 CAP` or `Restore card — 80 CAP`; on click.
-- **Request:** `{ action: "orderCard", member_id: <Member.id of the card on screen> }`. This can be another member's card when staff are viewing it.
+- **Request:** `{ action: "orderCard", member_id: <Member.id of the card on screen> }`. This can be another member's card when staff are viewing it; the server then refuses unless the caller is an administrator (step 2).
 - **Response used by UI:** the updated **Member record** (full). It goes to `h(n)`, which replaces the selected member when the ids match. The panel then reads `card_ordered_on`.
 - **UI error handling:** red text `e.response?.data?.error||e.message` under the button; the button shows `Charging…` while waiting.
 - **Behaviour (inferred):**
-  1. Load the member; 404 if missing.
-  2. If `balance < 80`, answer 400 `{"error":"The balance is below the 80 CAP card fee."}` **(high** that a check is needed; the wording is ours).
-  3. In one transaction: `balance −= 80`; LedgerEntry `{kind:"card", amount:−80, balance_after, note:"Printed member card — paid to the Cap Government"}`; add 80 to the `kind:"government"` Institution's `balance` and write an InstitutionEntry `{kind:"funding", amount:80, note:"Card fee from <full_name>"}` (other spec); set `card_ordered_on` = today (`YYYY-MM-DD`). **(medium** for the fee going to the government and the note wording that the Transactions list needs; **low** for kind `card`, which the charge history will show as "Charge".)
-  4. If no government institution exists yet, create one named "Cap Government" (`kind:"government"`) in the same transaction, as `institutions-and-partner-api.md` §4.1 specifies. If several exist, use the newest, which is the one the Institutions screen shows as "Government treasury". **(low)**
-  5. Return the full Member.
-- **Who may call it:** the UI shows the button to whoever is looking at the card: the owner, staff looking at another member, and administrators. Server: the owner, staff, or an administrator. **(medium)** (Q13)
+  1. Load the member; 400 if `member_id` is missing or not a string, 404 if no such member.
+  2. The caller must be **the card's owner or an administrator**; otherwise 403 `{"error":"Only the card's owner or an administrator can order a printed card."}` (review I3; the wording is ours). This is checked before the balance.
+  3. If `balance < 80`, answer **409** `{"error":"The balance is below the 80 CAP card fee."}` (review I15). **(high** that a check is needed; the wording is ours).
+  4. In one transaction: `balance −= 80`; LedgerEntry `{kind:"card", amount:−80, balance_after, note:"Printed member card — paid to the Cap Government"}`; add 80 to the `kind:"government"` Institution's `balance` and write one InstitutionEntry `{institution_id, institution_name, member_id, kind:"funding", amount:+80, balance_after, note:"Card fee from <full_name>"}` (other spec); set `card_ordered_on` = today (`YYYY-MM-DD`). **(medium** for the fee going to the government and the note wording that the Transactions list needs; **low** for kind `card`, which the charge history will show as "Charge".)
+  5. If no government institution exists yet, create one named "Cap Government" (`kind:"government"`) in the same transaction, as `institutions-and-partner-api.md` §4.1 specifies. If several exist, use the newest, which is the one the Institutions screen shows as "Government treasury". **(low)**
+  6. Return the full Member.
+- **Who may call it:** the UI shows the button to whoever is looking at the card: the owner, staff looking at another member, and administrators (`` p&&(0,L.jsx)(_E,{member:p,onChange:h},`card-`+p.id) ``, no gate, bundle @575941). **Server: the card's owner or an administrator only.** A Treasurer or higher who is not an administrator is refused, because the fee is taken from the other member's money; the refusal shows as the red text under the button. **(medium)** (Q13 = consolidated Q46; review I3, which resolves the conflict with `data-model.md` 7.3 and Q4.)
 - **Side effects:** Member `balance`, `card_ordered_on`; LedgerEntry (−80); Institution (government) `balance` +80; InstitutionEntry.
 - **Evidence:**
 
@@ -487,6 +499,8 @@ The PDF is made entirely in the browser: a picture of the card, 148 mm wide, sav
   `Order a printed card for ${gE.card} CAP`,` · the fee goes to the Cap Government.`
   // bundle @565920 (admin Transactions list)
   function pE(e,t){let n=Number(e.amount)||0,r=e.note||``;return/cap government/i.test(r)?{from:t,to:`Cap Government`,label:r}:…
+  // bundle @575941 (vE render): dues and printed-card panels for whichever card is on screen, no extra gate
+  p&&(0,L.jsx)(by,{member:p,admin:d,onChange:h},`dues-`+p.id),p&&(0,L.jsx)(_E,{member:p,onChange:h},`card-`+p.id)
   ~~~
 
 - **Open questions:** Q12 (who prints the card), Q13 (ordering for others), Q14 (negative balances).
@@ -500,7 +514,7 @@ The PDF is made entirely in the browser: a picture of the card, 148 mm wide, sav
 - **Behaviour (inferred):**
   1. Load the member; 404 if missing.
   2. Check the caller is the owner or an administrator; otherwise 403. **(high** for the UI gate, `canEdit:m||d`.)
-  3. Accept only an `https` URL that our own upload endpoint issued (our R2 public base). Refuse other URLs with 400. This stops anyone pointing a card at an arbitrary site. **(low**, a safety choice; the UI only ever sends our own `file_url`.)
+  3. Accept only a URL that our own upload endpoint issued: `https://<our host>/media/public/<key>` (or the root-relative `/media/public/<key>`), where `<key>` is an object we stored. Refuse other URLs with 400. This stops anyone pointing a card at an arbitrary site. **(low**, a safety choice; the UI only ever sends our own `file_url`.)
   4. Set `photo_url`; optionally delete the previous file from R2. Return the Member.
 - **Who may call it:** owner or administrator (same as the UI). Staff who are not administrators may not. **(high)**
 - **Side effects:** Member `photo_url`. No ledger line.
@@ -525,9 +539,10 @@ The PDF is made entirely in the browser: a picture of the card, 148 mm wide, sav
   1. Caller must be an administrator (`User.role === 'admin'`); otherwise 403 `{"error":"Ranks are conferred by an administrator."}` **(high)**
   2. `rank` must be one of the 12 keys in §1.4; otherwise 400. **(high)**
   3. Load the member (404 if missing), set `rank`, return the full record. **(high)**
-  4. No fee and no ledger line. **(medium)** Other parts of the app read the rank (chat area access, staff gate), so the change takes effect for them at once.
+  4. No fee and no ledger line. **(medium)** Other parts of the app read the rank (chat area access, staff gate), so the change takes effect for them at once, **except open call rooms**: a CallRoom Durable Object checked access when the member joined or started listening and keeps that answer until told to check again (step 5).
+  5. **Push a CallRoom recheck (review M2).** After the D1 write has committed, call `env.CALL_ROOM.get(env.CALL_ROOM.idFromName(areaId)).recheck({ member_id })` on the CallRoom Durable Object of **every public chat area** (`CallRoom.md` §9.4, row `portalAction` `rank`; rank changes are rare administrator actions). Rank does not open or close private areas or direct chats, so those are skipped. The list may be narrowed to areas whose `rank_min` level lies above the lower of the old and new levels and at most the higher one, the only areas where the rank test changes. A lower rank can put the member below an area's minimum rank (or outside its one-rank stage-pass gap): the DO drops them from the call with a reason (consolidated Q91). A higher rank can grant access: the DO turns that member's silent presence listener on (`CallRoom.md` §9.3, review M7). Run it with `ctx.waitUntil`: a failed or slow notification must not fail or undo the rank change (`CallRoom.md` §9.4 rule 5). **(low**, our design; nothing in the bundle shows it.)
 - **Who may call it:** administrators only. Rank alone never lets anyone assign ranks, Founder included. **(high** for the UI; Q21 for the owner's intent.)
-- **Side effects:** Member `rank`.
+- **Side effects:** Member `rank`; `recheck({member_id})` pushed to the CallRoom DO of each public chat area (step 5).
 - **Evidence:**
 
   ~~~js
@@ -537,6 +552,8 @@ The PDF is made entirely in the browser: a picture of the card, 148 mm wide, sav
   t&&e&&(0,L.jsxs)(`div`,{className:`w-full sm:w-64`,children:[(0,L.jsxs)(`p`,{…children:[`Rank for `,e.full_name]}),(0,L.jsxs)(NT,{value:c.key,onValueChange:u,disabled:i,children:[(0,L.jsx)(FT,{"aria-label":`Assign rank`,…
   // bundle @571555
   e===`ranks`?(0,L.jsx)(HT,{member:p,admin:d,isSelf:m,onChange:h})
+  // bundle @612403 (chat "open an area" form): areas carry a minimum rank taken from the same ladder, which is why a rank change can end call access
+  (0,L.jsx)(`select`,{"aria-label":`Minimum rank`,name:`rank_min`,defaultValue:`resident`,…children:ny.slice().reverse().map(e=>(0
   ~~~
 
 - **Open questions:** Q21.
@@ -548,13 +565,14 @@ The PDF is made entirely in the browser: a picture of the card, 148 mm wide, sav
 - **Response used by UI:** the updated **Member record** (full). The UI reads `data.renewed_until` (`YYYY-MM-DD`) for `Renewed through <MMM d, yyyy>.`, passes the record to `n(t)`, and refreshes `ledger`, `self` and `directory`.
 - **UI error handling:** red text (`role="alert"`) `e.response?.data?.error||e.message` under the panel; button shows `Renewing…`.
 - **Behaviour (inferred):** see §4.2.
-  1. Load the member (404 if missing).
-  2. `balance < 50` → 400 `{"error":"Balance is below the 50 CAP renewal fee."}` (the same wording as the UI). **(high)**
-  3. `base` = current end of term (`renewed_until`, or created + 6 months). If `base` is in the past, `base` = today. New `renewed_until` = `base` + 6 months (end-of-month clamped). **(low)** (Q1, Q2)
-  4. In one transaction: `balance −= 50`; LedgerEntry `{kind:"renewal", amount:−50, balance_after, note:"Membership renewal through <date> — Cap Government"}`; if the fee goes to the treasury (Q5, assumed yes), credit the government Institution and write an InstitutionEntry, as in §12.3.
-  5. Return the full Member.
-- **Who may call it:** the UI shows the button to whoever is looking at the card (owner, staff, administrator). Server: the owner, staff, or an administrator. **(medium)** (Q13)
-- **Side effects:** Member `balance`, `renewed_until`; LedgerEntry `renewal`; possibly Institution + InstitutionEntry.
+  1. Load the member (400 if `member_id` is missing or not a string, 404 if no such member).
+  2. The caller must be **the card's owner or an administrator**; otherwise 403 `{"error":"Only the card's owner or an administrator can renew this membership."}` (review I3; the wording is ours). This is checked before the balance.
+  3. `balance < 50` → **409** `{"error":"Balance is below the 50 CAP renewal fee."}` (the same wording as the UI; status per review I15). **(high)**
+  4. `base` = current end of term (`renewed_until`, or created + 6 months). If `base` is in the past, `base` = today. New `renewed_until` = `base` + 6 months (end-of-month clamped). **(low)** (Q1, Q2)
+  5. In one transaction (one D1 `batch()`): `balance −= 50`; LedgerEntry `{kind:"renewal", amount:−50, balance_after, note:"Membership renewal through <date> — Cap Government"}`; set `renewed_until`; and, since the fee goes to the treasury (Q5, assumed yes), add 50 to the government Institution's `balance` and write **one InstitutionEntry for this renewal** `{institution_id, institution_name, member_id, kind:"funding", amount:+50, balance_after, note:"Renewal fee from <full_name>"}`, creating the government institution first if it is missing, as in §12.3 (review M4). The balance update and the treasury line are never written in separate batches. **(medium** for the treasury line; **low** for the note.)
+  6. Return the full Member.
+- **Who may call it:** the UI shows the button to whoever is looking at the card (owner, staff, administrator): `by` is drawn for the card on screen and gets only the `admin` flag, which controls `Run assessments now`, not `Renew` (`` p&&(0,L.jsx)(by,{member:p,admin:d,onChange:h},`dues-`+p.id) ``, bundle @575941). **Server: the card's owner or an administrator only**; a Treasurer or higher who is not an administrator is refused, because renewing spends the other member's money. The refusal shows in the panel's red `role="alert"` text. **(medium)** (Q13 = consolidated Q46; review I3.)
+- **Side effects:** Member `balance`, `renewed_until`; LedgerEntry `renewal`; government Institution `balance` +50; one InstitutionEntry `funding`.
 - **Evidence:**
 
   ~~~js
@@ -575,7 +593,7 @@ The PDF is made entirely in the browser: a picture of the card, 148 mm wide, sav
 - **UI error handling:** none (`.catch(()=>{})`).
 - **Behaviour (inferred):** collect this member's overdue assessment periods by the rules in §5.2, and nothing else. It does not renew memberships or touch other members. **(medium)** It runs very often, so when nothing is due it should do one read and no writes.
 - **Who may call it:** the card's owner or an administrator; anyone else 403. **(medium)**
-- **Side effects:** for each period due: LedgerEntry `kind:"tax"`; Member `balance` and `tax_anchor`; possibly the treasury credit (Q6).
+- **Side effects:** for each period due: LedgerEntry `kind:"tax"`; Member `balance` and `tax_anchor`. For the collection as a whole: the government Institution's `balance` + the collected total, and **one InstitutionEntry `funding` for this member** (none when the total is 0), all in the same batch as the member's lines (§5.2 step 6, review M4; Q6 assumed "treasury").
 - **Evidence:**
 
   ~~~js
@@ -596,9 +614,9 @@ The PDF is made entirely in the browser: a picture of the card, 148 mm wide, sav
   1. Caller must be an administrator; otherwise 403. **(high** for the UI gate; Q8 asks whether Treasurers should also be able to.)
   2. For every member whose anchor is 30 days old or more, apply §5.2. **(high** for "every member", since the answer counts members.)
   3. Answer `{charges, total, members}`, with `total` rounded to cents and `members` = members with at least one period handled. **(medium)**
-  4. Work through members in chunks (for example a D1 `batch()` per member). Each member's collection is atomic and repeat-safe, so a timeout part-way can simply be re-run. **(high)**
+  4. Work through members in chunks (for example a D1 `batch()` per member). Each member's collection is atomic and repeat-safe, so a timeout part-way can simply be re-run. **(high)** Each member's batch includes that member's treasury credit and **one InstitutionEntry for that member** (§5.2 step 6, review M4), so a run over N charged members writes at most N InstitutionEntry lines, however many periods each had overdue. There is no separate summary line for the run.
 - **Who may call it:** administrators only. **(high** for the UI.)
-- **Side effects:** as `accrue`, for many members.
+- **Side effects:** as `accrue`, for many members: per charged member, k LedgerEntry `tax` lines, one treasury credit and one InstitutionEntry.
 - **Evidence:**
 
   ~~~js
@@ -657,12 +675,16 @@ The PDF is made entirely in the browser: a picture of the card, 148 mm wide, sav
 - **UI error handling:** red box with `e?.response?.data?.error||e.message||'That code could not be checked.'`
 - **Behaviour (inferred):**
   1. Do **not** require sign-in: `/signin` is a public page and the call is made before the page checks whether the visitor is signed in. **(high)**
-  2. `digits` must be exactly 5 digits; otherwise 400 `{"error":"Enter the last five digits of your 13-digit CAP code."}` **(high** for the check; the wording is the page's own hint.)
-  3. Find the one Member whose `member_code` ends with those digits. None → 404 `{"error":"No card matches those digits."}` (our wording). **(medium)**
+  2. `digits` must be exactly 5 digits; otherwise 400 `{"error":"Enter the last five digits of your 13-digit CAP code."}` **(high** for the check; the wording is the page's own hint.) Review I21 makes `auth.md` §5.13 use this same text.
+  3. Find the Members whose `member_code` ends with those digits (look up the indexed `code_tail`, §15.7). **(medium)**
+     - **None** → 404 `{"error":"No card matches those digits."}` (our wording).
+     - **Exactly one** → step 4.
+     - **More than one** → **409** `{"error":"Those digits match more than one card. Sign in with email or Google instead."}` (review M8; the same answer in `auth.md` §5.13). New cards never share their last five digits (§3.2 rule 3), so this happens only for clashes already present in the imported data, which we keep and report to the owner (Q17 = consolidated Q18). Never pick one of the matching cards: that would show one person's name and email to another. The UI shows the text in its red box (`e?.response?.data?.error||e.message||…`); email and Google sign-in (`/login`) still work for that person. **(medium** that it must be refused; **low** for the wording.)
   4. Return only `{member:{full_name, rank, email}}`, never the full record (no number, date of birth or balance). **(medium)**
   5. **It does not sign anyone in** and issues no token. A signed-in visitor just goes on to `/`; a signed-out visitor is told which account to sign in with. **(high)**
   6. Rate-limit by IP (for example with a Durable Object or the Workers rate-limiting binding). Five digits are only 100,000 combinations, and each hit shows a name and an email. **(medium**, a safety choice; the limits are ours.) Whether to show the full email is Q22.
 - **Who may call it:** anyone, signed in or not.
+- **Status codes:** 200 one match; 400 malformed digits; 404 no match; 409 several matches; 429 when the rate limit is hit (step 6).
 - **Side effects:** none.
 - **Evidence:**
 
@@ -685,14 +707,28 @@ The PDF is made entirely in the browser: a picture of the card, 148 mm wide, sav
 | Action | `kind` | `amount` | `note` (our wording) | Money goes to | Conf. |
 |---|---|---|---|---|---|
 | `enroll` / `openingGrant` | `adjustment` (shown "Adjustment") | `+10000` | `Opening balance` | — (new money, Q11) | low |
-| `renew` | `renewal` (shown "Renewal") | `−50` | `Membership renewal through <date> — Cap Government` | Cap Government treasury (Q5) | kind medium, rest low |
-| `accrue` / `assess` | `tax` (shown "Assessment") | `−3%` of balance, per period | `Monthly assessment (3%) — Cap Government`; `period` = `<start> → <end>` | Cap Government treasury (Q6) | kind medium, rest low |
-| `orderCard` | `card` (shown "Charge") | `−80` | `Printed member card — paid to the Cap Government` | Cap Government treasury | fee high; destination medium; kind low |
+| `renew` | `renewal` (shown "Renewal") | `−50` | `Membership renewal through <date> — Cap Government` | Cap Government treasury (Q5): one InstitutionEntry per renewal | kind medium, rest low |
+| `accrue` / `assess` | `tax` (shown "Assessment") | `−3%` of balance, per period | `Monthly assessment (3%) — Cap Government`; `period` = `<start> → <end>` | Cap Government treasury (Q6): **one InstitutionEntry per member per collection** (sum of that member's periods), not per period | kind medium, rest low |
+| `orderCard` | `card` (shown "Charge") | `−80` | `Printed member card — paid to the Cap Government` | Cap Government treasury: one InstitutionEntry per order | fee high; destination medium; kind low |
 | `photo`, `rank`, `roster`, `codeLogin.lookup` | — | — | — | — | high |
 
 Every line stores `member_id`, `balance_after` (the balance just after the line) and `created_date`. The charge history shows the 8 newest lines for a member (``LedgerEntry.filter({member_id:e},{sort:`-created_date`,limit:8})``). It prints `note`, or `period` if there is no note, or the date. **(high)**
 
 When a fee is credited to the Cap Government, also add to that Institution's `balance` and write an InstitutionEntry (`kind:"funding"`; kinds shown: ``var rE={funding:`Funding`,spending:`Spending`,adjustment:`Adjustment`}``, bundle @548318). Details are in `institutions-and-partner-api.md`. **(medium)**
+
+**Treasury lines, decided (review M4).** The Charters "Charter balance history" shows each line as `institution_name` (or the kind label), `note` (or the date) and the signed amount, and only the 8 newest (`` children:e.institution_name||rE[e.kind]}),(0,L.jsx)(`p`,{…children:e.note||py(new Date(e.created_date))} ``, bundle @548919; `` InstitutionEntry.list({sort:`-created_date`,limit:8}) ``, bundle @549992). So:
+
+| Action | InstitutionEntry lines | `amount` | `note` (our wording) |
+|---|---|---|---|
+| `orderCard` | 1 per order | `+80` | `Card fee from <full_name>` |
+| `renew` | 1 per renewal | `+50` | `Renewal fee from <full_name>` |
+| `accrue` | 1 per collection for that member (0 if the total is 0) | `+` sum of the k charges | `Monthly assessment from <full_name>` (+ ` — <k> periods` when k > 1) |
+| `assess` | 1 per charged member per run (0 for members whose total is 0) | as `accrue` | as `accrue` |
+| `enroll` / `openingGrant` | none (new money, Q11) | — | — |
+
+Every line has `member_id` = the payer, `institution_name` = the treasury's name copied at write time, and `balance_after` = the treasury's balance just after this credit. Each line is written **in the same D1 batch** as the member's balance update and LedgerEntry line(s), never later. Compute `balance_after` inside the batch (for example `INSERT … SELECT balance_cents FROM institutions WHERE id = ?` after the `UPDATE`), not from a value read before it, because another member's fee can land in between. **(medium** for one line per member per collection; **low** for the notes.)
+
+**One shared helper (review M1).** `orderCard` and `renew` use the same server helper as the chat fees: `chargeFee(db, { member, feeCents, ledgerKind, ledgerNote, treasuryNote, extra })` (`chatAction.md` §1.3; `institutions-and-partner-api.md` §4.1). It builds one batch: the guarded LedgerEntry insert (`… WHERE balance_cents >= :fee`), the member debit, "create the government institution if missing", the treasury credit and the InstitutionEntry, then the action's own writes in `extra` (`card_ordered_on`, or `renewed_until`). If the guard matched no row, the action answers its own **409** text (§12.3 step 3, §12.6 step 3). `accrue` and `assess` use a variant of the same helper that writes k LedgerEntry lines (one per period, §5.2 step 3), the `tax_anchor` move guarded by its old value, and **one** treasury credit plus **one** InstitutionEntry for the total. A fee line never changes `institution_holdings`: a fee is not a deposit, so it cannot be withdrawn (`institutions-and-partner-api.md` §4.1).
 
 ---
 
@@ -712,14 +748,15 @@ Entity error bodies must contain `message`, because entity errors reach the UI a
 
 ## 15. Implementation notes for the Worker
 
-1. **One code path per balance change.** `enroll` (grant), `openingGrant`, `renew`, `orderCard`, `accrue` and `assess` each read the balance, compute, and write the balance, the ledger line and any treasury credit in **one D1 `batch()`**, guarded by a condition on the value they read (`balance`, `tax_anchor` or `opening_granted_at`). If the guard fails, re-read and retry once. Alternative: one Durable Object per member that owns its balance. (§1.7)
+1. **One code path per balance change.** `enroll` (grant), `openingGrant`, `renew`, `orderCard`, `accrue` and `assess` each read the balance, compute, and write the balance, the ledger line(s), the treasury credit and its InstitutionEntry in **one D1 `batch()`**, guarded by a condition on the value they read (`balance`, `tax_anchor` or `opening_granted_at`). If the guard fails, re-read and retry once. Alternative: one Durable Object per member that owns its balance. Fees go through the shared `chargeFee` helper (§13, review M1); the treasury writes one InstitutionEntry per member per collection (§13, review M4). (§1.7)
 2. **Always return full Member records** from `enroll`, `renew`, `orderCard`, `rank` and `photo`, and full records in `roster.items`. (§2)
 3. **Validate dates on the way in and on import.** Store `dob`, `renewed_until`, `tax_anchor` and `card_ordered_on` as `YYYY-MM-DD`. (§1.6)
-4. **Photos:** a public R2 route with `Access-Control-Allow-Origin: *` and the right `Content-Type`; `UploadPublicFile` returns `{file_url}`; errors carry `message`. (§8)
+4. **Photos:** served by the Worker from R2 at `GET`/`HEAD /media/public/<key>` (same origin; `/media/*` is in `run_worker_first`), with the right `Content-Type` and, as well, `Access-Control-Allow-Origin: *`; `UploadPublicFile` returns `{file_url: "https://<our host>/media/public/<key>"}`; errors carry `message`. (§8, review M6 and W3)
 5. **Assets:** the PDF button loads `html2canvas-DxPZQtJP.js`, `jspdf.es.min-BdvvnCut.js` and `typeof-B5XbjTb1.js` (and their imports) from `/assets/` on demand. Make sure the asset handler serves them and does not fall back to `index.html`. (§11.4)
-6. **Import from Base44:** keep `member_code`, `created_date`, `renewed_until`, `tax_anchor`, `card_ordered_on` and `rank` exactly as they are. Set `opening_granted_at` on every imported member. Copy photos into R2 and rewrite `photo_url`, since the old file host may stop serving them and may not send the CORS header. Check that no two imported codes share their last five digits. (Q17, Q19)
-7. **`codeLogin.lookup`** is public and needs rate limiting. Index the last five digits (for example a generated column `code_tail`) so the lookup and the uniqueness check are cheap.
+6. **Import from Base44:** keep `member_code`, `created_date`, `renewed_until`, `tax_anchor`, `card_ordered_on` and `rank` exactly as they are. Keep each `user_id` as it is: Base44 user ids become the Better Auth user ids (review I10). Set the `opening_granted_at` column on every imported member (review I7). Copy photos into R2 and rewrite `photo_url` to `https://<our host>/media/public/<key>`, since the old file host may stop serving them and may not send the CORS header. Check whether two imported codes share their last five digits; keep such numbers unchanged, send the owner the list, and let `codeLogin.lookup` answer 409 for those digits (§12.10). (Q17, Q19) These steps belong in the single import checklist `docs/specs/import.md` (review M9).
+7. **`codeLogin.lookup`** is public and needs rate limiting. Index the last five digits (for example a generated column `code_tail`) so the lookup and the uniqueness check are cheap. The index must **not** be unique, because imported clashes are kept (§12.10); enforce uniqueness for new cards in `enroll` instead.
 8. **`roster`** is called on every keystroke: index `full_name`, `email`, `member_code`, `rank`, `created_date`; cap `search` length (for example 100 characters).
+9. **`rank`** pushes `recheck({member_id})` to the CallRoom DOs of the public chat areas after its write, in `ctx.waitUntil` (§12.5 step 5, review M2).
 
 ---
 
@@ -727,30 +764,30 @@ Entity error bodies must contain `message`, because entity errors reach the UI a
 
 Each question says what we will do if we don't hear back.
 
-1. **Q1.** When a member pays 50 CAP to renew, how much longer does their membership last? *We will assume 6 months, the same as the first term.*
-2. **Q2.** If someone renews early, is the extra time added to the current end date, or counted from the day they renew? And if their membership has already lapsed? *We will add it to the current end date; for a lapsed membership we will count from the renewal day.*
-3. **Q3.** Does anything happen to a member whose membership has lapsed (for example losing access to chats, the bank, or their rank), or is "Lapsed" only a label? *We will treat it as a label only.*
-4. **Q4.** Should memberships renew by themselves when the balance allows, or only when someone presses "Renew — 50 CAP"? *Only when the button is pressed.*
-5. **Q5.** Where does the 50 CAP renewal fee go: into the Cap Government treasury, or does it simply disappear? *Into the Cap Government treasury, like the card fee.*
-6. **Q6.** Where does the 3% monthly assessment go: into the Cap Government treasury, or does it simply disappear? *Into the Cap Government treasury.*
-7. **Q7.** If several 30-day periods were missed (the member didn't log in), should each period take 3% of what is left after the previous one, or 3% of today's balance for every period? *3% of what is left after the previous period, as if each had been collected on time.*
-8. **Q8.** Should only administrators be able to press "Run assessments now", or also members ranked Treasurer and above (the Treasurer's description says they "levy assessments")? *Administrators only, as the screen shows today.*
-9. **Q9.** Should assessments also be collected automatically (for example once a day) for members who never log in? Today they are only collected when the member opens their page or an administrator presses the button. *We will keep it as it is: no automatic schedule.*
-10. **Q10.** Do the 3% assessment and the 50 CAP renewal apply to every card, including administrators' and high-ranking members' own cards, or are some people exempt? *Everyone pays; nobody is exempt.*
-11. **Q11.** Is the 10,000 CAP opening balance new money, or is it paid out of the Cap Government treasury? *New money; the treasury is not touched.*
-12. **Q12.** When someone orders a printed card (80 CAP), does anyone need to be told so that the card is actually printed and handed over? If so, who, and how (email, a list for administrators)? *Nobody is told; we only record the date and take the fee.*
-13. **Q13.** The screens let Treasurers and higher (and administrators) press "Renew" and "Order card" on **another** member's card, and the fee is then taken from that member's balance. Is that intended? *Yes; we will allow it for administrators and Treasurer-and-above, and for the card's owner.*
-14. **Q14.** May a member's balance ever go below zero, for example to pay a fee? *No: a fee is refused if the balance is too low.*
-15. **Q15.** If someone who already has a card presses "Issue my CAP code" again, should we refuse, or show them their existing code? *We will refuse with "You already have a member card."*
-16. **Q16.** Does the 13-digit number mean anything (a prefix, a year, a check digit, letters of the name), or is it just random? *Random digits, never starting with 0.*
-17. **Q17.** Members sign in with only the **last five digits** of their number, so no two cards can share them. That allows up to 100,000 cards. Is that enough? And if two existing cards already share their last five digits, may we issue one of them a new number? *Yes, it is enough; we will report any clash to you before changing anything.*
-18. **Q18.** How many members should the directory show per page, and in what order (newest first, or by name)? *30 per page, newest first.*
-19. **Q19.** Did every existing member already receive their 10,000 CAP opening balance on the old site? *Yes, so nobody imported from the old site will receive it again.*
-20. **Q20.** Is there a minimum age for opening a card? The form accepts any date of birth from 1900 to today. *No minimum age.*
-21. **Q21.** Should anyone besides administrators (for example a Founder or Governor) be able to change members' ranks? *No, administrators only, as the screen says.*
-22. **Q22.** When someone types the last five digits on the sign-in page, it shows the cardholder's name and email address, even to a visitor who is not signed in. Is it OK to show the full email, or should we hide part of it (like `w•••@gmail.com`)? *We will hide part of it, and limit how many tries one visitor can make.*
-23. **Q23.** The "Expires" date on the card and the "Membership term" date on the dues panel can differ by a day or two for cards opened on the 29th–31st of a month. May we store each card's end date when it is opened, so both always agree? *Yes.*
-24. **Q24.** If an assessment is collected late (say on day 40), should the next one still fall on the original 30-day schedule (day 60), or 30 days after the late collection (day 70)? *On the original schedule (day 60).*
+1. **Q1.** When a member pays 50 CAP to renew, how much longer does their membership last? *We will assume 6 months, the same as the first term.* (= consolidated Q26)
+2. **Q2.** If someone renews early, is the extra time added to the current end date, or counted from the day they renew? And if their membership has already lapsed? *We will add it to the current end date; for a lapsed membership we will count from the renewal day.* (= consolidated Q27)
+3. **Q3.** Does anything happen to a member whose membership has lapsed (for example losing access to chats, the bank, or their rank), or is "Lapsed" only a label? *We will treat it as a label only.* (= consolidated Q28)
+4. **Q4.** Should memberships renew by themselves when the balance allows, or only when someone presses "Renew — 50 CAP"? *Only when the button is pressed.* (= consolidated Q29)
+5. **Q5.** Where does the 50 CAP renewal fee go: into the Cap Government treasury, or does it simply disappear? *Into the Cap Government treasury, like the card fee, with one treasury line per renewal.* (= consolidated Q37)
+6. **Q6.** Where does the 3% monthly assessment go: into the Cap Government treasury, or does it simply disappear? *Into the Cap Government treasury, with one treasury line per member per collection.* (= consolidated Q37)
+7. **Q7.** If several 30-day periods were missed (the member didn't log in), should each period take 3% of what is left after the previous one, or 3% of today's balance for every period? *3% of what is left after the previous period, as if each had been collected on time.* (= consolidated Q30)
+8. **Q8.** Should only administrators be able to press "Run assessments now", or also members ranked Treasurer and above (the Treasurer's description says they "levy assessments")? *Administrators only, as the screen shows today.* (= consolidated Q31)
+9. **Q9.** Should assessments also be collected automatically (for example once a day) for members who never log in? Today they are only collected when the member opens their page or an administrator presses the button. *We will keep it as it is: no automatic schedule.* (= consolidated Q32)
+10. **Q10.** Do the 3% assessment and the 50 CAP renewal apply to every card, including administrators' and high-ranking members' own cards, or are some people exempt? *Everyone pays; nobody is exempt.* (= consolidated Q33)
+11. **Q11.** Is the 10,000 CAP opening balance new money, or is it paid out of the Cap Government treasury? *New money; the treasury is not touched.* (= consolidated Q38)
+12. **Q12.** When someone orders a printed card (80 CAP), does anyone need to be told so that the card is actually printed and handed over? If so, who, and how (email, a list for administrators)? *Nobody is told; we only record the date and take the fee.* (= consolidated Q22)
+13. **Q13.** The screens let Treasurers and higher (and administrators) press "Renew" and "Order card" on **another** member's card, and the fee is then taken from that member's balance. Is that intended? *No: only the card's owner or an administrator may renew or order a card; a Treasurer or higher who is not an administrator sees a refusal (review I3; this spec had first assumed yes, `data-model.md` Q4 assumed no).* (= consolidated Q46)
+14. **Q14.** May a member's balance ever go below zero, for example to pay a fee? *No: a fee is refused if the balance is too low.* (= consolidated Q35)
+15. **Q15.** If someone who already has a card presses "Issue my CAP code" again, should we refuse, or show them their existing code? *We will refuse with "You already have a member card."* (= consolidated Q16)
+16. **Q16.** Does the 13-digit number mean anything (a prefix, a year, a check digit, letters of the name), or is it just random? *Random digits, never starting with 0.* (= consolidated Q17)
+17. **Q17.** Members sign in with only the **last five digits** of their number, so no two cards can share them. That allows up to 100,000 cards. Is that enough? And if two existing cards already share their last five digits, may we issue one of them a new number? *Yes, it is enough. New cards get unused last-five digits. For existing clashes the sign-in page says the code matches more than one card and asks the person to use email or Google (§12.10); we send you the list and change no number without your OK.* (= consolidated Q18)
+18. **Q18.** How many members should the directory show per page, and in what order (newest first, or by name)? *30 per page, newest first.* (= consolidated Q24)
+19. **Q19.** Did every existing member already receive their 10,000 CAP opening balance on the old site? *Yes, so nobody imported from the old site will receive it again.* (= consolidated Q39)
+20. **Q20.** Is there a minimum age for opening a card? The form accepts any date of birth from 1900 to today. *No minimum age.* (= consolidated Q19)
+21. **Q21.** Should anyone besides administrators (for example a Founder or Governor) be able to change members' ranks? *No, administrators only, as the screen says.* (= consolidated Q23)
+22. **Q22.** When someone types the last five digits on the sign-in page, it shows the cardholder's name and email address, even to a visitor who is not signed in. Is it OK to show the full email, or should we hide part of it (like `w•••@gmail.com`)? *We will hide part of it, and limit how many tries one visitor can make.* (= consolidated Q21; the try limit is consolidated Q13)
+23. **Q23.** The "Expires" date on the card and the "Membership term" date on the dues panel can differ by a day or two for cards opened on the 29th–31st of a month. May we store each card's end date when it is opened, so both always agree? *Yes.* (= consolidated Q20)
+24. **Q24.** If an assessment is collected late (say on day 40), should the next one still fall on the original 30-day schedule (day 60), or 30 days after the late collection (day 70)? *On the original schedule (day 60).* (= consolidated Q34)
 
 ---
 

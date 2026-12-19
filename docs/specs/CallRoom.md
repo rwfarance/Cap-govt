@@ -1,5 +1,7 @@
 # CallRoom: call signalling actor (to rebuild as a Durable Object)
 
+Reconciled with docs/specs/_coverage-review.md (conflicts I4, gaps M2, M7; no W fixes apply to this file).
+
 **Scope.** The `CallRoom` actor carries the voice, video and screen-share calls inside a chat area (page `/c/:code`). Media flows browser to browser over WebRTC. The actor only does three things:
 1. It tells everyone who is on the call (the "callers" list).
 2. It gives each caller a seat number.
@@ -191,13 +193,15 @@ The Base44 runtime hands the actor `conn.id` (the client-chosen id) and `conn.id
 | 400 / 403 / 404 | Closes the connection for good | After ~16 s: "The call room is not answering yet. Try again in a few seconds." (§10) | No pop-up ever (no retries) |
 | 401, other 5xx, network | Retries with backoff and a new mint | After ~16 s the same "not answering" text, then the app closes the connection | Retries forever |
 
+A refused listener never comes back by itself: the listener hook runs again only when the area id changes (`` if(!e)return;let t=sessionStorage.getItem(`callPresenceId`)… ``, effect deps `` },[e]) ``, B@647887–648330), and buying a stage pass only refetches the area (`` await Z.functions.invoke(`chatAction`,{action:e,area_id:o.id,allow:!0}),t?.() `` B@630558, where `t` is the page's refetch `function m(){d(),…` B@648696, passed as `(0,L.jsx)(lD,{access:c,onChange:m})` B@655251), which keeps the same id. This is why step 6 below answers a listener without access with **200**, not 403 (high on the SDK and hook behaviour; the choice is ours, review M7).
+
 - **Behaviour (proposed, low, because the Base44 mint is closed source):**
   1. Authenticate the bearer token exactly like every other `/api` call. Missing or invalid → **401** `{"message":"…"}`.
   2. Path actor name ≠ `CallRoom` → **404**.
   3. `room` and `connection_id` must be non-empty strings of sane length; Base44 limits principal ids to 128 chars (CLI `actor-compat.ts:151-160`). Otherwise → **400**.
   4. `kind = connection_id.startsWith("listen-") ? "listener" : "participant"`.
-  5. Look up the ChatArea by id, the caller's Member (`Member.user_id = user.id`, as the UI does at `Member.filter({user_id:s.id},{limit:1})`), and the access verdict. Use **the same helper as `chatAction.get`**: `can_read`, `is_banned`, and so on (§9).
-  6. **Listener without access** (area missing, cannot read, banned) → **403**, so the connection closes for good with no retry storm and no pop-up. **Participant without access** → still **200**: the token carries the refusal, and the DO answers the `join` with a `denied` message that has a readable reason. A 403 here would only produce the misleading "not answering" text after 16 s.
+  5. Look up the ChatArea by id, the caller's Member (`Member.user_id = user.id`, as the UI does at `Member.filter({user_id:s.id},{limit:1})`), and the access verdict. Use **the same helper as `chatAction.get`**: `can_read`, `is_banned`, and so on (§9). That includes the administrator rule of review I4: an administrator reads every public area, but a private area or a direct chat only as its owner or a guest.
+  6. **Listener for an area that does not exist** → **404**: nothing can ever grant access to it, so closing for good is right (the page only opens a listener once `chatAction.get` has returned an area, so this is rare). **Listener without access** (cannot read, banned, no Member record) → **200**: the token carries the refusal, and the DO accepts the socket but keeps it **silent** (no `callers` at all) until a `recheck` says the member now has access (§7 listener connect, §11.1). A 403 would close the listener for good, so a member who then buys a stage pass, is added to the guest list or is unbanned would see no "… is calling" pop-up until they reload (review M7). **Participant without access** (missing area included) → also **200**: the token carries the refusal, and the DO answers the `join` with a `denied` message that has a readable reason. A 403 here would only produce the misleading "not answering" text after 16 s. (low: our design.)
   7. Sign a token valid for a few minutes. Base44 uses a TTL ≤ 300 s and ±30 s clock skew (CLI `actor-compat.ts:100-101,144-149`). Proposed claims, modelled on Base44's (CLI `actor-compat.ts:176-190`):
      `{iss, aud:"callroom-connect", v:1, jti, iat, nbf, exp, app_id, room, connection_id, kind, user_id, member_id, name, access:{ok:true}|{ok:false, reason}}`.
      Signing method is free: HMAC-SHA256 with a Worker secret is enough, because the same Worker verifies it.
@@ -217,7 +221,7 @@ The Base44 runtime hands the actor `conn.id` (the client-chosen id) and `conn.id
   2. Duplicate live `_pk` in the room → **409** `Connection id already in use`. A non-live duplicate with the same user is superseded (close code **4408** `Superseded by reconnect`; its close is not a leave) (§4.4).
   3. Forward to the DO from `idFromName(room)` with the verified claims (Base44 passes identity as header `X-Base44-Actor-Identity`, CLI `actor-compat.ts:202-211`).
   4. **Do not refuse an upgrade for business reasons** (rank, ban, …). Accept it and send `denied` instead (§6.2, §10).
-  5. The proxy path `/parties/*` is only dialed if our mint returns 405/409/422/503. **If our mint never returns those, `/parties/*` can keep answering 404** (high, from the SDK rule). Implementing it as well is optional: authenticate `token` as a normal access token, then the same steps 2–3.
+  5. The proxy path `/parties/*` is only dialed if our mint returns 405/409/422/503. **If our mint never returns those, `/parties/*` can keep answering 404** (high, from the SDK rule). `/parties/*` is in the `run_worker_first` list (`/api/*`, `/functions/*`, `/media/*`, `/ws-user-apps/*`, `/parties/*`), so that 404 comes from the Worker, never from the SPA fallback. Implementing it as well is optional: authenticate `token` as a normal access token, then the same steps 2–3.
 - **Who may call it:** holders of a valid token.
 - **Side effects:** none until the DO acts.
 
@@ -278,13 +282,17 @@ Listener handling: `` e?.type===`callers`&&n(Array.isArray(e.callers)?e.callers:
 - **Response used by UI:** `callers` → `callers[0].name` (pop-up title, fallback "A member") and `callers.length` ("N on the call in this area.").
 - **UI error handling:** none. If the listener fails, the pop-up simply never shows.
 - **Behaviour (inferred):**
-  1. On connect, **send a snapshot `{type:"callers", callers:[…]}` at once** (medium: otherwise someone opening the page during a call would not see the pop-up until someone joins or leaves).
-  2. Send every later `callers` broadcast too (high: the pop-up depends on it).
-  3. Ignore any `join`, `state`, `signal` or `leave` from a listener (low: the bundle never sends them).
-  4. Never close a listener for business reasons: partysocket would redial it forever.
-- **Who may call it:** the UI connects for **everyone** who opens the area page, including banned and locked viewers. The server must decide access itself. Proposed (low): refuse at the mint with 403 when the user cannot read the area or is banned, so the call list is not shown to them and the pop-up never offers a call they would be refused (Open question 6).
+  1. Read the access verdict from the token. **Verdict ok → ACTIVE listener. Verdict not ok → SILENT listener** (low: our design, review M7). The socket is accepted either way, and the auto-response answers its pings either way.
+  2. ACTIVE: on connect, **send a snapshot `{type:"callers", callers:[…]}` at once** (medium: otherwise someone opening the page during a call would not see the pop-up until someone joins or leaves).
+  3. ACTIVE: send every later `callers` broadcast too (high: the pop-up depends on it).
+  4. SILENT: send **nothing** (not even `callers: []`; the hook already starts from an empty list, `(0,_.useState)([])` B@647887). A silent listener never learns who is calling.
+  5. On a `recheck` that covers this listener's member (§9.4), re-evaluate access. SILENT → ACTIVE: send the current snapshot at once, so a "… is calling" pop-up appears without a reload. ACTIVE → SILENT: send `{type:"callers", callers:[]}` once, so an open pop-up disappears (`e.length||i(!1)` hides it, B@640149), then nothing more.
+  6. A listener that reconnects gets a fresh mint and so a fresh verdict, which also corrects any change that was never pushed (§9.4).
+  7. Ignore any `join`, `state`, `signal` or `leave` from a listener (low: the bundle never sends them).
+  8. Never close a listener for business reasons: partysocket would redial it forever, and a mint refusal (400/403/404) would end it for good (§5.1).
+- **Who may call it:** the UI connects for **everyone** who opens the area page, including banned and locked viewers. The server must decide access itself. Rule (low): the mint answers 200 for any signed-in caller and any existing area; the DO keeps the listener silent while the user cannot read the area or is banned, so the call list is not shown to them and the pop-up never offers a call they would be refused (Open question 6). Once access is granted (stage pass bought, added to the guest list, unbanned, area made public, rank raised), the next `recheck` turns the listener on, so the change takes effect without a reload (review M7).
 - **Side effects:** none.
-- **Evidence:** B@648021–648330, B@651196, B@640149–640700.
+- **Evidence:** B@647887–648330, B@651196, B@640149–640700, B@630558 (stage-pass purchase refetches the area but keeps its id, so the listener is not reopened).
 - **Open questions:** 6.
 
 ### `CallRoom.join`
@@ -308,7 +316,7 @@ Listener handling: `` e?.type===`callers`&&n(Array.isArray(e.callers)?e.callers:
   8. Send `{type:"you", seat}` to the joiner **first**.
   9. Then broadcast `callers` to every listener and every seated socket, the joiner included (§8).
   10. (Open question 2) If a participant limit is ever set, a full room answers `denied` "This call is full."
-- **Who may call it:** the UI offers the call buttons only when `can_read && !is_banned` (B@653452, B@649889). **The server must enforce at least:** signed in, has a Member record, area exists, the same access as `chatAction.get` reports (`can_read` true, `is_banned` false). Whether stage-pass holders may join is Open question 1.
+- **Who may call it:** the UI offers the call buttons only when `can_read && !is_banned` (B@653452, B@649889). **The server must enforce at least:** signed in, has a Member record, area exists, the same access as `chatAction.get` reports (`can_read` true, `is_banned` false), which includes the administrator rule of review I4 (§9.3). Whether stage-pass holders may join is Open question 1.
 - **Side effects:** none on entities (medium). Optionally a DO-storage log (Open question 8).
 - **Evidence:** B@645338, B@645456–645687, B@644125–644550.
 - **Open questions:** 1, 2, 3, 5.
@@ -382,17 +390,20 @@ Listener handling: `` e?.type===`callers`&&n(Array.isArray(e.callers)?e.callers:
 | One entry per seat, **sorted by join order** (= ascending seat) | The pop-up says "`callers[0].name` is calling", so the first entry should be whoever started the call | medium |
 | Entry fields: `seat` (required), `name` (required). Optional: `muted`, `video`, `sharing`. | The UI reads only `seat`, `name` and the array length | high (what is read), low (extras) |
 | `name` = the member's `full_name` | The registry's display name everywhere (chat messages show `member_name`). The UI falls back to "Member" / "A member". | medium (Open question 10) |
-| No private data: no user id, email, member number or connection id | Listeners can be opened by anyone who knows the area id | high (security) |
+| No private data: no user id, email, member number or connection id | Listeners can be opened by anyone who knows the area id (only ACTIVE ones receive lists, but keep the entries minimal anyway) | high (security) |
 | Include **seated and held** seats. Exclude listeners, pending, denied. | Held seats must stay listed, or the peers tear down their connections (§11) | low (design) |
 
 **When to send `callers`:**
 
 | Trigger | Recipients |
 |---|---|
-| Listener connects | That listener (snapshot) |
-| Seat added (join), released (leave, clean close, grace expired, removal) | All listeners + all seated sockets |
-| `state` changed (optional) | All listeners + all seated sockets |
+| Listener connects with an ok verdict | That listener (snapshot) |
+| Listener connects without access | Nobody (the listener stays SILENT, §7) |
+| Seat added (join), released (leave, clean close, grace expired, removal) | All ACTIVE listeners + all seated sockets |
+| `state` changed (optional) | All ACTIVE listeners + all seated sockets |
 | Join retry from an already-seated socket; seat restored after reconnect | That socket only (after `you`) |
+| `recheck`: a SILENT listener gains access | That listener (snapshot) |
+| `recheck`: an ACTIVE listener loses access | That listener gets `callers: []` once, then nothing |
 
 **Ordering rule (high):** the joiner must receive `you` **before** the first `callers` that contains its own seat. If `callers` came first, the client would go live with no own seat and offer to itself. A DO sends per socket in order, so call `send(you)` before `broadcast(callers)`.
 
@@ -448,16 +459,48 @@ let A=(0,_.useCallback)(e=>{let t=new RTCPeerConnection(vD)       // B@642620
 | Check | Where | Source of the rule | Confidence |
 |---|---|---|---|
 | Caller is signed in (authenticated user) | Mint (401) | Page is behind the sign-in guard; SDK identity model | high |
-| Caller has a Member record (`Member.user_id = user.id`) | Mint → token verdict → `denied` on join | Names come from members; chat posts are by members | medium |
-| ChatArea `room` exists | Mint (listener 403) / `denied` | UI text "Chat area not found." (B@649595) | medium |
-| Not banned from the area | Mint (listener 403) / `denied` | Call panel hidden when `c.is_banned`; UI text "You are banned from this area." (B@653688) | high (UI gate) |
-| Can read the area: rank at or above `rank_min`, **or** a stage pass (exactly one rank below, passes allowed), **and** for `visibility:"private"` areas the guest-list rule | Mint (listener 403) / `denied` | Call panel only under `c.can_read`. UI texts: "This area is reserved for … and above" (B@630985), "Private — guest list only" (B@636022), "A stage pass lets the rank just below this area step in for a fee." **Compute it with the same helper as `chatAction.get`; do not re-implement it** (see the chatAction spec) | high (that it is gated), medium (exact rules live in chatAction) |
+| Caller has a Member record (`Member.user_id = user.id`) | Mint → token verdict → silent listener / `denied` on join | Names come from members; chat posts are by members | medium |
+| ChatArea `room` exists | Mint (listener 404) / `denied` | UI text "Chat area not found." (B@649595) | medium |
+| Not banned from the area | Mint → token verdict → silent listener / `denied` | Call panel hidden when `c.is_banned`; UI text "You are banned from this area." (B@653688) | high (UI gate) |
+| Can read the area: rank at or above `rank_min`, **or** a stage pass (exactly one rank below, passes allowed), **and** for `visibility:"private"` areas the guest-list rule | Mint → token verdict → silent listener / `denied` | Call panel only under `c.can_read`. UI texts: "This area is reserved for … and above" (B@630985), "Private — guest list only" (B@636022), "A stage pass lets the rank just below this area step in for a fee." **Compute it with the same helper as `chatAction.get`; do not re-implement it** (see the chatAction spec) | high (that it is gated), medium (exact rules live in chatAction) |
+| Administrators (`User.role==='admin'`): every **public** area, whatever its rank; a **private** area or a **direct** chat only as its owner or a guest | Same as the row above (it is part of the helper) | Review I4: the chat helper drops `is_admin` from `can_read` for private areas and direct chats, so calls follow it with no separate rule (consolidated Q71) | low (owner question) |
 | Stage-pass holders (read-only in chat): may they join calls? | Join | UI shows call buttons regardless of `can_post` ("You hold a stage pass for this area — reading only." B@625175) | Open question 1 |
 | `join.area_id` equals the room | Join | Room = area id | low |
 | Sender seated, `to` is a real seat, `from` set by server | Signal | Prevents spoofing and eavesdropping on signalling | high (security) |
-| Access lost during a call (banned, removed from guest list, area made private, rank change) → remove | Pushed by `chatAction` `ban` / `unwhitelist` / `customize` to the DO via stub RPC, e.g. `recheck({userId?})`. The DO sends `denied` with a reason, releases the seat and broadcasts. | Not visible in the bundle | low (Open question 4) |
+| Access lost during a call (banned, removed from guest list, area made private, rank change) → remove | Pushed to the DO as `recheck` by the actions listed in §9.4. The DO sends `denied` with a reason, releases the seat and broadcasts. | Not visible in the bundle | low (Open question 4) |
+| Access gained while the area page is open (stage pass bought, added to the guest list, unbanned, area made public, rank raised) → turn the SILENT listener on | Pushed to the DO as `recheck` (§9.4); the DO sends that listener a snapshot | Review M7; the listener is not reopened by the page (§5.1) | low (design) |
 
 Owners and moderators get no call-moderation controls (no kick, no mute-others) anywhere in the UI (high). So the DO needs no moderator commands.
+
+### 9.4 Access changes pushed to the DO (`recheck`) (low: our design, review M2)
+
+The DO cannot see access changes by itself, and the page does not reconnect when they happen. So every server action that can change who may read an area tells that area's DO, after its own D1 write has committed:
+
+```ts
+env.CALL_ROOM.get(env.CALL_ROOM.idFromName(areaId)).recheck({ member_id })   // one member
+env.CALL_ROOM.get(env.CALL_ROOM.idFromName(areaId)).recheck({})              // everyone in the room
+```
+
+| Action (spec) | What the UI sends (bundle) | Can it remove or grant access? | Call |
+|---|---|---|---|
+| `chatAction` `ban` (chat 5) | `` f({action:`ban`,area_id:e.id,member_code:n,reason:i}) `` B@637887 | Removes | `recheck({member_id})` of the banned member |
+| `chatAction` `unban` (chat 5) | `` f({action:`unban`,area_id:e.id,ban_id:t.id}) `` B@639033 | Grants | `recheck({member_id})` of the ban's member |
+| `chatAction` `whitelist` (chat 5) | `` f({action:`whitelist`,area_id:e.id,member_code:n}) `` B@638083 | Grants (private areas; guests also pass the rank gate, chat Q9) | `recheck({member_id})` of the guest |
+| `chatAction` `unwhitelist` (chat 5) | `` f({action:`unwhitelist`,area_id:e.id,guest_id:t.id}) `` B@639862 | Removes | `recheck({member_id})` of the guest |
+| `chatAction` `view` (buy a stage pass, chat 5) | `` Z.functions.invoke(`chatAction`,{action:e,area_id:o.id,allow:!0}) `` with `e` = `` `view` `` B@630558 | Grants | `recheck({member_id})` of the buyer |
+| `chatAction` `customize` (chat 5), when `visibility` changes | `` f({purpose:o,theme_color:c,visibility:u},`all`) `` B@636182 | Both (public ↔ private) | `recheck({})` (whole room) |
+| `chatAction` `setStagePass` (chat 5) | `` {action:`setStagePass`,area_id:c.area.id,allow:!c.area.allow_stage_pass} `` B@648868 | Only if switching passes off ends existing passes (consolidated Q78; default: passes stay valid, so no change) | `recheck({})`; harmless to call always |
+| `portalAction` `rank` (membership 12.5) | `` Z.functions.invoke(`portalAction`,{action:`rank`,member_id:e.id,rank:t}) `` B@532127 | Both (public areas only; rank does not open private areas) | `recheck({member_id})` on the DO of every public area (rank changes are rare administrator actions); may be narrowed to areas whose `rank_min` level is above the lower of the old and new levels and at most the higher one (only there does `L ≥ A` change) |
+
+Rules for `recheck`:
+1. **Who is re-evaluated.** With `member_id`: every socket in the room whose attachment has that member id (listeners and participants). Without: every socket in the room. The DO computes the verdict with **the same access helper as `chatAction.get`** (§9.3), reading D1 itself (one read per distinct member).
+2. **Participant that lost access.** Seated → send `denied` with the matching reason from §10.1, release the seat, drop its queued signals, broadcast `callers`. Held (no socket right now) → release it the same way; keep the member id in the held-seat record in `ctx.storage` so it can be matched. Pending → send `denied` and mark DENIED. A participant that gained access needs nothing: the page shows the call buttons after its own refetch, and pressing one mints a fresh token.
+3. **Listener.** SILENT → ACTIVE on gain (send the snapshot). ACTIVE → SILENT on loss (send `callers: []` once). Unchanged → nothing.
+4. **Store the new verdict** in the socket attachment (`serializeAttachment`), so it survives hibernation.
+5. **Best effort for the caller.** The action's own change is already committed, so a failed or slow `recheck` never turns the action into an error: call it in `ctx.waitUntil` and log failures. A DO with no sockets returns at once.
+6. **Race with a fresh mint.** A token minted just before the change can reach the DO just after the `recheck`. The DO keeps the time of the last `recheck` (room-wide and per member) in storage; on connect and on `join`, a token whose `iat` is older than that re-evaluates from D1 instead of trusting the token's verdict. Token lifetime (≤ 300 s, §13) bounds the window anyway.
+7. **Changes that are not pushed.** An administrator role set by hand in the database (no screen for it, consolidated Q4) is not pushed. It takes effect at the next mint: the next reconnect, the next call, or a reload.
+8. `recheck` is reached only through the Durable Object stub (RPC), never through the public `…/requests` path (§5.3).
 
 ---
 
@@ -511,6 +554,7 @@ The microphone is requested **before** any connection, so a refused microphone n
 | Same connection id reconnects while held, and **sends `join`** (a fresh page, e.g. reload after a crash) | New socket, `join` first | Release the old seat (broadcast), then seat it fresh with a **new** number | low (design) |
 | Grace expires | — | Release; broadcast | low |
 | Participant socket opens, never joins, has no held seat (zombie after a release) | No `join` | Send `denied` "Your connection dropped. Start the call again." so the user sees what happened and can rejoin | low |
+| Listener whose token says "no access" | Upgrade, then only pings | Accept and keep SILENT; turn ACTIVE on a `recheck` that grants access (§11.1) | low (design, review M7) |
 | Half-open socket (browser vanished) | Pings stop arriving | Periodic sweep while seats exist: with auto-response, read `getWebSocketAutoResponseTimestamp(ws)`; if stale, treat as an abnormal close | low |
 | New socket with a `_pk` that is still live in the room | Upgrade | 409; a non-live one with the same user is superseded (4408), and that close is not a leave | high (Base44 rule) |
 
@@ -522,6 +566,19 @@ To tell "a fresh page sends `join`" apart from "a reconnect sends nothing": a fr
 * Release on every close.
 * Answer a participant socket that never sends `join` with the "Your connection dropped…" denial.
 * Calls then survive no network blip, but the user is told and can rejoin.
+
+### 11.1 Listeners without access stay connected and silent (review M7)
+
+**The problem.** A mint refusal (400/403/404) ends a connection for good: the SDK clears its listeners and never retries (SDK `modules/actors.js:37,85-90`). The listener hook opens its connection only when the area id changes (`` (0,_.useEffect)(()=>{if(!e)return;… `` … `` },[e]) `` B@647887–648330). Buying a stage pass only refetches the area, with the same id (B@630558, B@648696). Being added to the guest list or unbanned happens on a moderator's screen, so the member's own page does not even refetch. So a listener refused at the mint would stay dead until a reload, and the member would never see the "… is calling" pop-up for that area (high on the mechanism).
+
+**What we do instead** (low: our choice, decided by the lead):
+1. The mint answers **200** for a listener on any existing area, with the verdict in the token (§5.1 step 6). Only a missing area gets 404.
+2. The DO accepts the socket and keeps it **SILENT**: no `callers` frames of any kind. Pings are still answered by the auto-response, so the socket stays healthy and costs nothing while the DO hibernates.
+3. When an action that can grant access runs (§9.4: `unban`, `whitelist`, `view`, `customize`, `setStagePass`, membership `rank`), it calls `recheck`. The DO re-evaluates the listener with the shared access helper and, if access is now granted, makes it **ACTIVE** and sends the current `callers` snapshot at once. A call already in progress then shows its pop-up without a reload.
+4. The reverse works the same way: an ACTIVE listener that loses access gets `callers: []` once (any pop-up disappears) and is SILENT from then on.
+5. Any reconnect of the listener (network loss, heartbeat timeout) mints again and so picks up the current verdict, even for changes that were not pushed (§9.4 rule 7).
+
+**What the user sees.** Someone without access never sees the pop-up (Open question 6, consolidated Q93). As soon as they gain access while the page is open, the next call activity they could join shows the pop-up as usual.
 
 ---
 
@@ -545,7 +602,7 @@ To tell "a fresh page sends `join`" apart from "a reconnect sends nothing": a fr
 * **Hibernation:**
   * Accept with `ctx.acceptWebSocket(ws, [kind, connId])`.
   * Call `ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"__ping"}','{"type":"__pong"}'))` in the constructor. These are the exact strings the SDK sends and expects (SHIM:840-852).
-  * Keep per-socket facts in `serializeAttachment` (kind, connId, userId, memberId, name, seat, state, access verdict, deniedAt), so they survive eviction. Keep the seat counter and held seats in `ctx.storage`.
+  * Keep per-socket facts in `serializeAttachment` (kind, connId, userId, memberId, name, seat, state, access verdict and the time it was computed, listener sub-state ACTIVE/SILENT, deniedAt), so they survive eviction. Keep the seat counter, held seats and the last `recheck` times (room-wide and per member, §9.4 rule 6) in `ctx.storage`.
 * **Timers:** use one DO alarm, multiplexed, for grace expiry, restore delay and the stale sweep. Pending `setTimeout`s keep the DO awake.
 * **Parameters** (pick values within these constraints; none of them is an app rule):
 
@@ -558,12 +615,12 @@ To tell "a fresh page sends `join`" apart from "a reconnect sends nothing": a fr
 | Inbound frame cap | Comfortably above a video SDP. Drop larger frames. |
 | Queued signals per held seat | Small cap; drop on release |
 
-* **Mid-call revocation:** expose an internal DO method, for example `recheck(userId?)` or `eject(userId, reason)`. Call it from `chatAction` after `ban`, `unwhitelist`, `customize` (visibility) and `setStagePass`. It re-evaluates access for seated sockets and sends `denied` to those who lost it (Open question 4).
-* **No entity writes.** The DO only needs read access: the mint precomputes access. If the DO re-checks access itself, it can read D1 directly.
+* **Access changes (`recheck`):** expose one internal RPC method, `recheck({ member_id? })`, on the DO class. It is called from `chatAction` after `ban`, `unban`, `whitelist`, `unwhitelist`, `view`, `customize` (visibility change) and `setStagePass`, and from `portalAction` after `rank` (full list and rules in §9.4). It re-evaluates access for the affected sockets: participants who lost access get `denied` (Open question 4); listeners switch between SILENT and ACTIVE (§11.1).
+* **No entity writes.** The DO needs read access only. The mint precomputes the verdict, and `recheck` (plus the stale-token check of §9.4 rule 6) reads D1 directly through the shared access helper, so the DO needs the `DB` binding.
 * **What happens today in the scaffold (`src/index.ts`):**
   * `/api/apps/:appId/actors/*` answers **503**. That is a fallback status, so the SDK switches to `/parties/CallRoom/<room>`, which answers **404**. partysocket then retries forever (up to every 10 s per open area page, for listeners too).
   * Pressing Voice call shows "The call room is not answering yet. Try again in a few seconds." after ~16 s.
-  * Until Phase 7, answering the mint with **403** would stop the listener retries at once. Participants would still see the same 16 s message.
+  * Until Phase 7, answering the mint with **403** would stop the listener retries at once. Participants would still see the same 16 s message. This is an interim stub only: once the DO exists, the mint answers listeners 200 and the DO keeps them silent when they lack access (§5.1 step 6, §11.1).
 
 ---
 
@@ -609,6 +666,15 @@ To tell "a fresh page sends `join`" apart from "a reconnect sends nothing": a fr
        PENDING with no join after restore delay and no held seat → DENIED ("Your connection dropped…")
 ```
 
+The LISTENER box has two sub-states (review M7, §11.1):
+
+| Sub-state | Entered | Sends | Leaves |
+|---|---|---|---|
+| **ACTIVE** | On connect with an ok verdict, or on a `recheck` that grants access | Snapshot on entry, then every `callers` broadcast | `recheck` that removes access → send `callers: []` once → SILENT |
+| **SILENT** | On connect with a "no access" verdict, or on a `recheck` that removes access | Nothing (pings are still auto-answered) | `recheck` that grants access → send snapshot → ACTIVE |
+
+A SEATED or HELD participant whose access is removed by `recheck` goes to DENIED (the "access lost (recheck)" edge above).
+
 ### 15.2 Per room
 
 | Room state | Meaning | Becomes |
@@ -624,7 +690,9 @@ To tell "a fresh page sends `join`" apart from "a reconnect sends nothing": a fr
 | Upgrade | Token invalid | 401 (no upgrade) |
 | Upgrade | `_pk` live in room | 409 |
 | Upgrade | `_pk` stale in room, same user | Supersede old socket (4408, not a leave), continue |
-| Connect | Listener | Send `callers` snapshot |
+| Connect | Listener, verdict ok | Mark ACTIVE, send `callers` snapshot |
+| Connect | Listener, verdict not ok | Mark SILENT, send nothing |
+| Connect / `join` | Token `iat` older than the last `recheck` for this room or member | Re-evaluate access from D1 first (§9.4 rule 6), then as below |
 | Connect | Participant with held seat | Arm restore delay |
 | Connect | Participant, no held seat | Arm "no join" check (zombie detection) |
 | `__ping` | any | Auto-reply `__pong` (does not wake the DO) |
@@ -643,19 +711,23 @@ To tell "a fresh page sends `join`" apart from "a reconnect sends nothing": a fr
 | Alarm: restore delay over | Held seat, no `join` yet | Restore |
 | Alarm: grace over | Still held | Release + broadcast |
 | Alarm: no-join check | Participant still PENDING, no held seat | `denied` "Your connection dropped. Start the call again." |
-| Internal `recheck` / `eject` | Access lost | `denied{reason}`, release + broadcast; listener of that user gets `callers: []` |
+| Internal `recheck({member_id?})` | Participant (seated, held or pending) lost access | `denied{reason}`, release + broadcast |
+| Internal `recheck({member_id?})` | ACTIVE listener lost access | Send `callers: []` once, mark SILENT |
+| Internal `recheck({member_id?})` | SILENT listener gained access | Mark ACTIVE, send `callers` snapshot |
+| Internal `recheck({member_id?})` | Verdict unchanged | Store the verdict; nothing sent |
+| Broadcast `callers` | — | To ACTIVE listeners and seated sockets only; never to SILENT listeners |
 
 ---
 
 ## 16. Open questions for the owner
 
-1. **Can people with a stage pass join calls?** A stage pass lets someone one rank below read an area but not write in it. The app still shows them the call buttons. Should they be able to talk on the area's calls? *If you don't answer, we will assume yes: anyone who can open the area can join its calls.*
-2. **Is there a maximum number of people on one call?** The app sets none. Each person's phone or computer sends its sound and video to every other person directly, so calls get choppy as more people join. *If you don't answer, we will assume no limit.*
-3. **Should joining a call cost CAP?** The app's price list has an unused "join" price of 1 CAP. No screen mentions a call fee, and the app says reading and writing in an area cost nothing. *If you don't answer, we will assume calls are free.*
-4. **If someone loses access while on a call, should they be dropped at once?** For example: they are banned from the area, taken off a private area's guest list, or the area is made private. *If you don't answer, we will assume yes: they are removed immediately and see a short message saying why.*
-5. **Can one member be on the same call twice?** For example from a phone and a laptop, or two browser tabs. *If you don't answer, we will assume yes: both stay on, and they appear twice with the same name.*
-6. **Should people who cannot open an area still see its "… is calling" pop-up?** For example someone banned, someone whose rank is too low, or someone not on the guest list. On Base44 the pop-up could appear for them even though they could not join. *If you don't answer, we will assume no: only people who can join see the pop-up.*
-7. **Do you want a relay server so calls work on strict networks?** The app only uses Google's free connection helper. Some members on office, school or mobile networks may hear and see nothing, even though the call says it is connected. A relay server fixes this, but it costs money for each minute it is used and needs a small change to the app's page code. *If you don't answer, we will assume no relay server: calls work exactly as they did on Base44.*
-8. **Should the app keep any record of calls?** For example who joined, when and for how long, or a line in the chat such as "Anna started a call". The Base44 version showed nothing like this. *If you don't answer, we will assume no records and no chat lines.*
-9. **Are the refusal messages in section 10.1 worded the way you want?** Example: "You are banned from this area." *If you don't answer, we will use them as written.*
-10. **Which name should others see on a call?** For example the member's full name as written in the registry, or something shorter. *If you don't answer, we will use the registry's full name, the same name shown on their chat messages.*
+1. **Can people with a stage pass join calls?** A stage pass lets someone one rank below read an area but not write in it. The app still shows them the call buttons. Should they be able to talk on the area's calls? *If you don't answer, we will assume yes: anyone who can open the area can join its calls.* (= consolidated Q89)
+2. **Is there a maximum number of people on one call?** The app sets none. Each person's phone or computer sends its sound and video to every other person directly, so calls get choppy as more people join. *If you don't answer, we will assume no limit.* (= consolidated Q90)
+3. **Should joining a call cost CAP?** The app's price list has an unused "join" price of 1 CAP. No screen mentions a call fee, and the app says reading and writing in an area cost nothing. *If you don't answer, we will assume calls are free.* (= consolidated Q76)
+4. **If someone loses access while on a call, should they be dropped at once?** For example: they are banned from the area, taken off a private area's guest list, or the area is made private. *If you don't answer, we will assume yes: they are removed immediately and see a short message saying why.* (= consolidated Q91)
+5. **Can one member be on the same call twice?** For example from a phone and a laptop, or two browser tabs. *If you don't answer, we will assume yes: both stay on, and they appear twice with the same name.* (= consolidated Q92)
+6. **Should people who cannot open an area still see its "… is calling" pop-up?** For example someone banned, someone whose rank is too low, or someone not on the guest list. On Base44 the pop-up could appear for them even though they could not join. *If you don't answer, we will assume no: only people who can join see the pop-up. Someone who gains access while the page is open (buys a stage pass, is added to the guest list) starts seeing it without reloading.* (= consolidated Q93)
+7. **Do you want a relay server so calls work on strict networks?** The app only uses Google's free connection helper. Some members on office, school or mobile networks may hear and see nothing, even though the call says it is connected. A relay server fixes this, but it costs money for each minute it is used and needs a small change to the app's page code. *If you don't answer, we will assume no relay server: calls work exactly as they did on Base44.* (= consolidated Q94)
+8. **Should the app keep any record of calls?** For example who joined, when and for how long, or a line in the chat such as "Anna started a call". The Base44 version showed nothing like this. *If you don't answer, we will assume no records and no chat lines.* (= consolidated Q95)
+9. **Are the refusal messages in section 10.1 worded the way you want?** Example: "You are banned from this area." *If you don't answer, we will use them as written.* (= consolidated Q96)
+10. **Which name should others see on a call?** For example the member's full name as written in the registry, or something shorter. *If you don't answer, we will use the registry's full name, the same name shown on their chat messages.* (= consolidated Q97)

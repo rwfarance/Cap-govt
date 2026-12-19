@@ -1,5 +1,7 @@
 # Spec: balances, balance requests, ledger views and the document vault
 
+Reconciled with docs/specs/_coverage-review.md (conflicts I2, I12, I14, I18, I19, gaps M3c, M6, fixes W: none apply to this file).
+
 Scope: these `portalAction` actions: `balance`, `request`, `reviewRequest`, `documents`, `submit`, `review`. The spec also covers the entity and file endpoints that the same screens call directly: `LedgerEntry`, `BalanceRequest` and `Document` reads, plus `Core.UploadPrivateFile` and `Core.CreateFileSignedUrl`.
 
 Sources (read-only):
@@ -104,7 +106,9 @@ The server must recompute these levels from the token and the database on every 
 1. Store every money column as an **integer number of cents** in D1 (`INTEGER`) and convert at the API boundary. This is our design choice [low], made to avoid floating-point drift.
 2. Return money to the UI as a **JSON number** in CAP with at most two decimals, for example `125.5` or `-12.34`. Never return a string, a value with thousands separators, or `null` [high]. `Member.balance` defaults to `0`.
 3. Never return float noise such as `0.30000000000000004` [high]. The edit box is prefilled with the raw value (``defaultValue:e.balance``), and the browser's `step=0.01` check would then block "Save balance".
-4. Money inputs arrive as **strings** from `FormData` or controlled inputs. Parse them with a strict decimal rule: trim, then match `^-?\d+(\.\d{1,2})?$`, then convert to cents. Reject anything else with 400 [medium]. The browser already blocks more than two decimals, so rejecting them costs real users nothing.
+4. Money inputs arrive as **strings** from `FormData` or controlled inputs. Parse them with a strict decimal rule: trim, then match `^-?\d+(\.\d{1,2})?$`, then convert to cents. Reject anything else with 400 [medium]. **Never round an input** to make it fit: `"1.005"` is refused, not stored as 1.00 or 1.01. This is the single parsing rule for every money input in every spec (review I14; settled for all specs): `balance` and `requested_balance` here, and `institutionAction` `balance`, `deposit`, `withdraw` and the partner API in the institutions spec. Status codes follow the shared rule: 400 for malformed input, 409 only for "not enough CAP" (review I15), which no action in this file can hit.
+   - Both forms in this file are real form submits (``(0,L.jsxs)(`form`,{onSubmit:l,className:`flex flex-wrap gap-2`,…`` for Edit balance, @459672; ``(0,L.jsxs)(`form`,{onSubmit:f,className:`space-y-4`,…`` for the request page, @600646; no form in the bundle sets `noValidate`), so the browser's `step=0.01` check runs first and blocks more than two decimals; rejecting them costs real users nothing here [high]. That is not true everywhere: the Bank tab's deposit and withdraw are button clicks (``disabled:!!i||!n,onClick:()=>c(`deposit`)``, @552698), so `step` is never enforced there and `1.005` can arrive. That is why the rule refuses rather than rounds.
+   - Side effect of the strict rule [medium, from the HTML "valid floating-point number" grammar, not the bundle]: a `type=number` box also accepts `.5` and exponent forms such as `1e2`, and passes them on as typed. The rule refuses these with 400. The message must show the expected format, for example "Enter an amount like 125.50.", so the person can retype it.
 5. Ledger `amount` is **signed**. A negative amount is money taken from the balance and is shown red with "−". A positive amount is money added and is shown with "+". Evidence: ``Number(e.amount)<0?`−`:`+`,fy(Math.abs(Number(e.amount)))``. `balance_after` is the balance after the line was applied [high].
 
 ---
@@ -114,7 +118,7 @@ The server must recompute these levels from the token and the database on every 
 | UI element (visible text) | Component | Visible to | Backend calls |
 |---|---|---|---|
 | "Cap Cash balance", "Recorded balance", "Managed by a Treasurer or above. No deposits or transfers." | `ly` | anyone viewing a shown member | none (reads `Member.balance`) |
-| "Edit balance" → "New balance" box → "Save balance" / "Cancel" | `ly` | Staff | `portalAction.balance` |
+| "Edit balance" → "New balance" box → "Save balance" / "Cancel" | `ly` | Staff (also on their own card; the server refuses that for non-admins, Q1) | `portalAction.balance` |
 | "Dues & assessments" → "Charge history" ("Loading ledger…", "No charges recorded yet.") | `by` → `vy` | anyone viewing a shown member | `LedgerEntry` v2/list `{member_id}`, limit 8 |
 | Stat tiles "Ledger entries", "Balance requests", "Stored documents", "Awaiting approval" | `hE` | Admin | `LedgerEntry/count`, `BalanceRequest/count`, `Document/aggregate` |
 | "Transactions" → "Open the list" | `mE` | Admin | `LedgerEntry` v2/list, limit 60; `Member` v2/list, limit 200 |
@@ -162,11 +166,12 @@ The selected member `n` is local React state, not a query. The only way the card
   1. Require a valid sign-in, else 401 [high].
   2. Allow only Staff: role admin, or the caller's own Member rank level ≥ 6. Otherwise return 403, for example "Only a Treasurer or above can change balances." [high for the UI gate; the server must repeat it].
   3. Load the Member with id `member_id`. Return 404 if it is missing [high].
-  4. Parse `balance` with the money rule in 0.4. Return 400 if it is empty, not a number, or has more than two decimals [high]. For negative values see **Q3**; we assume they are refused [low]. There is no upper limit (**Q4**).
-  5. Compute `delta = new − old` in cents. If `delta = 0`, return the Member unchanged and write no ledger line [low].
-  6. In a single D1 batch: update `Member.balance` (guarded with `WHERE balance_cents = old` so that a concurrent assessment is not overwritten), and insert a `LedgerEntry` `{member_id, kind:'adjustment', amount: delta, balance_after: new, note: '', period: null}` [medium]. `adjustment` is a ledger kind the UI labels "Adjustment", this is the only screen that sets an arbitrary balance, and `h` refetches `ledger` afterwards. For the note text see **Q5** and **Q6**. The note must not contain the words "Cap Government", or the Transactions list would show the adjustment as a payment to the government (section 3.2).
-  7. Return the updated Member [high].
-- **Who may call it:** the UI shows "Edit balance" only to Staff (`ly` receives `admin:f`). The server must enforce Staff as well. Per the UI, Staff may edit any member, including themselves and higher ranks (**Q1**, **Q2**).
+  4. **No self-edit for non-admin Staff.** If the caller is not an Admin and `member_id` is the caller's own Member (the Member whose `user_id` is the caller's user id), return 403 "You cannot change your own balance. Ask another Treasurer or an administrator." Administrators may change any balance, their own included [low: our rule, decided in review I2 / consolidated Q42; **Q1**]. The UI does not hide the button in this case, so the refusal shows as the red error under the form: `ly` gets `admin:f` and no "own card" flag (``(0,L.jsx)(ly,{member:p,admin:f,onChange:h},p.id)``, bundle @575886), the button is gated on that flag alone (``t&&(0,L.jsxs)(Q,{variant:`outline`,size:`sm`,onClick:()=>i(!0),children:[…,`Edit balance`]})``, @460355), and a non-admin Treasurer with nobody selected is shown their own card (`p=d?n:f&&n||c`, @572726). So this is the case such a Treasurer meets first, not an edge case [high for the UI facts].
+  5. Parse `balance` with the money rule in 0.4. Return 400 if it is empty, not a number, or has more than two decimals [high]. For negative values see **Q3**; we assume they are refused with 400, for example "A balance cannot be below zero." [low]. There is no upper limit (**Q4**).
+  6. Compute `delta = new − old` in cents. If `delta = 0`, return the Member unchanged and write no ledger line [low].
+  7. In a single D1 batch: update `Member.balance` (guarded with `WHERE balance_cents = old` so that a concurrent assessment is not overwritten; see section 6 for the retry and the 409), and insert a `LedgerEntry` `{member_id, kind:'adjustment', amount: delta, balance_after: new, note: '', period: null}` [medium]. `adjustment` is a ledger kind the UI labels "Adjustment", this is the only screen that sets an arbitrary balance, and `h` refetches `ledger` afterwards. For the note text see **Q5** and **Q6**. The note must not contain the words "Cap Government", or the Transactions list would show the adjustment as a payment to the government (section 3.2).
+  8. Return the updated Member [high].
+- **Who may call it:** the UI shows "Edit balance" only to Staff (`ly` receives `admin:f`). The server must enforce Staff as well. Staff may edit any member, including higher ranks, as the UI allows (**Q2**). The one gate the UI does not show: a non-admin Staff member may **not** edit their own balance (step 4, **Q1**); another Treasurer-or-above or an administrator must do it. Administrators may edit any card, their own included.
 - **Side effects:** `Member.balance` and one `LedgerEntry` (kind `adjustment`).
 - **Evidence:**
 
@@ -241,9 +246,9 @@ The selected member `n` is local React state, not a query. The only way the card
      - Load the Member by `member_id` (fall back to `member_code`). Return 404 if it is gone.
      - Set `Member.balance = requested_balance` as an absolute figure, not as a delta (**Q11**) [medium].
      - Insert `LedgerEntry {kind:'adjustment', amount: requested − balance_now, balance_after: requested, note: <request note or ''>}` (**Q12**) [medium].
-     - Set the request to `{status:'approved', review_note, reviewed_by, reviewed_date}` [low for the stored status names].
+     - Set the request to `{status:'approved', review_note, reviewed_by_id, reviewed_date}`, where `reviewed_by_id` is the caller's user id (same naming as `created_by_id`, review I19) and `reviewed_date` is now, ISO 8601 UTC [low for the stored status names].
      - Do all of this in one D1 batch.
-  6. **reject:** set the request to `{status:'rejected', review_note, reviewed_by, reviewed_date}`. The balance does not change [medium].
+  6. **reject:** set the request to `{status:'rejected', review_note, reviewed_by_id, reviewed_date}`. The balance does not change [medium].
   7. Return `{request, member}`. The UI ignores it [low].
 - **Who may call it:** the UI shows the panel only to Admins (`d&&…(UT,…)`). The server must enforce Admin.
 - **Side effects:** `BalanceRequest` status and review fields. On approve, also `Member.balance` and one `LedgerEntry` (`adjustment`).
@@ -327,13 +332,13 @@ The selected member `n` is local React state, not a query. The only way the card
   4. Validation:
      - `title` is trimmed and must be 1 to 160 characters.
      - `category` must be one of the four values [medium].
-     - `file_uri` must exist in our private R2 store, must have been uploaded by this caller (record the uploader at upload time), and must not already be attached to another Document [low, our safeguard].
+     - `file_uri` must have a row in the `uploads` table (section 3.4) with `visibility = 'private'` and `uploader_user_id` = the caller, and must not already be attached to another Document (check the `documents(file_uri)` index). Otherwise return 400 "Upload the file again." [low, our safeguard].
      - `file_name` is stored as given, capped at 255 characters [low].
   5. Insert a `Document` `{member_id, title, category, file_uri, file_name, status:'pending', review_note:''}` with `created_by` / `created_by_id` set to the caller (CLI `routes/entities/entities-router.ts` L123-129 shows these platform fields) [high for `status:'pending'`: "Awaiting approval" and "All submissions require administrator approval"].
   6. Return the Document [low; the UI ignores it].
   7. No fee and no ledger line [high: the dialog mentions no cost, unlike the card and chat fees elsewhere].
 - **Who may call it:** a Member for their own Member record, or Staff for any member.
-- **Side effects:** one `Document` row. The file itself was already stored by `UploadPrivateFile`. If `submit` fails, the file is orphaned, so a periodic cleanup should remove files that are not attached to any Document [low].
+- **Side effects:** one `Document` row. The file itself was already stored by `UploadPrivateFile`. If `submit` fails, the file is orphaned, so a periodic cleanup should remove private `uploads` rows older than a day that no Document references, together with their R2 objects [low].
 - **Evidence:**
 
   ```js
@@ -366,7 +371,7 @@ The selected member `n` is local React state, not a query. The only way the card
   2. Load the Document. Return 404 if it is missing, and 409 if it is not `pending` (**Q15**) [medium: the buttons exist only on pending rows].
   3. `status` must be `approved` or `rejected`, else 400 [high].
   4. Trim `review_note` and cap it at 1000 characters [high, from `maxLength:1e3`].
-  5. Update `{status, review_note, reviewed_by, reviewed_date}` [high for `status` and `review_note`; low for the reviewer fields].
+  5. Update `{status, review_note, reviewed_by_id, reviewed_date}`, with `reviewed_by_id` = the caller's user id and `reviewed_date` = now (review I19) [high for `status` and `review_note`; low for the reviewer fields].
   6. No balance, rank or ledger effect (**Q20**) [medium].
   7. Return the Document [low; the UI ignores it].
 - **Who may call it:** Staff, including on documents they submitted themselves (**Q13**, **Q14**).
@@ -456,9 +461,27 @@ let[e,t,n,r,i,a,o]=await Promise.all([Z.entities.Member.count({}),Z.entities.Doc
 - **Behaviour:**
   1. Require sign-in [medium].
   2. Reject files larger than 20 MB with 413 [medium: the UI says "Maximum 20 MB", while the platform's own cap is 50 MB per CLI `integrations.ts` L30-32].
-  3. Store the file in a **private** R2 bucket under a random key, for example `private/<uuid><ext>`. The CLI uses `${randomUUID()}${ext}`.
-  4. Record `{file_uri, uploader_user_id, size, content_type, original_name}` so that `submit` and `CreateFileSignedUrl` can check ownership [low].
-- **Side effects:** an R2 object and an upload record.
+  3. Store the file in the R2 bucket (binding `FILES`) under the **private** prefix with a random key: `private/<uuid><ext>`, where `<ext>` is the lower-cased extension of the original name if it is one of the accepted types (`.pdf .png .jpg .jpeg .webp .doc .docx .txt`), else empty. Return that key as `file_uri`, for example `{"file_uri":"private/3f2a…c9.pdf"}`. The CLI uses `${randomUUID()}${ext}`, and the SDK's own example is `"private/user123/document.pdf"` (contract I2). Keys under `private/` are never served by the public `/media/public/…` route [low, our design].
+  4. In the same request, after the R2 write succeeds, insert one row into the **`uploads`** table (review M3c). It records who uploaded which file, so that `submit` and `CreateFileSignedUrl` can check ownership before any Document exists [low, our design]:
+
+     ```sql
+     -- ---------- uploads (no Base44 entity; our record of every stored file) ----------
+     CREATE TABLE uploads (
+       file_uri           TEXT PRIMARY KEY,   -- the R2 key, e.g. 'private/<uuid>.pdf' (also 'public/…' if public uploads are recorded too)
+       visibility         TEXT NOT NULL CHECK (visibility IN ('public','private')),
+       uploader_user_id   TEXT NOT NULL,      -- users.id of the caller (= Better Auth user.id, which keeps the Base44 user id); no FK, like created_by_id
+       uploader_member_id TEXT,               -- the caller's own members.id at upload time; NULL for an account without a card (e.g. an admin)
+       size_bytes         INTEGER NOT NULL CHECK (size_bytes > 0),
+       content_type       TEXT NOT NULL,      -- the multipart part's type as sent; see 3.5 for what we serve
+       original_name      TEXT,               -- File.name from the multipart part, capped at 255 characters
+       created_date       TEXT NOT NULL       -- ISO 8601 UTC
+     );
+     CREATE INDEX uploads_uploader_created ON uploads(uploader_user_id, created_date DESC);
+     CREATE INDEX uploads_created          ON uploads(created_date);   -- orphan clean-up (submit, side effects)
+     ```
+
+     The table belongs in migration `0001_init.sql` (data-model 6). Whether `UploadPublicFile` (photos, chat pictures) also writes `visibility='public'` rows is for contract I1 and the data-model to decide; this spec needs only the private rows. Imported documents work only once their files are copied to R2 under `private/` and `Document.file_uri` is rewritten to the new key (data-model T15), because the serving route reads nothing else. They have no `uploads` row; the importer may back-fill one from the Document (`created_by_id`, size from R2), but signing does not need it because the Document itself grants access (3.5) [low].
+- **Side effects:** an R2 object under `private/` and one `uploads` row.
 
 ### 3.5 `Core.CreateFileSignedUrl` (spec)
 
@@ -468,8 +491,12 @@ let[e,t,n,r,i,a,o]=await Promise.all([Z.entities.Member.count({}),Z.entities.Doc
 - **UI error handling:** `e.message`, shown under the row.
 - **Behaviour:**
   1. Require sign-in.
-  2. Find the Document with this `file_uri`. Allow the call only if the caller owns that Document's Member, or is Staff (**Q18**). A file that has just been uploaded but not yet submitted may be signed only by its uploader [medium].
-  3. Return a URL to a Worker route, for example `/files/<key>?exp=<unix>&sig=<hmac>`, that streams the object from R2 with `Content-Disposition: inline; filename="<file_name>"`. The URL is valid for `expires_in`, default 300 s (**Q19**).
+  2. Find the Document with this `file_uri` (`documents(file_uri)` index). Allow the call only if the caller owns that Document's Member, or is Staff (**Q18**). If no Document has it, look in `uploads` (3.4): a file that has just been uploaded but not yet submitted may be signed only by its uploader (`uploader_user_id` = caller). Answer 403 when a Document or `uploads` row has the `file_uri` but the caller may not read it, and 404 when neither has it [medium].
+  3. Return an absolute URL on the request's own origin in the contract's layout (review M6 / I12, contract I3 and 5): **`/media/<file_uri>?exp=<unix>&sig=<hmac>`**, which for a private key reads `/media/private/<uuid><ext>?exp=<unix>&sig=<hmac>`. `exp` = now + `expires_in` (default 300 s, **Q19**); `sig` = base64url HMAC-SHA256 over `<file_uri>` + `"\n"` + `<exp>` with a Worker secret [medium for the layout, which all specs now share; low for the signing details]. The earlier draft's `/files/<key>` path is dropped: `/files/*` is not in the Worker's `run_worker_first` list (`/api/*`, `/functions/*`, `/media/*`, `/ws-user-apps/*`, `/parties/*`), so the asset layer's SPA fallback (`wrangler.jsonc`: `"not_found_handling": "single-page-application"`) would have answered a click on "View" with `index.html`.
+- **Serving route** (ours, not part of the SDK; contract 5 "File-serving routes"): `GET` and `HEAD /media/private/<rest>` [low for the details]:
+  1. Check that `exp` is in the future and that `sig` matches (constant-time compare). Otherwise 403 "This link has expired. Go back and click View again." No sign-in is needed: the signature is the permission, because `window.open` sends no `Authorization` header.
+  2. Stream the R2 object `private/<rest>`, or 404 if it is missing.
+  3. Headers: `Content-Type` from the `uploads` row (or the R2 object metadata) only if it is one of the accepted types (`application/pdf`, `image/png`, `image/jpeg`, `image/webp`, `text/plain; charset=utf-8`, `application/msword`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`), otherwise `application/octet-stream` with `attachment`; `Content-Disposition: inline; filename="<file_name>"` plus an RFC 5987 `filename*=` for non-ASCII names, taking `file_name` from the Document (or `uploads.original_name`); `Cache-Control: private, no-store`; `X-Content-Type-Options: nosniff`. The type allowlist and `nosniff` matter because private files are now served from the app's own origin: an uploaded HTML or SVG file (the server cannot trust the file picker's `accept` list) must be downloaded, never rendered there [low, our safeguard].
 - **Side effects:** none.
 - **Evidence:** ``let{signed_url:t}=await Z.integrations.Core.CreateFileSignedUrl({file_uri:e.file_uri});window.open(t,`_blank`,`noopener,noreferrer`)}catch(e){o(e.message)}``. Also CLI `routes/integrations.ts` L82-91.
 
@@ -505,7 +532,7 @@ The UI never creates, updates or deletes `LedgerEntry` rows directly. The bundle
 | `note` | string, ≤ 500, may be `""` | member's reason | yes (in quotes) | `request.note` | high |
 | `status` | string | `pending` (only value the UI uses); `approved` / `rejected` after review | filter | – | high (`pending`) / low (others) |
 | `review_note` | string | reviewer's note; never displayed | – | `reviewRequest.review_note` | medium |
-| `reviewed_by`, `reviewed_date` | string, ISO | our audit fields | – | – | low |
+| `reviewed_by_id`, `reviewed_date` | string (`users.id`), ISO datetime | our audit fields: who decided and when. Named like `created_by_id` (review I19; data-model column `reviewed_by_id`). Server-side only: leave them out of browser responses. | – | – | low |
 | `created_date` | ISO datetime | sort key and shown date | yes | – | high |
 
 The UI never writes `BalanceRequest` directly [high].
@@ -518,11 +545,11 @@ The UI never writes `BalanceRequest` directly [high].
 | `member_id` | string | owner member | filter | `submit.member_id` | high |
 | `title` | string, 1-160 | | yes | `submit.title` | high |
 | `category` | string | `Government ID` \| `Paperwork` \| `Capital record` \| `Other` | yes | `submit.category` | high |
-| `file_uri` | string (opaque) | key of the private file | passed to CreateFileSignedUrl | `submit.file_uri` | high |
+| `file_uri` | string (opaque to the UI) | R2 key of the private file, `private/<uuid><ext>` (3.4) | passed to CreateFileSignedUrl | `submit.file_uri` | high (opaque) / low (our key layout) |
 | `file_name` | string | original file name | – | `submit.file_name` | high |
 | `status` | string | `pending` ("Awaiting approval") \| `approved` \| `rejected` | yes | `review.status`; list filter | high |
 | `review_note` | string, ≤ 1000, may be empty | shown as "Review note: …" | yes | `review.review_note` | high |
-| `reviewed_by`, `reviewed_date` | string, ISO | our audit fields | – | – | low |
+| `reviewed_by_id`, `reviewed_date` | string (`users.id`), ISO datetime | our audit fields: who decided and when. Named like `created_by_id` (review I19; data-model column `reviewed_by_id`). Server-side only: leave them out of browser responses. | – | – | low |
 | `created_date` | ISO datetime | sort key and shown date | yes | – | high |
 | `created_by`, `created_by_id` | string | uploader (platform fields) | – | – | high (platform) |
 
@@ -541,14 +568,15 @@ The UI never writes `Document` directly. The bundle contains only `.filter` and 
 
 | Call | Request body / params | Success response | Main errors |
 |---|---|---|---|
-| `portalAction` `balance` | `{action, member_id, balance:"<str>"}` | updated **Member** | 401, 403 (not Staff), 404 (member), 400 (bad amount) |
+| `portalAction` `balance` | `{action, member_id, balance:"<str>"}` | updated **Member** | 401, 403 (not Staff, or own balance for non-admin Staff), 404 (member), 400 (bad or negative amount), 409 (balance changed while saving, section 6) |
 | `portalAction` `request` | `{action, member_code, requested_balance:"<str>", note}` | `{id, status:"pending", full_name}` | 404 (code), 400 (amount), 429 (rate limit) |
 | `portalAction` `reviewRequest` | `{action, request_id, decision:"approve"\|"reject", review_note}` | `{request, member}` (ignored) | 401, 403 (not Admin), 404, 409 (not pending), 400 |
 | `portalAction` `documents` | `{action, status, member_id, cursor}` | `{items, has_more, next_cursor}` | 401, 403 (not Staff), 400 (status) |
 | `portalAction` `submit` | `{action, member_id, title, category, file_uri, file_name}` | **Document** (ignored) | 401, 403, 404, 400 |
 | `portalAction` `review` | `{action, document_id, status:"approved"\|"rejected", review_note}` | **Document** (ignored) | 401, 403, 404, 409, 400 |
-| `Core/UploadPrivateFile` | multipart `file` | `{file_uri}` | 401, 413 (> 20 MB), 400 (no file) |
-| `Core/CreateFileSignedUrl` | `{file_uri, expires_in?}` | `{signed_url}` | 401, 403, 404 |
+| `Core/UploadPrivateFile` | multipart `file` | `{file_uri}` (`private/<uuid><ext>`), plus one `uploads` row | 401, 413 (> 20 MB), 400 (no file) |
+| `Core/CreateFileSignedUrl` | `{file_uri, expires_in?}` | `{signed_url}` (`https://<host>/media/private/<uuid><ext>?exp=<unix>&sig=<hmac>`) | 401, 403, 404 |
+| `GET`/`HEAD /media/private/<rest>?exp&sig` (ours) | signed query only, no token | the file bytes | 403 (bad or expired signature), 404 (no object) |
 
 All error bodies are `{error, message}` (0.2).
 
@@ -556,7 +584,7 @@ All error bodies are `{error, message}` (0.2).
 
 ## 6. Processing rules shared by the money actions
 
-- `balance` and `reviewRequest` (approve) both change `Member.balance`. Each change is one D1 `batch()`: a conditional `UPDATE member SET balance_cents=? WHERE id=? AND balance_cents=?` plus the `INSERT` into `ledger_entry`. If the update touches 0 rows, reload and retry once, then return 409 "The balance changed while saving; please try again." [low, our design].
+- `balance` and `reviewRequest` (approve) both change `Member.balance`. Each change is one D1 `batch()`: a conditional `UPDATE members SET balance_cents=? WHERE id=? AND balance_cents=?` plus the `INSERT` into `ledger_entries` (table names as in data-model 6). If the update touches 0 rows, reload and retry once, then return 409 "The balance changed while saving; please try again." [low, our design].
 - `balance_after` must equal the stored balance after the change.
 - Use `updated_date = now` on every update.
 
@@ -577,17 +605,20 @@ All error bodies are `{error, message}` (0.2).
 | `Document` create / update through entity routes | no | no | no | no (server-side only) |
 | `Document` submit | no | own Member | any member | any member |
 | `Document` review | no | no | yes | yes |
-| `Member.balance` set | no | no | yes (**Q1**, **Q2**) | yes |
+| `Member.balance` set | no | no | any member **except their own** (**Q1**), higher ranks included (**Q2**) | any member, own included |
 | `UploadPrivateFile` | no | yes | yes | yes |
-| `CreateFileSignedUrl` | no | files of own documents, or own fresh uploads | any document file | any document file |
+| `CreateFileSignedUrl` | no | files of own documents, or own fresh uploads (`uploads.uploader_user_id`) | any document file, or own fresh uploads | any document file, or own fresh uploads |
+| `GET /media/private/…` | with a valid, unexpired signature only | same | same | same |
 
-The Member, Staff and Admin columns follow the UI gates described above [high for what the UI shows]. Treating them as server rules is inference [medium]. The original backend's rules are not visible from the bundle.
+"no" for Anonymous means **401** on every entity and integration route (missing or invalid token; review I18, contract 3). The default-deny answers of data-model 7.1 (empty list, 404, 403) apply only to signed-in callers. The two exceptions reachable without a token are `portalAction.request` and the signed `/media/private/…` link.
+
+The Member, Staff and Admin columns follow the UI gates described above [high for what the UI shows]. Treating them as server rules is inference [medium]. The original backend's rules are not visible from the bundle. The one rule that goes beyond the UI is the self-edit refusal for non-admin Staff (review I2, **Q1**).
 
 ---
 
 ## 8. Related items that are out of scope here
 
-- **"Set balance" belongs to institutionAction.balance, not portalAction.** On the Charters tab (Admin only), each institution card has "Set balance" → "New balance" + "Reason (optional)" (`maxLength` 300) → "Save balance". It sends ``Z.functions.invoke(`institutionAction`,{action:`balance`,institution_id:e.id,balance:i.get(`balance`),note:i.get(`note`)})``. Its history is `InstitutionEntry` (kinds ``{funding:`Funding`,spending:`Spending`,adjustment:`Adjustment`}``), shown as "Charter balance history". It belongs in the institutionAction spec. The same money rules (0.4) apply.
+- **"Set balance" belongs to institutionAction.balance, not portalAction.** On the Charters tab (Admin only), each institution card has "Set balance" → "New balance" + "Reason (optional)" (`maxLength` 300) → "Save balance". It sends ``Z.functions.invoke(`institutionAction`,{action:`balance`,institution_id:e.id,balance:i.get(`balance`),note:i.get(`note`)})``. Its history is `InstitutionEntry` (kinds ``{funding:`Funding`,spending:`Spending`,adjustment:`Adjustment`}``), shown as "Charter balance history". It belongs in the institutionAction spec. The same money rules (0.4) apply, including the strict parsing rule with no rounding of inputs (review I14).
 - **Other actions also write `LedgerEntry` lines that appear in "Charge history" and "Transactions".** These are presumably `accrue`/`assess` (kind `tax`, labelled "Assessment") and `renew` (kind `renewal`) [medium], plus `openingGrant` and the fees for cards, chat areas and promotions ("the fee goes to the Cap Government"). The fee notes should mention "Cap Government" so that the Transactions list labels them correctly (3.2). They are covered in the specs for those actions.
 
 ---
@@ -596,29 +627,29 @@ The Member, Staff and Admin columns follow the UI gates described above [high fo
 
 Each question includes what we will do if there is no answer.
 
-1. **Q1.** Can a Treasurer (or anyone ranked higher) change **their own** Cap Cash balance? The screen currently lets them. *If no answer: yes, allowed, and it is recorded in their charge history.*
-2. **Q2.** Can a Treasurer change the balance of someone ranked **above** them, such as a Governor or the Founder? *If no answer: yes, as the screen allows today.*
-3. **Q3.** Can a balance be set **below zero**? The "Edit balance" box accepts a minus sign; the public request form does not. *If no answer: no. We will refuse negative balances with a clear message.*
-4. **Q4.** Is there a **highest** balance anyone may have? *If no answer: no limit.*
-5. **Q5.** When a balance is changed by hand, should a line appear in the member's "Charge history"? *If no answer: yes, an "Adjustment" line showing the difference and the new balance.*
-6. **Q6.** What should that line say? The member's balance form has no "reason" box. *If no answer: we leave the text blank, so the app shows the date in Charge history and its built-in wording ("Balance increase" or "Just a change in balance") in Transactions.*
-7. **Q7.** On the public "Balance Request" page, anyone who types a member number is told that member's full name ("Request received for …"). Is that acceptable? *If no answer: keep it as it is today, but never reveal the balance there.*
-8. **Q8.** May one member have **several** balance requests waiting at the same time? *If no answer: yes.*
-9. **Q9.** To stop strangers flooding the public request page, may we limit how many requests one device can send in a short time? *If no answer: yes. We will choose a modest limit and tell you the exact number before launch.*
-10. **Q10.** Who may approve balance requests: only administrators (as the screen shows today), or Treasurers and above as well? *If no answer: administrators only.*
-11. **Q11.** If a member's balance changed between asking and approval (for example, the monthly assessment ran), should approving set the balance to **exactly** the requested figure? *If no answer: yes, exactly the requested figure.*
-12. **Q12.** When a request is approved, what should the member's charge-history line say? *If no answer: the reason the member typed, or blank if they gave none.*
-13. **Q13.** Who may approve or reject documents? Today it is administrators plus anyone ranked Treasurer or above. Archivists, whose rank description mentions curating documents, cannot. *If no answer: keep it as today.*
-14. **Q14.** May someone approve a document they uploaded themselves? *If no answer: yes, as the screen allows.*
-15. **Q15.** Once a document is approved or rejected, can that decision be changed later? The screen offers no way to do so. *If no answer: no, decisions are final.*
-16. **Q16.** Can members delete or replace their documents? There is no delete button today. *If no answer: no.*
-17. **Q17.** Is **20 MB** the right maximum size for an uploaded document? *If no answer: yes, 20 MB.*
-18. **Q18.** Who may open a stored document file? *If no answer: the member it belongs to, anyone ranked Treasurer or above, and administrators.*
-19. **Q19.** How long should a document's "View" link keep working after it is clicked? *If no answer: 5 minutes, the platform's standard.*
-20. **Q20.** Does approving a document (for example a "Capital record") change anything else, such as a balance or a rank? *If no answer: no, approval only changes the document's status.*
-21. **Q21.** Should members be told (for example by email) when a document or a balance request has been decided? *If no answer: no notifications. They see the result in the app.*
-22. **Q22.** When staff look at "All documents", how many should show per page? *If no answer: 20, the same as a member's own list.*
-23. **Q23.** If someone types their member number with spaces or dashes on the request page, should it still be accepted? *If no answer: yes. We ignore spaces and dashes.*
+1. **Q1.** Can a Treasurer (or anyone ranked higher) change **their own** Cap Cash balance? The screen currently lets them. *If no answer: no. Another Treasurer-or-above or an administrator must do it; administrators may change any balance, their own included. A Treasurer who tries sees "You cannot change your own balance. Ask another Treasurer or an administrator."* (This file first assumed "yes"; changed to match the data-model spec, review I2.) (= consolidated Q42)
+2. **Q2.** Can a Treasurer change the balance of someone ranked **above** them, such as a Governor or the Founder? *If no answer: yes, as the screen allows today.* (= consolidated Q43)
+3. **Q3.** Can a balance be set **below zero**? The "Edit balance" box accepts a minus sign; the public request form does not. *If no answer: no. We will refuse negative balances with a clear message.* (= consolidated Q35)
+4. **Q4.** Is there a **highest** balance anyone may have? *If no answer: no limit.* (= consolidated Q36)
+5. **Q5.** When a balance is changed by hand, should a line appear in the member's "Charge history"? *If no answer: yes, an "Adjustment" line showing the difference and the new balance.* (= consolidated Q44)
+6. **Q6.** What should that line say? The member's balance form has no "reason" box. *If no answer: we leave the text blank, so the app shows the date in Charge history and its built-in wording ("Balance increase" or "Just a change in balance") in Transactions.* (= consolidated Q45)
+7. **Q7.** On the public "Balance Request" page, anyone who types a member number is told that member's full name ("Request received for …"). Is that acceptable? *If no answer: keep it as it is today, but never reveal the balance there.* (= consolidated Q48)
+8. **Q8.** May one member have **several** balance requests waiting at the same time? *If no answer: yes.* (= consolidated Q49)
+9. **Q9.** To stop strangers flooding the public request page, may we limit how many requests one device can send in a short time? *If no answer: yes. We will choose a modest limit and tell you the exact number before launch.* (= consolidated Q14)
+10. **Q10.** Who may approve balance requests: only administrators (as the screen shows today), or Treasurers and above as well? *If no answer: administrators only.* (= consolidated Q50)
+11. **Q11.** If a member's balance changed between asking and approval (for example, the monthly assessment ran), should approving set the balance to **exactly** the requested figure? *If no answer: yes, exactly the requested figure.* (= consolidated Q51)
+12. **Q12.** When a request is approved, what should the member's charge-history line say? *If no answer: the reason the member typed, or blank if they gave none.* (= consolidated Q52)
+13. **Q13.** Who may approve or reject documents? Today it is administrators plus anyone ranked Treasurer or above. Archivists, whose rank description mentions curating documents, cannot. *If no answer: keep it as today.* (= consolidated Q55)
+14. **Q14.** May someone approve a document they uploaded themselves? *If no answer: yes, as the screen allows.* (= consolidated Q56)
+15. **Q15.** Once a document is approved or rejected, can that decision be changed later? The screen offers no way to do so. *If no answer: no, decisions are final.* (= consolidated Q57)
+16. **Q16.** Can members delete or replace their documents? There is no delete button today. *If no answer: no.* (= consolidated Q58)
+17. **Q17.** Is **20 MB** the right maximum size for an uploaded document? *If no answer: yes, 20 MB.* (= consolidated Q59)
+18. **Q18.** Who may open a stored document file? *If no answer: the member it belongs to, anyone ranked Treasurer or above, and administrators.* (= consolidated Q60)
+19. **Q19.** How long should a document's "View" link keep working after it is clicked? *If no answer: 5 minutes, the platform's standard.* (= consolidated Q61)
+20. **Q20.** Does approving a document (for example a "Capital record") change anything else, such as a balance or a rank? *If no answer: no, approval only changes the document's status.* (= consolidated Q62)
+21. **Q21.** Should members be told (for example by email) when a document or a balance request has been decided? *If no answer: no notifications. They see the result in the app.* (= consolidated Q54)
+22. **Q22.** When staff look at "All documents", how many should show per page? *If no answer: 20, the same as a member's own list.* (= consolidated Q63)
+23. **Q23.** If someone types their member number with spaces or dashes on the request page, should it still be accepted? *If no answer: yes. We ignore spaces and dashes.* (= consolidated Q53)
 
 ---
 
