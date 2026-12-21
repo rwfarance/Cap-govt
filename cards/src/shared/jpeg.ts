@@ -22,9 +22,12 @@ function isFrameMarker(m: number): boolean {
   return m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc;
 }
 
-/** True for an APP1 segment whose data starts with "Exif\0\0". */
+/**
+ * True for an APP1 segment whose data starts with "Exif\0". The next (pad) byte is skipped whatever
+ * it holds, as browsers do: requiring it to be 0 would let a rotation through that they apply.
+ */
 function isExif(b: Uint8Array, i: number, end: number): boolean {
-  return i + 10 <= end && b[i + 4] === 0x45 && b[i + 5] === 0x78 && b[i + 6] === 0x69 && b[i + 7] === 0x66 && b[i + 8] === 0 && b[i + 9] === 0;
+  return i + 10 <= end && b[i + 4] === 0x45 && b[i + 5] === 0x78 && b[i + 6] === 0x69 && b[i + 7] === 0x66 && b[i + 8] === 0;
 }
 
 /** The Orientation tag of the TIFF block in b[start, end): 1-8, 0 if absent, -1 if unreadable. */

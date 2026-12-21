@@ -169,6 +169,17 @@ window.addEventListener("popstate", (e) => {
   routeTo(e.state as NavState | null);
 });
 
+/**
+ * Signs out shortly after a "please sign in again" answer, so the message can be read first; but
+ * only if nobody signed in or out meanwhile (a late answer must never sign out the next person).
+ */
+function signOutSoon(): void {
+  const epoch = sessionEpoch;
+  setTimeout(() => {
+    if (epoch === sessionEpoch) signOut();
+  }, 1500);
+}
+
 function clearMasterDrafts(): void {
   designerDrafts.masterNew = undefined;
   designerDrafts.masterEdit.clear();
@@ -208,20 +219,10 @@ function fieldsOf(card: CardRecord): CardFields {
   return { code: card.code, full_name: card.full_name, rank: card.rank, dob: card.dob, registered: card.registered, renewed: card.renewed };
 }
 
-/**
- * A stored photo as an <img>. Throws if the browser can't decode it: Chromium fires onload (and
- * resolves decode()) for a JPEG whose header is good but whose image data is broken, and then
- * draws nothing; createImageBitmap is what refuses it.
- */
+/** A stored photo as a decoded <img>; throws if the browser can't decode it (see loadImage). */
 async function imageFromBase64(b64: string | null): Promise<HTMLImageElement | null> {
   if (!b64) return null;
-  const blob = new Blob([base64ToBytes(b64)], { type: "image/jpeg" });
-  try {
-    (await createImageBitmap(blob)).close();
-  } catch {
-    throw new Error("That photo can't be opened.");
-  }
-  return loadImage(blob);
+  return loadImage(new Blob([base64ToBytes(b64)], { type: "image/jpeg" }));
 }
 
 function saveFile(bytes: Uint8Array, name: string): void {
@@ -252,17 +253,27 @@ async function printablePhoto(b64: string | null): Promise<{ bytes: Uint8Array |
   }
 }
 
-/** Runs `fn` over `items`, at most `size` at a time, keeping the order. */
-async function mapPool<T, R>(items: readonly T[], size: number, fn: (item: T, i: number) => Promise<R>): Promise<R[]> {
+/**
+ * Runs `fn` over `items`, at most `size` at a time, keeping the order. On the first error (or once
+ * `stop()` says so) no new item starts; it settles only when every running call has finished, then
+ * throws that first error.
+ */
+async function mapPool<T, R>(items: readonly T[], size: number, fn: (item: T, i: number) => Promise<R>, stop: () => boolean = () => false): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
+  let failure: { error: unknown } | null = null;
   const worker = async () => {
-    while (next < items.length) {
+    while (next < items.length && !failure && !stop()) {
       const i = next++;
-      out[i] = await fn(items[i]!, i);
+      try {
+        out[i] = await fn(items[i]!, i);
+      } catch (error) {
+        failure ??= { error };
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(size, items.length) }, worker));
+  if (failure) throw (failure as { error: unknown }).error;
   return out;
 }
 
@@ -459,7 +470,7 @@ interface DesignerOptions {
   card?: CardRecord;
   photo?: string | null;
   /** A draft kept when the person navigated away (Back) without saving. */
-  draft?: { fields: CardFields; sourceImg: HTMLImageElement | null; crop: Crop; eurion: boolean; photoChanged: boolean };
+  draft?: { fields: CardFields; sourceImg: HTMLImageElement | null; crop: Crop; eurion: boolean; photoChanged: boolean; photoBroken: boolean };
 }
 
 /**
@@ -486,7 +497,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
     (editing ? fieldsOf(opts.card!) : { code: randomCode(), full_name: "", rank: "resident", dob: "", registered: todayIso(), renewed: null });
 
   let sourceImg: HTMLImageElement | null = null;
-  let storedPhotoBroken = false;
+  let storedPhotoBroken = opts.draft?.photoBroken ?? false; // the saved photo can't be decoded
   if (opts.draft) sourceImg = opts.draft.sourceImg;
   else if (opts.photo) {
     try {
@@ -547,7 +558,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
   const sliders = h("div", { class: "sliders" }, h("label", {}, "Zoom", zoom), h("label", {}, "Left / right", panX), h("label", {}, "Up / down", panY));
   const syncPhotoControls = () => {
     sliders.hidden = !sourceImg;
-    removeBtn.hidden = !sourceImg;
+    removeBtn.hidden = !sourceImg && !storedPhotoBroken;
   };
   const onCrop = () => {
     crop = { zoom: Number(zoom.value), x: Number(panX.value), y: Number(panY.value) };
@@ -566,6 +577,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
       const img = await loadImage(file);
       if (seq !== photoSeq) return; // a newer pick or a removal happened meanwhile
       sourceImg = img;
+      storedPhotoBroken = false;
       zoom.value = "1";
       panX.value = "0";
       panY.value = "0";
@@ -580,6 +592,8 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
   removeBtn.addEventListener("click", () => {
     photoSeq++;
     sourceImg = null;
+    storedPhotoBroken = false;
+    setFieldError("photo", "");
     photoChanged = true;
     fileInput.value = "";
     fileInput.focus(); // the Remove button is about to disappear
@@ -633,7 +647,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
     const photo = sourceImg ? cropToCanvas(sourceImg, crop, cropCanvas) : null;
     // The same cleaning as when saving, so the preview is what will print.
     preview.draw({ ...f, full_name: cleanName(f.full_name) }, photo, eurion);
-    setDraft({ ...opts, draft: { fields: f, sourceImg, crop, eurion, photoChanged } });
+    setDraft({ ...opts, draft: { fields: f, sourceImg, crop, eurion, photoChanged, photoBroken: storedPhotoBroken } });
   }
   for (const el of [name, rank, dob, registered, renewed, code]) el.addEventListener("input", update);
 
@@ -689,22 +703,25 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
           sessionEpoch++;
           session = { role: "member", card: res.card };
           updateHeader();
-          // If the person went elsewhere meanwhile, they're signed in to the new card but stay put.
-          if (navAt === nav) go("card", () => renderMyCard(res.card, photoB64 ?? null, true), true);
+          // The card exists now, so its number must be shown, even if the person pressed Back meanwhile.
+          go("card", () => renderMyCard(res.card, photoB64 ?? null, true), navAt === nav);
         } else {
           const res = await api.save(editing ? opts.card!.code : null, check.fields, editing ? photoB64 : (photoB64 ?? null));
           setDraft(undefined);
-          if (navAt !== nav || epoch !== sessionEpoch) return;
-          // Back to the list's own history entry (no second "All cards" entry), with the message.
+          if (epoch !== sessionEpoch) return;
           pendingMasterMessage = `Saved ${res.card.full_name}'s card.`;
-          history.back();
+          if (navAt === nav) history.back(); // to the list's own history entry: no second "All cards" entry
+          else if ((history.state as NavState | null)?.v === "master") {
+            nav++; // the person went back to the list meanwhile: reload it, with the message
+            routeTo(history.state as NavState);
+          } else pendingMasterMessage = "";
         }
       } catch (e) {
         if (navAt !== nav) return;
         if (e instanceof ApiError) {
           if (Object.keys(e.fields).length) showErrors(e.fields);
           setStatus(status, e.message, "error");
-          if (e.status === 401) setTimeout(signOut, 1500);
+          if (e.status === 401) signOutSoon();
         } else setStatus(status, e instanceof Error ? e.message : "Couldn't save the card.", "error");
       }
     });
@@ -754,7 +771,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
     preview.dispose();
   };
   syncPhotoControls();
-  if (storedPhotoBroken) setFieldError("photo", "The saved photo can't be opened. Choose a new picture to replace it.");
+  if (storedPhotoBroken) setFieldError("photo", "The saved photo can't be opened. Choose a new picture, or press Remove photo.");
   preview.draw({ ...start, full_name: cleanName(start.full_name) }, sourceImg ? cropToCanvas(sourceImg, crop, cropCanvas) : null, eurion);
   if (opts.draft) update();
   else setDraft(undefined);
@@ -826,7 +843,7 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
     redraw();
   } catch (e) {
     setStatus(status, e instanceof ApiError ? e.message : "Couldn't load the photo.", "error");
-    if (e instanceof ApiError && e.status === 401) setTimeout(signOut, 1500);
+    if (e instanceof ApiError && e.status === 401) signOutSoon();
   }
 }
 
@@ -941,7 +958,9 @@ async function renderMaster(message = ""): Promise<void> {
           (nextBtn ?? listEl).focus();
           void load(); // bring counts and the list back in line with the server
         } catch (e) {
-          if (listEl.isConnected) handleMasterError(e, itemStatus);
+          if (!listEl.isConnected) return;
+          handleMasterError(e, itemStatus);
+          void load(); // the search answer dropped above is fetched again
         }
       }),
     );
@@ -1006,7 +1025,7 @@ async function renderMaster(message = ""): Promise<void> {
 
   const handleMasterError = (e: unknown, where: HTMLElement) => {
     setStatus(where, e instanceof Error ? e.message : "Something went wrong.", "error");
-    if (e instanceof ApiError && e.status === 401) setTimeout(signOut, 1500);
+    if (e instanceof ApiError && e.status === 401) signOutSoon();
   };
 
   const allBtn = (eurion: boolean) => {
@@ -1017,35 +1036,53 @@ async function renderMaster(message = ""): Promise<void> {
         const missing = list.truncated ? list.matched - shown.length : 0;
         if (!shown.length) return setStatus(status, "No cards to download.", "error");
         const epoch = sessionEpoch;
+        const left = () => epoch !== sessionEpoch || !status.isConnected; // signed out, or left the list
         try {
           let done = 0;
           setStatus(status, `Getting photos… 0 of ${shown.length}`);
-          // A few at a time: each photo is fetched, then decoded once to check it prints.
-          const photos = await mapPool(shown, 6, async (c) => {
-            const p = await printablePhoto(await photoFor(c));
-            done++;
-            if (done % 5 === 0 || done === shown.length) setStatus(status, `Getting photos… ${done} of ${shown.length}`);
-            return p;
-          });
-          if (epoch !== sessionEpoch) return;
+          // A few at a time: each photo is fetched, then decoded once to check it prints. A card
+          // deleted meanwhile is left out; any other error stops the whole download.
+          const gone = new Set<string>();
+          const photos = await mapPool(
+            shown,
+            6,
+            async (c) => {
+              let b64: string | null = null;
+              try {
+                b64 = await photoFor(c);
+              } catch (e) {
+                if (!(e instanceof ApiError && e.status === 404)) throw e;
+                gone.add(c.code);
+              }
+              const p = await printablePhoto(b64);
+              done++;
+              if (!left() && (done % 5 === 0 || done === shown.length)) setStatus(status, `Getting photos… ${done} of ${shown.length}`);
+              return p;
+            },
+            left,
+          );
+          if (left()) return;
           setStatus(status, "Making the PDF…");
-          const bad = new Set(shown.filter((_, i) => photos[i]!.bad).map((c) => c.code));
+          const cards = shown.filter((c) => !gone.has(c.code));
+          const bad = new Set(shown.filter((c, i) => !gone.has(c.code) && photos[i]!.bad).map((c) => c.code));
           const bytes = await sheetPdf(
-            shown.map((c, i) => printCard(fieldsOf(c), photos[i]!.bytes)),
+            shown.flatMap((c, i) => (gone.has(c.code) ? [] : [printCard(fieldsOf(c), photos[i]!.bytes)])),
             { eurion, onBadPhoto: (code) => bad.add(code) },
           );
-          if (epoch !== sessionEpoch) return; // signed out meanwhile: don't hand over the cards
-          saveFile(bytes, `CAP-cards-${shown.length}${eurion ? "-eurion" : ""}.pdf`);
-          const badNames = shown.filter((c) => bad.has(c.code)).map((c) => c.full_name);
+          if (left()) return; // signed out meanwhile: don't hand over the cards
+          saveFile(bytes, `CAP-cards-${cards.length}${eurion ? "-eurion" : ""}.pdf`);
+          const badNames = cards.filter((c) => bad.has(c.code)).map((c) => c.full_name);
+          const goneNames = shown.filter((c) => gone.has(c.code)).map((c) => c.full_name);
           setStatus(
             status,
-            `Downloaded ${shown.length.toLocaleString()} card${shown.length === 1 ? "" : "s"}, 8 per page.` +
+            `Downloaded ${cards.length.toLocaleString()} card${cards.length === 1 ? "" : "s"}, 8 per page.` +
               (missing ? ` ${missing.toLocaleString()} more matching card${missing === 1 ? " isn't" : "s aren't"} in it: search or pick a rank to print the rest.` : "") +
+              (goneNames.length ? ` Deleted meanwhile, so left out: ${goneNames.join(", ")}.` : "") +
               (badNames.length ? ` These photos couldn't be printed, so their frames are empty: ${badNames.join(", ")}.` : ""),
-            badNames.length || missing ? "error" : "info",
+            badNames.length || goneNames.length || missing ? "error" : "info",
           );
         } catch (e) {
-          handleMasterError(e, status);
+          if (!left()) handleMasterError(e, status);
         }
       }),
     );
@@ -1112,7 +1149,7 @@ function pinPanel(): HTMLElement {
         setStatus(status, "PIN changed. Use the new PIN next time.");
       } catch (e) {
         setStatus(status, e instanceof Error ? e.message : "Couldn't change the PIN.", "error");
-        if (e instanceof ApiError && e.status === 401 && !(e.fields as Record<string, string>).current) setTimeout(signOut, 1500);
+        if (e instanceof ApiError && e.status === 401 && !(e.fields as Record<string, string>).current) signOutSoon();
       }
     });
   });
@@ -1121,16 +1158,29 @@ function pinPanel(): HTMLElement {
 
 // ---------- start ----------
 
-async function start(): Promise<void> {
+let starting: Promise<void> | null = null;
+
+/** Opens the page: with a stored sign-in, the card or the master list; otherwise home. One at a time. */
+function start(): Promise<void> {
+  starting ??= startOnce().finally(() => (starting = null));
+  return starting;
+}
+
+async function startOnce(): Promise<void> {
   loadCardFonts();
   if (getToken()) {
+    const epoch = sessionEpoch;
+    const at = nav;
     try {
       const res = await api.me();
+      // Signed out ("Use a different number") or went elsewhere meanwhile: this answer is stale.
+      if (epoch !== sessionEpoch || at !== nav) return;
       session = res.role === "master" ? { role: "master" } : { role: "member", card: res.card };
       updateHeader();
       if (res.role === "master") return go("master", () => renderMaster(), true);
       return go("card", () => renderMyCard(res.card), true);
     } catch (e) {
+      if (epoch !== sessionEpoch || at !== nav) return;
       if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
         setToken(null);
       } else {

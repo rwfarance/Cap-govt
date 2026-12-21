@@ -14,7 +14,7 @@ export interface FakeJpegOptions {
   /** Leave off the end-of-image marker (a cut-off file). */
   noEnd?: boolean;
   /** An APP1 Exif block. orientation undefined = no Orientation tag (as Safari writes). */
-  exif?: { orientation?: number; afterFrame?: boolean; littleEndian?: boolean; broken?: boolean };
+  exif?: { orientation?: number; afterFrame?: boolean; littleEndian?: boolean; broken?: boolean; padByte?: number };
   /** Bytes of scan data (zeros). */
   scanBytes?: number;
 }
@@ -33,7 +33,7 @@ function exifBlock(o: NonNullable<FakeJpegOptions["exif"]>): number[] {
   // An Exif sub-IFD pointer, like the ColorSpace/PixelXDimension block Safari writes.
   entries.push([...u16(0x8769), ...u16(4), ...u32(1), ...u32(26 + entries.length * 12)]);
   const tiff = [...(le ? [0x49, 0x49] : [0x4d, 0x4d]), ...u16(o.broken ? 41 : 42), ...u32(8), ...u16(entries.length), ...entries.flat(), ...u32(0)];
-  return [0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff];
+  return [0x45, 0x78, 0x69, 0x66, 0, o.padByte ?? 0, ...tiff];
 }
 
 export function fakeJpeg(opts: FakeJpegOptions = {}): Uint8Array {

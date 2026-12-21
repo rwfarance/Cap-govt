@@ -302,6 +302,7 @@ try {
 
     // A stored photo that passes the server's header check but won't decode.
     const { fakeJpeg, toBase64 } = await import("../test/jpeg-fixture.ts");
+    void toBase64;
     const bCode = randomCode();
     const made = await ctxD.request.post(`${BASE}/api/cards`, {
       data: { code: bCode, full_name: "Broken Photo Test", rank: "citizen", dob: "2011-04-04", registered: "2026-11-11", renewed: null, photo: toBase64(fakeJpeg()) },
@@ -320,6 +321,27 @@ try {
     await Promise.all([d.waitForEvent("download"), bItem.getByRole("button", { name: "Letter PDF, no EURion" }).click()]);
     await bItem.getByText("couldn't be printed").waitFor();
     check("a PDF of that card reports the photo", true);
+    // The broken photo can be removed without picking another.
+    await bItem.getByRole("button", { name: "Edit" }).click();
+    await d.getByRole("heading", { name: "Edit Broken Photo Test's card" }).waitFor();
+    await d.getByRole("button", { name: "Remove photo" }).click();
+    await d.getByRole("button", { name: "Save changes" }).click();
+    await d.getByText("Saved Broken Photo Test's card.").waitFor();
+    await d.getByLabel("Search").fill("Broken Photo Test");
+    await bItem.waitFor();
+    await Promise.all([d.waitForEvent("download"), bItem.getByRole("button", { name: "Letter PDF, no EURion" }).click()]);
+    await bItem.getByText("PDF downloaded").waitFor();
+    check("a broken stored photo can be removed", true);
+    // Picking a broken picture file is refused at once, not saved as a blank photo.
+    await d.getByRole("button", { name: "New card" }).click();
+    await d.getByRole("heading", { name: "New card" }).waitFor();
+    await d.getByLabel("Photo").setInputFiles({ name: "broken.jpg", mimeType: "image/jpeg", buffer: Buffer.from(fakeJpeg()) });
+    await d.locator("#photo-error").getByText("isn't a picture this browser can open").waitFor();
+    check("a broken picture file is refused when picked", true);
+    await d.getByRole("button", { name: "Cancel" }).click();
+    await d.getByRole("heading", { name: "All cards" }).waitFor();
+    await d.getByLabel("Search").fill("Broken Photo Test");
+    await bItem.waitFor();
     await bItem.getByRole("button", { name: "Delete" }).click();
     await d.getByText("Deleted Broken Photo Test's card.").waitFor();
     await d.getByLabel("Search").fill("");
@@ -372,6 +394,34 @@ try {
     await f.getByRole("button", { name: "Design a card" }).click();
     check("Sign out clears the public draft", (await f.getByLabel("Full name").inputValue()) === "");
     await ctxF.close();
+
+    // Back pressed during a slow public save: the new card (and its number) is still shown.
+    const ctxG = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const g = await ctxG.newPage();
+    watch(g);
+    await g.route("**/api/cards", async (route) => {
+      await new Promise((r) => setTimeout(r, 1500));
+      await route.continue().catch(() => undefined);
+    });
+    const lCode = randomCode();
+    await g.goto(BASE);
+    await g.getByRole("button", { name: "Design a card" }).click();
+    await g.getByLabel("Full name").fill("Late Save Test");
+    await g.getByLabel("Date of birth").fill("2011-04-04");
+    await g.getByLabel("Member number (13 digits)").fill(lCode);
+    await g.getByRole("button", { name: "Save card" }).click();
+    await g.waitForTimeout(300);
+    await g.goBack();
+    await g.getByRole("heading", { name: "Late Save Test's card" }).waitFor({ timeout: 10_000 });
+    check("a save finished after Back still shows the new card's number", ((await g.locator("#saved-note").textContent()) ?? "").includes(lCode));
+    await ctxG.close();
+    await d.getByLabel("Search").fill(lCode);
+    const lItem = cardsList.getByRole("listitem").filter({ hasText: lCode });
+    await lItem.waitFor();
+    await lItem.getByRole("button", { name: "Delete" }).click();
+    await d.getByText("Deleted Late Save Test's card.").waitFor();
+    await d.getByLabel("Search").fill("");
+    await d.waitForTimeout(600);
   }
 
   // ---- E. Change the PIN and back (skipped on the live site: SKIP_PIN_CHANGE=1) ----

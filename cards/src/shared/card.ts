@@ -55,6 +55,11 @@ export function searchKey(s: string): string {
     .replace(/[\s\u00ad\u2010-\u2015-]/g, "");
 }
 
+/** The search key stored with a card: "-" when the name has nothing searchable ("" means "not keyed yet"). */
+export function nameKey(name: string): string {
+  return searchKey(name) || "-";
+}
+
 /**
  * Checks and normalises card fields. `today` bounds the date of birth.
  * Returns the cleaned fields, or the error message for each bad field.

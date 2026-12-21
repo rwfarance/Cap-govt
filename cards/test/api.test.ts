@@ -118,6 +118,7 @@ describe("making a card (anyone)", () => {
     expect(await status(jpeg({ exif: { orientation: 8, littleEndian: true } }))).toBe(400);
     expect(await status(jpeg({ exif: { orientation: 6, afterFrame: true } }))).toBe(400); // after the frame header
     expect(await status(jpeg({ exif: { orientation: 1, broken: true } }))).toBe(400); // unreadable Exif
+    expect(await status(jpeg({ exif: { orientation: 6, padByte: 0xff } }))).toBe(400); // browsers ignore the pad byte
   });
 
   it("limits how many cards one address can make in a day", async () => {
@@ -147,24 +148,39 @@ describe("making a card (anyone)", () => {
     expect((await call("/api/login", { body: { code: "9999999999999" }, ip: "2001:db8:77:1:ffff::99" })).status).toBe(429);
   });
 
+  const today = () => new Date().toISOString().slice(0, 10);
+  const setToday = (cards: number, bytes: number) =>
+    env.DB.prepare("INSERT INTO daily (day, cards, bytes) VALUES (?1, ?2, ?3) ON CONFLICT (day) DO UPDATE SET cards = ?2, bytes = ?3").bind(today(), cards, bytes).run();
+
   it("stops all public cards for the day after the global cap", async () => {
-    const now = Date.now();
-    await env.DB.prepare("DELETE FROM made").run();
-    await env.DB.batch(Array.from({ length: LIMITS.maxMadeGlobal }, (_, i) => env.DB.prepare("INSERT INTO made (ip, at) VALUES (?, ?)").bind(`198.18.0.${i % 250}`, now)));
-    const r = await call("/api/cards", { body: card(newCode()) });
+    await setToday(LIMITS.maxMadeGlobal, 0);
+    const ip = newIp();
+    const r = await call("/api/cards", { body: card(newCode()), ip });
     expect(r.status).toBe(429);
     expect(r.json.error).toContain("all the cards it can today");
-    await env.DB.prepare("DELETE FROM made").run();
+    const { n } = (await env.DB.prepare("SELECT COUNT(*) AS n FROM made WHERE ip = ?").bind(ip).first<{ n: number }>())!;
+    expect(n).toBe(0); // the address's own count is given back
+    await setToday(0, 0);
   });
 
   it("stops public photos for the day once their storage budget is used", async () => {
-    await env.DB.prepare("DELETE FROM made").run();
-    await env.DB.prepare("INSERT INTO made (ip, at, bytes) VALUES ('198.18.1.1', ?, ?)").bind(Date.now(), LIMITS.maxMadeBytes - 100).run();
+    await setToday(0, LIMITS.maxMadeBytes - 100);
     const r = await call("/api/cards", { body: { ...card(newCode()), photo: JPEG_B64 } });
     expect(r.status).toBe(429);
     expect(r.json.error).toContain("all the cards it can today");
     expect((await call("/api/cards", { body: card(newCode()) })).status).toBe(201); // a card without a photo still fits
-    await env.DB.prepare("DELETE FROM made").run();
+    await setToday(0, 0);
+  });
+
+  it("gives back today's count when a card isn't made", async () => {
+    await setToday(5, 1000);
+    const code = newCode();
+    expect((await call("/api/cards", { body: { ...card(code), photo: JPEG_B64 } })).status).toBe(201);
+    expect((await call("/api/cards", { body: { ...card(code), photo: JPEG_B64 } })).status).toBe(409); // taken
+    expect((await call("/api/cards", { body: card(MASTER) })).status).toBe(409);
+    const row = (await env.DB.prepare("SELECT cards, bytes FROM daily WHERE day = ?").bind(today()).first<{ cards: number; bytes: number }>())!;
+    expect(row).toEqual({ cards: 6, bytes: 1000 + JPEG_B64.length });
+    await setToday(0, 0);
   });
 
   it("stops public cards when the database nears the Free plan's size, and keeps sign-ins working", async () => {
@@ -176,11 +192,22 @@ describe("making a card (anyone)", () => {
       expect(r.status).toBe(507);
       expect(r.json.error).toContain("full");
       const { n } = (await env.DB.prepare("SELECT COUNT(*) AS n FROM made WHERE ip = ?").bind(ip).first<{ n: number }>())!;
-      expect(n).toBe(0); // nothing counted against the visitor
+      expect(n).toBe(0); // checked before the card is booked
       expect((await call("/api/login", { body: { code: MASTER, pin: PIN } })).status).toBe(200);
     } finally {
       LIMITS.publicDbBytes = saved;
     }
+  });
+
+  it("locks out an address that keeps making refused cards, after which nothing is written", async () => {
+    const ip = newIp();
+    for (let i = 0; i < LIMITS.maxMade; i++) expect((await call("/api/cards", { body: card(newCode()), ip })).status).toBe(201);
+    const statuses: number[] = [];
+    for (let i = 0; i < LIMITS.maxFails + 15; i++) statuses.push((await call("/api/cards", { body: card(newCode()), ip })).status);
+    expect(statuses.every((st) => st === 429)).toBe(true);
+    const count = async (table: string) => (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ip = ?`).bind(ip).first<{ n: number }>())!.n;
+    expect(await count("fails")).toBe(LIMITS.maxFails); // each refusal counted, then refused before any write
+    expect(await count("made")).toBe(LIMITS.maxMade);
   });
 });
 
@@ -277,6 +304,30 @@ describe("master", () => {
     expect([201, 409]).toContain(founder.status);
     expect((await call("/api/admin/delete", { token, body: { code: moved } })).json.deleted).toBe(moved);
     expect((await call("/api/admin/delete", { token, body: { code: moved } })).status).toBe(404);
+    // Photos live in their own table and follow their card: renamed above, gone now.
+    expect(await env.DB.prepare("SELECT 1 FROM photos WHERE code IN (?, ?)").bind(code, moved).first()).toBeNull();
+  });
+
+  it("keeps photos in step with their card: replace, remove, rename", async () => {
+    const token = await masterToken();
+    const a = newCode();
+    const b = newCode();
+    const other = jpeg({ scanBytes: 64 });
+    const photoOf = async (code: string) => (await call("/api/admin/photo", { token, body: { code } })).json.photo;
+    expect((await call("/api/admin/save", { token, body: { ...card(a), photo: JPEG_B64, original_code: null } })).status).toBe(201);
+    expect((await call("/api/admin/save", { token, body: { ...card(a), photo: other, original_code: a } })).json.card.has_photo).toBe(true);
+    expect(await photoOf(a)).toBe(other);
+    const renamed = await call("/api/admin/save", { token, body: { ...card(b), original_code: a } });
+    expect(renamed.json.card).toMatchObject({ code: b, has_photo: true });
+    expect(await photoOf(b)).toBe(other);
+    expect((await call("/api/admin/save", { token, body: { ...card(b), photo: null, original_code: b } })).json.card.has_photo).toBe(false);
+    expect(await photoOf(b)).toBeNull();
+    expect(await env.DB.prepare("SELECT 1 FROM photos WHERE code IN (?, ?)").bind(a, b).first()).toBeNull();
+    // Renaming onto a taken number changes nothing.
+    const c = newCode();
+    await call("/api/admin/save", { token, body: { ...card(c), photo: JPEG_B64, original_code: null } });
+    expect((await call("/api/admin/save", { token, body: { ...card(b), photo: other, original_code: c } })).status).toBe(409);
+    expect(await photoOf(c)).toBe(JPEG_B64);
   });
 
   it("searches by name (ignoring spaces and hyphens), number and rank", async () => {
@@ -310,6 +361,11 @@ describe("master", () => {
     for (const q of ["Ångström", "ÅNGSTRÖM", "angstrom", "zoe angstrom lund", "Zoë", "ZOE"]) expect(await find(q)).toEqual([a]);
     expect(await find(longName)).toEqual([b]); // over D1's 50-byte LIKE limit
     expect(await find("é%_\\".repeat(20))).toEqual([]);
+    // A card saved before migration 0002 (or by an older Worker) has no key yet: the list keys it.
+    const old = newCode();
+    const now = Date.now();
+    await env.DB.prepare("INSERT INTO cards (code, full_name, rank, dob, registered, created, updated) VALUES (?, 'José García-Núñez', 'citizen', '2010-01-01', '2026-01-01', ?, ?)").bind(old, now, now).run();
+    for (const q of ["José", "garcia", "NÚÑEZ", "José García-Núñez"]) expect(await find(q)).toEqual([old]);
     // Saving re-keys the name.
     await call("/api/admin/save", { token, body: { ...card(a, { full_name: "Émile Durand" }), original_code: a } });
     expect(await find("emile")).toEqual([a]);

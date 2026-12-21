@@ -38,7 +38,7 @@ Only the master can download PDFs.
 | `web/` | The page: `app.ts` (views), `canvas.ts` (preview), `photo.ts` (crop), `api.ts`, `index.html`, `style.css` |
 | `scripts/build-web.mjs` | Bundles `web/` into `src/generated/assets.ts` (git-ignored), so the Worker is a single file |
 | `scripts/pin-hash.mjs` | Prints the SQL that stores a PIN hash; reads the PIN from standard input |
-| `migrations/` | D1 schema (`0001`), name search key and photo budget (`0002`) |
+| `migrations/` | D1 schema (`0001`); photos in their own table, name search key and daily totals (`0002`) |
 | `test/` | Unit and API tests (Vitest in the Workers runtime) |
 | `e2e/` | Browser test (Playwright) and PDF checker (size, barcode, EURion) |
 
@@ -58,7 +58,9 @@ Member numbers act as keys: anyone who has one can open that card. The API keeps
 - 10 wrong numbers or PINs per 15 minutes;
 - 20 new cards per day.
 
-A try that is refused writes nothing, so hammering a locked-out address can't use up the Free plan's daily D1 quota. Public cards together are limited to 300 a day and 40 MB of photos a day (a photo is at most 250 KB), and they stop altogether once the database reaches 400 MB, so sign-ins and the master's edits keep working on the Free plan's 500 MB.
+Every sign-in and every card a visitor tries to make counts as a try until it succeeds; a card refused by a limit stays counted. Once an address has 10 tries in 15 minutes it is refused before anything is written, so one address can't use up the Free plan's daily D1 quota by retrying. (Many addresses together still could: the Free plan offers no other per-visitor limit on a workers.dev site.)
+
+Public cards together are limited to 300 a day and 40 MB of photos a day (a photo is at most 250 KB), and they stop altogether once the database reaches 400 MB, so sign-ins and the master's edits keep working on the Free plan's 500 MB. Photos are kept in their own table, so listing and searching cards never reads them.
 
 ## Run it locally
 

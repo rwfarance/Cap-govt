@@ -14,7 +14,7 @@
 // few KB and then passed through untouched, so the Worker stays inside the Free plan's 10 ms of CPU.
 
 import { checkPin, hashPin, PIN_MAX_LENGTH, PIN_MIN_LENGTH, safeEqual, signToken, verifyToken, type Session } from "./auth";
-import { PHOTO_MAX_BYTES, photoHeadProblem, searchKey, validateFields, type CardFields, type CardRecord } from "./shared/card";
+import { nameKey, PHOTO_MAX_BYTES, photoHeadProblem, searchKey, validateFields, type CardFields, type CardRecord } from "./shared/card";
 import { utcToday } from "./shared/dates";
 import { RANK_KEYS } from "./shared/ranks";
 import { APP_CSS, APP_JS, ASSET_HASH, FAVICON_SVG, INDEX_HTML } from "./generated/assets";
@@ -31,11 +31,11 @@ export const LIMITS = {
   /** Wrong member numbers / PINs per address per window. */
   failWindowMs: 15 * 60 * 1000,
   maxFails: 10,
-  /** Cards one address may create per day, and all public visitors together. */
+  /** Cards one address may create per 24 hours, and all public visitors together per UTC day. */
   madeWindowMs: 24 * 3600 * 1000,
   maxMade: 20,
   maxMadeGlobal: 300,
-  /** Photo bytes (base64) all public cards together may add per day. */
+  /** Photo bytes (base64) all public cards together may add per UTC day. */
   maxMadeBytes: 40_000_000,
   /**
    * Public cards stop once the database is this big, well under the Free plan's 500 MB, so sign-ins
@@ -175,74 +175,71 @@ export function rateKey(ip: string): string {
 /** A recorded try; `release()` removes it (a success doesn't count against the limit). */
 interface Attempt {
   release(): Promise<void>;
+  /** The database's size after the try was recorded (D1 reports it on every statement). */
+  dbBytes: number;
 }
-
-interface TryLimits {
-  /** Tries one key may have in the window. */
-  max: number;
-  /** Tries everyone together may have in the window ("made" only). */
-  maxTotal?: number;
-  /** Photo bytes this try adds, and the window's budget for them ("made" only). */
-  bytes?: number;
-  maxBytes?: number;
-}
-
-type TryResult =
-  | { ok: true; attempt: Attempt; dbBytes: number }
-  | { ok: false; keyFull: boolean };
 
 /**
- * Records a try, but only if it is under its limits, in one statement inside one D1 transaction:
- * parallel requests can't all slip under a limit, and a refused try writes nothing and reads at
- * most `max` (or `maxTotal`) index entries, so hammering a locked-out address can't run up the
- * Free plan's daily read and write quotas. If the try can't be recorded (database full, quota used
- * up) nothing is checked: fail closed.
+ * Records a try, but only while `key` has fewer than `max` in the window, in one statement inside
+ * one D1 transaction: parallel requests can't all slip under the limit, and a refused try writes
+ * nothing and reads at most `max` index entries. If the try can't be recorded (database full,
+ * quota used up) nothing is checked: fail closed. Returns null when refused.
  */
-async function recordTry(env: Env, table: "fails" | "made", key: string, windowMs: number, lim: TryLimits): Promise<TryResult> {
+async function recordTry(env: Env, table: "fails" | "made", key: string, windowMs: number, max: number): Promise<Attempt | null> {
   const now = Date.now();
-  const since = now - windowMs;
-  const underKey = `(SELECT COUNT(*) FROM (SELECT 1 FROM ${table} WHERE ip = ?1 AND at > ?3 LIMIT ?4)) < ?4`;
-  const conditions = [underKey];
-  const args: unknown[] = [key, now, since, lim.max];
-  let columns = "ip, at";
-  let values = "?1, ?2";
-  if (table === "made") {
-    columns += ", bytes";
-    values += ", ?5";
-    args.push(lim.bytes ?? 0, lim.maxTotal ?? Number.MAX_SAFE_INTEGER, lim.maxBytes ?? Number.MAX_SAFE_INTEGER);
-    conditions.push(
-      `(SELECT COUNT(*) FROM (SELECT 1 FROM made WHERE at > ?3 LIMIT ?6)) < ?6`,
-      `(SELECT COALESCE(SUM(bytes), 0) FROM made WHERE at > ?3) + ?5 <= ?7`,
-    );
-  }
   let rows: D1Result[];
   try {
     rows = await env.DB.batch([
       env.DB.prepare(`DELETE FROM ${table} WHERE at < ?`).bind(now - Math.max(windowMs, 24 * 3600 * 1000)),
-      env.DB.prepare(`INSERT INTO ${table} (${columns}) SELECT ${values} WHERE ${conditions.join(" AND ")} RETURNING rowid AS id`).bind(...args),
-      env.DB.prepare(`SELECT ${underKey} AS ok`).bind(key, now, since, lim.max),
+      env.DB.prepare(
+        `INSERT INTO ${table} (ip, at) SELECT ?1, ?2
+         WHERE (SELECT COUNT(*) FROM (SELECT 1 FROM ${table} WHERE ip = ?1 AND at > ?3 LIMIT ?4)) < ?4
+         RETURNING rowid AS id`,
+      ).bind(key, now, now - windowMs, max),
     ]);
   } catch (err) {
     console.error(`Couldn't record a try in ${table}`, err instanceof Error ? err.message : err);
     throw new HttpError(503, "The card office is busy. Please try again later.");
   }
   const inserted = rows[1]!.results[0] as { id: number } | undefined;
-  if (!inserted) return { ok: false, keyFull: !(rows[2]!.results[0] as { ok: number }).ok };
+  if (!inserted) return null;
   return {
-    ok: true,
     dbBytes: Number(rows[1]!.meta?.size_after) || 0,
-    attempt: {
-      async release() {
-        await env.DB.prepare(`DELETE FROM ${table} WHERE rowid = ?`).bind(inserted.id).run();
-      },
+    async release() {
+      await env.DB.prepare(`DELETE FROM ${table} WHERE rowid = ?`).bind(inserted.id).run();
     },
   };
 }
 
+/**
+ * Every sign-in, PIN change and card creation is a try: it counts until it succeeds. Once an
+ * address has 10 in 15 minutes it is refused here, before anything else is read or written.
+ */
 async function guardedTry(env: Env, key: string): Promise<Attempt> {
-  const res = await recordTry(env, "fails", key, LIMITS.failWindowMs, { max: LIMITS.maxFails });
-  if (!res.ok) throw new HttpError(429, "Too many wrong tries. Please wait 15 minutes and try again.");
-  return res.attempt;
+  const attempt = await recordTry(env, "fails", key, LIMITS.failWindowMs, LIMITS.maxFails);
+  if (!attempt) throw new HttpError(429, "Too many wrong tries. Please wait 15 minutes and try again.");
+  return attempt;
+}
+
+/**
+ * Books one public card and its photo bytes against today's totals (one row per UTC day), only if
+ * both stay within their caps: one statement, one row read. Returns how to give them back, or null.
+ */
+async function bookToday(env: Env, bytes: number): Promise<(() => Promise<void>) | null> {
+  const day = new Date().toISOString().slice(0, 10);
+  const [, booked] = await env.DB.batch([
+    env.DB.prepare("DELETE FROM daily WHERE day < ?").bind(day),
+    env.DB.prepare(
+      `INSERT INTO daily (day, cards, bytes) VALUES (?1, 1, ?2)
+       ON CONFLICT (day) DO UPDATE SET cards = cards + 1, bytes = bytes + excluded.bytes
+       WHERE cards < ?3 AND bytes + excluded.bytes <= ?4
+       RETURNING cards`,
+    ).bind(day, bytes, LIMITS.maxMadeGlobal, LIMITS.maxMadeBytes),
+  ]);
+  if (!booked!.results.length) return null;
+  return async () => {
+    await env.DB.prepare("UPDATE daily SET cards = max(cards - 1, 0), bytes = max(bytes - ?, 0) WHERE day = ?").bind(bytes, day).run();
+  };
 }
 
 // ---------- sign-in ----------
@@ -306,56 +303,64 @@ async function createCard(env: Env, key: string, input: Record<string, unknown>)
   const fields = checkFields(input);
   const photo = checkPhoto(input.photo);
 
-  // A "taken" answer tells whether a number exists, so every try counts until it succeeds.
+  // Every refusal below keeps this try counted, so an address that keeps retrying is soon refused
+  // by guardedTry alone, which writes nothing. Only a created card gives the try back.
   const fail = await guardedTry(env, key);
-  const made = await recordTry(env, "made", key, LIMITS.madeWindowMs, {
-    max: LIMITS.maxMade,
-    maxTotal: LIMITS.maxMadeGlobal,
-    bytes: photo?.length ?? 0,
-    maxBytes: LIMITS.maxMadeBytes,
-  });
-  if (!made.ok) {
-    await fail.release();
-    throw new HttpError(
-      429,
-      made.keyFull
-        ? "You've made a lot of cards today. Please try again tomorrow."
-        : "The card office has made all the cards it can today. Please try again tomorrow.",
-    );
-  }
-  if (made.dbBytes > LIMITS.publicDbBytes) {
-    await Promise.all([made.attempt.release(), fail.release()]);
-    console.error(`Public card refused: the database is ${made.dbBytes} bytes`);
+  if (fail.dbBytes > LIMITS.publicDbBytes) {
+    console.error(`Public card refused: the database is ${fail.dbBytes} bytes`);
     throw new HttpError(507, "The card office is full. Please ask the Founder's office to make your card.");
   }
+  const made = await recordTry(env, "made", key, LIMITS.madeWindowMs, LIMITS.maxMade);
+  if (!made) throw new HttpError(429, "You've made a lot of cards today. Please try again tomorrow.");
+  const unbook = await bookToday(env, photo?.length ?? 0);
+  if (!unbook) {
+    await made.release();
+    throw new HttpError(429, "The card office has made all the cards it can today. Please try again tomorrow.");
+  }
+  const giveBack = () => Promise.allSettled([made.release(), unbook()]);
 
   if (safeEqual(fields.code, env.ADMIN_CODE)) {
-    await made.attempt.release();
+    await giveBack();
     throw takenError();
   }
-  const now = Date.now();
-  let changes = 0;
+  let created: boolean;
   try {
-    const res = await env.DB.prepare(
-      `INSERT INTO cards (code, full_name, name_key, rank, dob, registered, renewed, photo, created, updated)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (code) DO NOTHING`,
-    )
-      .bind(fields.code, fields.full_name, searchKey(fields.full_name), fields.rank, fields.dob, fields.registered, fields.renewed, photo ?? null, now, now)
-      .run();
-    changes = res.meta.changes;
+    created = await insertCard(env, fields, photo);
   } catch (err) {
     // Not the visitor's fault (database full, quota): don't count it against them.
-    await Promise.allSettled([made.attempt.release(), fail.release()]);
+    await Promise.allSettled([giveBack(), fail.release()]);
     throw err;
   }
-  if (!changes) {
-    await made.attempt.release();
+  if (!created) {
+    await giveBack();
     throw takenError();
   }
   await fail.release();
   const card = (await getCard(env, fields.code))!;
   const token = await signToken({ role: "member", code: fields.code }, env.SESSION_KEY);
   return json({ role: "member", token, card }, 201);
+}
+
+/** Inserts a new card (and its photo). Returns false if the number is taken. */
+async function insertCard(env: Env, fields: CardFields, photo: string | null): Promise<boolean> {
+  const now = Date.now();
+  const res = await env.DB.prepare(
+    `INSERT INTO cards (code, full_name, name_key, rank, dob, registered, renewed, has_photo, created, updated)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (code) DO NOTHING RETURNING code`,
+  )
+    .bind(fields.code, fields.full_name, nameKey(fields.full_name), fields.rank, fields.dob, fields.registered, fields.renewed, photo ? 1 : 0, now, now)
+    .all();
+  if (!res.results.length) return false;
+  if (photo) {
+    try {
+      // A photo row left by a card deleted outside the Worker would be replaced.
+      await env.DB.prepare("INSERT INTO photos (code, photo) VALUES (?, ?) ON CONFLICT (code) DO UPDATE SET photo = excluded.photo").bind(fields.code, photo).run();
+    } catch (err) {
+      await env.DB.prepare("DELETE FROM cards WHERE code = ? AND created = ?").bind(fields.code, now).run();
+      throw err;
+    }
+  }
+  return true;
 }
 
 function takenError(): HttpError {
@@ -366,7 +371,7 @@ function takenError(): HttpError {
 
 // ---------- master ----------
 
-const CARD_COLUMNS = "code, full_name, rank, dob, registered, renewed, photo IS NOT NULL AS has_photo, created, updated";
+const CARD_COLUMNS = "code, full_name, rank, dob, registered, renewed, has_photo, created, updated";
 
 /**
  * Search by name (accents, case, spaces and hyphens ignored) or number, optionally one rank; plus
@@ -374,6 +379,7 @@ const CARD_COLUMNS = "code, full_name, rank, dob, registered, renewed, photo IS 
  * (D1 refuses LIKE patterns over 50 bytes).
  */
 async function listCards(env: Env, input: Record<string, unknown>): Promise<Response> {
+  await keyUnkeyedNames(env);
   const q = typeof input.q === "string" ? searchKey(input.q.slice(0, 120)).slice(0, 60) : "";
   const rank = typeof input.rank === "string" && RANK_KEYS.includes(input.rank) ? input.rank : "";
   const where = `(?1 = '' OR rank = ?1) AND (?2 = '' OR instr(name_key, ?2) > 0 OR instr(code, ?2) > 0)`;
@@ -389,6 +395,16 @@ async function listCards(env: Env, input: Record<string, unknown>): Promise<Resp
   return json({ cards, matched, truncated: matched > cards.length, rank_counts: rankCounts });
 }
 
+/**
+ * Keys cards whose name_key is still '' (accented names from before migration 0002, or a card an
+ * older Worker saved during a deploy). Found through a partial index, so this is nearly free.
+ */
+async function keyUnkeyedNames(env: Env): Promise<void> {
+  const { results } = await env.DB.prepare("SELECT code, full_name FROM cards WHERE name_key = '' LIMIT 200").all<{ code: string; full_name: string }>();
+  if (!results.length) return;
+  await env.DB.batch(results.map((r) => env.DB.prepare("UPDATE cards SET name_key = ? WHERE code = ? AND name_key = ''").bind(nameKey(r.full_name), r.code)));
+}
+
 async function adminPhoto(env: Env, input: Record<string, unknown>): Promise<Response> {
   const code = digitsOnly(input.code);
   return json({ photo: await getPhoto(env, code) });
@@ -402,43 +418,55 @@ async function adminSave(env: Env, input: Record<string, unknown>): Promise<Resp
   const now = Date.now();
 
   if (original === null) {
-    const res = await env.DB.prepare(
-      `INSERT INTO cards (code, full_name, name_key, rank, dob, registered, renewed, photo, created, updated)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (code) DO NOTHING`,
-    )
-      .bind(fields.code, fields.full_name, searchKey(fields.full_name), fields.rank, fields.dob, fields.registered, fields.renewed, photo ?? null, now, now)
-      .run();
-    if (!res.meta.changes) throw takenError();
+    if (!(await insertCard(env, fields, photo ?? null))) throw takenError();
     return json({ card: await getCard(env, fields.code) }, 201);
   }
 
   if (!(await getCard(env, original))) throw new HttpError(404, "That card no longer exists.");
   if (fields.code !== original && (await getCard(env, fields.code))) throw takenError();
   const sets = ["code = ?", "full_name = ?", "name_key = ?", "rank = ?", "dob = ?", "registered = ?", "renewed = ?", "updated = ?"];
-  const args: unknown[] = [fields.code, fields.full_name, searchKey(fields.full_name), fields.rank, fields.dob, fields.registered, fields.renewed, now];
+  const args: unknown[] = [fields.code, fields.full_name, nameKey(fields.full_name), fields.rank, fields.dob, fields.registered, fields.renewed, now];
   if (photo !== undefined) {
-    sets.push("photo = ?");
-    args.push(photo);
+    sets.push("has_photo = ?");
+    args.push(photo ? 1 : 0);
   }
-  let changes = 0;
+  // One transaction: the card and its photo row move and change together.
+  const statements = [env.DB.prepare(`UPDATE cards SET ${sets.join(", ")} WHERE code = ? RETURNING code`).bind(...args, original)];
+  if (photo === null) statements.push(env.DB.prepare("DELETE FROM photos WHERE code IN (?, ?)").bind(original, fields.code));
+  else {
+    if (fields.code !== original) {
+      statements.push(env.DB.prepare("DELETE FROM photos WHERE code = ?").bind(fields.code)); // a leftover row
+      statements.push(env.DB.prepare("UPDATE photos SET code = ? WHERE code = ?").bind(fields.code, original));
+    }
+    if (photo) {
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO photos (code, photo) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM cards WHERE code = ?1)
+           ON CONFLICT (code) DO UPDATE SET photo = excluded.photo`,
+        ).bind(fields.code, photo),
+      );
+    }
+  }
+  let updated = 0;
   try {
-    const res = await env.DB.prepare(`UPDATE cards SET ${sets.join(", ")} WHERE code = ?`)
-      .bind(...args, original)
-      .run();
-    changes = res.meta.changes;
+    const [res] = await env.DB.batch(statements);
+    updated = res!.results.length;
   } catch (err) {
     // Another save took the new number between the check above and this update.
     if (err instanceof Error && /UNIQUE|PRIMARY KEY/i.test(err.message)) throw takenError();
     throw err;
   }
-  if (!changes) throw new HttpError(404, "That card no longer exists.");
+  if (!updated) throw new HttpError(404, "That card no longer exists.");
   return json({ card: await getCard(env, fields.code) });
 }
 
 async function adminDelete(env: Env, input: Record<string, unknown>): Promise<Response> {
   const code = digitsOnly(input.code);
-  const res = await env.DB.prepare("DELETE FROM cards WHERE code = ?").bind(code).run();
-  if (!res.meta.changes) throw new HttpError(404, "That card no longer exists.");
+  const [res] = await env.DB.batch([
+    env.DB.prepare("DELETE FROM cards WHERE code = ? RETURNING code").bind(code),
+    env.DB.prepare("DELETE FROM photos WHERE code = ?").bind(code),
+  ]);
+  if (!res!.results.length) throw new HttpError(404, "That card no longer exists.");
   return json({ deleted: code });
 }
 
@@ -505,9 +533,11 @@ async function getCard(env: Env, code: string): Promise<CardRecord | null> {
 
 async function getPhoto(env: Env, code: string): Promise<string | null> {
   if (!/^\d{13}$/.test(code)) throw new HttpError(404, "That card no longer exists.");
-  const row = await env.DB.prepare("SELECT photo FROM cards WHERE code = ?").bind(code).first<{ photo: string | null }>();
+  const row = await env.DB.prepare("SELECT c.has_photo, p.photo FROM cards c LEFT JOIN photos p ON p.code = c.code WHERE c.code = ?")
+    .bind(code)
+    .first<{ has_photo: number; photo: string | null }>();
   if (!row) throw new HttpError(404, "That card no longer exists.");
-  return row.photo;
+  return row.has_photo ? row.photo : null;
 }
 
 async function getMeta(env: Env, k: string): Promise<string | null> {

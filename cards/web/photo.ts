@@ -14,10 +14,18 @@ export const DEFAULT_CROP: Crop = { zoom: 1, x: 0, y: 0 };
 
 /**
  * Loads an image file (or a blob) as a decoded <img>, with EXIF rotation applied by the browser.
- * decode() matters: a JPEG with a good header but broken image data still fires onload, and would
- * then draw as nothing.
+ * In Chromium a JPEG with a good header but broken image data still fires onload and resolves
+ * decode(), then draws as nothing; createImageBitmap is what refuses it, so it is tried first
+ * (except for SVG, which createImageBitmap can't take from a blob).
  */
-export function loadImage(src: Blob): Promise<HTMLImageElement> {
+export async function loadImage(src: Blob): Promise<HTMLImageElement> {
+  if (src.type !== "image/svg+xml") {
+    try {
+      (await createImageBitmap(src)).close();
+    } catch {
+      throw new Error("That file isn't a picture this browser can open.");
+    }
+  }
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(src);
     const img = new Image();
