@@ -6,6 +6,7 @@ import { fakeJpeg, toBase64, type FakeJpegOptions } from "./jpeg-fixture";
 
 const MASTER = "5550100200300"; // made-up test master number (matches vitest.config.ts)
 const PIN = "test-master-pin-001";
+const MPIN = "member-pin-01"; // every test member's PIN
 /** A base64 JPEG the Worker accepts (or not, depending on the options). The image data isn't decoded. */
 const jpeg = (opts: FakeJpegOptions = {}) => toBase64(fakeJpeg(opts));
 const JPEG_B64 = jpeg();
@@ -35,7 +36,7 @@ async function call(path: string, opts: { method?: string; body?: unknown; token
 }
 
 function card(code: string, extra: Record<string, unknown> = {}) {
-  return { code, full_name: "Test Member", rank: "citizen", dob: "2012-05-17", registered: "2026-11-11", renewed: null, ...extra };
+  return { code, full_name: "Test Member", rank: "citizen", dob: "2012-05-17", registered: "2026-11-11", renewed: null, pin: MPIN, ...extra };
 }
 
 let codeCounter = 1000000000000;
@@ -215,7 +216,7 @@ describe("signing in", () => {
   it("opens a card with its number (spaces allowed) and refuses unknown numbers", async () => {
     const code = newCode();
     await call("/api/cards", { body: card(code) });
-    const r = await call("/api/login", { body: { code: `${code.slice(0, 4)} ${code.slice(4)}` } });
+    const r = await call("/api/login", { body: { code: `${code.slice(0, 4)} ${code.slice(4)}`, pin: MPIN } });
     expect(r.json).toMatchObject({ role: "member", card: { code } });
     expect((await call("/api/login", { body: { code: "9999999999999" } })).status).toBe(404);
     expect((await call("/api/login", { body: { code: "123" } })).status).toBe(400);
@@ -276,6 +277,101 @@ describe("signing in", () => {
   });
 });
 
+describe("members' PINs", () => {
+  const make = async (extra = {}) => {
+    const code = newCode();
+    const r = await call("/api/cards", { body: card(code, extra) });
+    expect(r.status).toBe(201);
+    return { code, token: r.json.token as string };
+  };
+  const login = (code: string, more: Record<string, unknown> = {}, ip?: string) => call("/api/login", { body: { code, ...more }, ip });
+  const idOf = async (code: string) => (await env.DB.prepare("SELECT card_id FROM cards WHERE code = ?").bind(code).first<{ card_id: string }>())!.card_id;
+
+  it("never opens a card with the number alone", async () => {
+    const { code } = await make();
+    expect((await login(code)).json).toEqual({ needPin: true });
+    const wrong = await login(code, { pin: "not-the-pin" });
+    expect(wrong.status).toBe(401);
+    expect(wrong.json.token).toBeUndefined();
+    expect((await login(code, { newPin: "attacker-pin" })).json).toEqual({ needPin: true }); // can't replace a PIN
+    expect((await login(code, { pin: MPIN })).json.card.code).toBe(code);
+  });
+
+  it("needs a sensible PIN to make a card", async () => {
+    const code = "4821930576142";
+    for (const pin of [undefined, "", "short", "11111111", "12345678", "87654321", code.slice(0, 8), "x".repeat(129)]) {
+      const r = await call("/api/cards", { body: card(code, { pin }) });
+      expect(r.status).toBe(400);
+      expect(r.json.fields.pin).toBeTruthy();
+    }
+  });
+
+  it("lets a card without a PIN choose one, once", async () => {
+    const code = newCode();
+    const now = Date.now();
+    // A card made by the Worker from before migration 0003: no id, no PIN.
+    await env.DB.prepare("INSERT INTO cards (code, full_name, rank, dob, registered, created, updated) VALUES (?, 'Old Card', 'citizen', '2010-01-01', '2026-01-01', ?, ?)").bind(code, now, now).run();
+    expect((await login(code)).json).toEqual({ needNewPin: true });
+    expect((await login(code, { newPin: "short" })).status).toBe(400);
+    const both = await Promise.all(["first-pin-1", "second-pin-2"].map((newPin) => login(code, { newPin })));
+    expect(both.filter((r) => r.json.token).length).toBe(1);
+    expect((await login(code)).json).toEqual({ needPin: true });
+  });
+
+  it("stops guessing at one card from many addresses, and leaves other cards alone", async () => {
+    const { code } = await make();
+    const other = await make();
+    const tries = await Promise.all(Array.from({ length: 12 }, (_, i) => login(code, { pin: `wrong-guess-${i}` })));
+    expect(tries.filter((r) => r.status === 401).length).toBe(LIMITS.maxPinFails);
+    expect(tries.filter((r) => r.status === 429).length).toBe(12 - LIMITS.maxPinFails);
+    expect((await login(code, { pin: MPIN })).status).toBe(429);
+    expect((await login(other.code, { pin: MPIN })).status).toBe(200);
+  });
+
+  it("changes your own PIN and ends your other sessions", async () => {
+    const { code, token } = await make();
+    expect((await call("/api/me/pin", { token, body: { current: "wrong-pin-1", next: "brand-new-pin" } })).status).toBe(401);
+    expect((await call("/api/me/pin", { token, body: { current: MPIN, next: "123" } })).status).toBe(400);
+    const r = await call("/api/me/pin", { token, body: { current: MPIN, next: "brand-new-pin" } });
+    expect(r.status).toBe(200);
+    expect((await call("/api/me", { token })).status).toBe(401);
+    expect((await call("/api/me", { token: r.json.token })).json.card.code).toBe(code);
+    expect((await login(code, { pin: MPIN })).status).toBe(401);
+    expect((await login(code, { pin: "brand-new-pin" })).status).toBe(200);
+  });
+
+  it("lets only the master reset a PIN, which ends the member's sessions", async () => {
+    const { code, token } = await make();
+    expect((await call("/api/admin/reset-pin", { token, body: { code } })).status).toBe(403);
+    const m = await masterToken();
+    expect((await call("/api/admin/reset-pin", { token: m, body: { code } })).json).toEqual({ reset: code });
+    expect((await call("/api/me", { token })).status).toBe(401);
+    expect((await login(code)).json).toEqual({ needNewPin: true });
+    expect((await call("/api/admin/reset-pin", { token: m, body: { code: newCode() } })).status).toBe(404);
+  });
+
+  it("gives a reused number a new id, and nothing of the old card's", async () => {
+    const { code, token } = await make();
+    const id = await idOf(code);
+    await login(code, { pin: "wrong-guess-1" });
+    await call("/api/admin/delete", { token: await masterToken(), body: { code } });
+    expect(await env.DB.prepare("SELECT 1 FROM pins WHERE card_id = ?1 UNION SELECT 1 FROM pin_fails WHERE card_id = ?1").bind(id).first()).toBeNull();
+    expect((await call("/api/cards", { body: card(code, { pin: "someone-else" }) })).status).toBe(201);
+    expect(await idOf(code)).not.toBe(id);
+    expect((await call("/api/me", { token })).status).toBe(401);
+  });
+
+  it("keeps PIN hashes and tags out of every answer", async () => {
+    const { code } = await make();
+    const m = await masterToken();
+    const row = (await env.DB.prepare("SELECT hash, tag FROM pins WHERE card_id = ?").bind(await idOf(code)).first<{ hash: string; tag: string }>())!;
+    for (const r of [await login(code, { pin: MPIN }), await call("/api/admin/cards", { token: m, body: { q: code } })]) {
+      expect(r.text).not.toContain(row.hash);
+      expect(r.text).not.toContain(row.tag);
+    }
+  });
+});
+
 describe("master", () => {
   it("is the only one who sees, changes and deletes every card", async () => {
     const code = newCode();
@@ -295,8 +391,8 @@ describe("master", () => {
     const moved = newCode();
     const saved = await call("/api/admin/save", { token, body: { ...card(moved, { rank: "treasurer", renewed: "2027-05-11" }), original_code: code } });
     expect(saved.json.card).toMatchObject({ code: moved, rank: "treasurer", renewed: "2027-05-11", has_photo: true });
-    // The old number's session no longer opens anything.
-    expect((await call("/api/me", { token: member })).status).toBe(401);
+    // Its holder stays signed in: the session hangs on the card's permanent id, not its number.
+    expect((await call("/api/me", { token: member })).json.card.code).toBe(moved);
     // Remove the photo.
     expect((await call("/api/admin/save", { token, body: { ...card(moved), original_code: moved, photo: null } })).json.card.has_photo).toBe(false);
     // The master may use the master number for the Founder's own card.
@@ -304,6 +400,7 @@ describe("master", () => {
     expect([201, 409]).toContain(founder.status);
     expect((await call("/api/admin/delete", { token, body: { code: moved } })).json.deleted).toBe(moved);
     expect((await call("/api/admin/delete", { token, body: { code: moved } })).status).toBe(404);
+    expect((await call("/api/me", { token: member })).status).toBe(401);
     // Photos live in their own table and follow their card: renamed above, gone now.
     expect(await env.DB.prepare("SELECT 1 FROM photos WHERE code IN (?, ?)").bind(code, moved).first()).toBeNull();
   });
@@ -409,7 +506,7 @@ describe("master", () => {
     expect(r.json.cards.map((c: { code: string }) => c.code)).toEqual([a]);
     expect((await call("/api/admin/lookup", { token, body: { codes: ["12"] } })).status).toBe(400);
     expect((await call("/api/admin/lookup", { token, body: { codes: Array(LIMITS.listLimit + 1).fill(a) } })).status).toBe(400);
-    const member = (await call("/api/login", { body: { code: a } })).json.token;
+    const member = (await call("/api/login", { body: { code: a, newPin: MPIN } })).json.token;
     expect((await call("/api/admin/lookup", { token: member, body: { codes: [a] } })).status).toBe(403);
   });
 

@@ -7,8 +7,8 @@ A card designer for Cap Government member cards. One Cloudflare Worker serves th
 | Who | How they get in | What they can do |
 |---|---|---|
 | Anyone | "Design a card" | Make a card: photo, full name, rank, date of birth, registration date, optional renewal date, 13-digit member number. Saving signs them in to that card. |
-| A member | Their 13-digit member number | See their own card (view only). |
-| The master | The master member number, then the PIN | See every card, search and filter by rank, edit, delete, change the PIN, and **download PDFs**. |
+| A member | Their 13-digit member number and their own PIN | See their own card (view only), change their PIN. |
+| The master | The master member number, then the PIN | See every card, search and filter by rank, edit, delete, reset a member's PIN, change the master PIN, and **download PDFs**. |
 
 Only the master can download PDFs.
 
@@ -38,7 +38,7 @@ Only the master can download PDFs.
 | `web/` | The page: `app.ts` (views), `canvas.ts` (preview), `photo.ts` (crop), `api.ts`, `index.html`, `style.css` |
 | `scripts/build-web.mjs` | Bundles `web/` into `src/generated/assets.ts` (git-ignored), so the Worker is a single file |
 | `scripts/pin-hash.mjs` | Prints the SQL that stores a PIN hash; reads the PIN from standard input |
-| `migrations/` | D1 schema (`0001`); photos in their own table, name search key and daily totals (`0002`) |
+| `migrations/` | D1 schema (`0001`); photos in their own table, name search key and daily totals (`0002`); permanent card ids and members' PINs (`0003`) |
 | `test/` | Unit and API tests (Vitest in the Workers runtime) |
 | `e2e/` | Browser test (Playwright) and PDF checker (size, barcode, EURion) |
 
@@ -51,9 +51,10 @@ Never commit any of these: this repository is public.
 | Master member number | Worker secret `ADMIN_CODE` |
 | Token signing key | Worker secret `SESSION_KEY` (random) |
 | Master PIN | Only as a salted PBKDF2 hash, in D1 table `meta`. Change it from the master view (at least 12 characters). Changing it signs out every other master session. |
+| Members' PINs | Only as salted PBKDF2 hashes, in table `pins`, tied to the card's permanent `card_id` (never its number). Changing or resetting one ends its sessions. |
 | Photos and birthdays | Only in the D1 database `cap-cards` |
 
-Member numbers act as keys: anyone who has one can open that card. The API keeps them out of URLs and limits each IP address (each /64 network for IPv6) to:
+A member number alone opens nothing: the PIN (at least 8 characters) is needed too. A card without a PIN, such as an older card or one whose PIN the master reset, lets whoever signs in first with its number choose one. The API keeps numbers out of URLs, allows 5 wrong PINs per card per 15 minutes, and limits each IP address (each /64 network for IPv6) to:
 
 - 10 wrong numbers or PINs per 15 minutes;
 - 20 new cards per day.

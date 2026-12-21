@@ -1,8 +1,9 @@
 // cards.capgov.workers.dev: the CAP member card designer.
 //
 // Serves the single-page app (inlined at build time by scripts/build-web.mjs) and a JSON API:
-//   POST /api/login          {code, pin?}            -> member or master token
-//   POST /api/cards          card fields + photo     -> anyone can create a card with an unused number
+//   POST /api/login          {code, pin?, newPin?}   -> member or master token; needPin / needNewPin first
+//   POST /api/me/pin         {current, next}         -> change your own PIN
+//   POST /api/cards          card fields, photo, pin -> anyone can create a card with an unused number
 //   GET  /api/me                                     -> the signed-in card (member) or {role: master}
 //   GET  /api/me/photo                               -> the signed-in card's photo
 //   POST /api/admin/cards    {q?, rank?}             -> search every card (master)
@@ -10,11 +11,12 @@
 //   POST /api/admin/photo    {code}                  -> one card's photo (master)
 //   POST /api/admin/save     {original_code?, ...}   -> create or change a card (master)
 //   POST /api/admin/delete   {code}                  -> delete a card (master)
+//   POST /api/admin/reset-pin {code}                 -> forget a member's PIN; they choose a new one (master)
 //   POST /api/admin/pin      {current, next}         -> change the master PIN (master)
 // Member numbers never travel in URLs. Photos are base64 JPEG strings, checked from their first
 // few KB and then passed through untouched, so the Worker stays inside the Free plan's 10 ms of CPU.
 
-import { checkPin, hashPin, PIN_MAX_LENGTH, PIN_MIN_LENGTH, safeEqual, signToken, verifyToken, type Session } from "./auth";
+import { checkPin, hashPin, MEMBER_PIN_MIN_LENGTH, PIN_MAX_LENGTH, PIN_MIN_LENGTH, safeEqual, signToken, verifyToken, type Session } from "./auth";
 import { nameKey, PHOTO_MAX_BYTES, photoHeadProblem, searchKey, validateFields, type CardFields, type CardRecord } from "./shared/card";
 import { utcToday } from "./shared/dates";
 import { RANK_KEYS } from "./shared/ranks";
@@ -32,6 +34,8 @@ export const LIMITS = {
   /** Wrong member numbers / PINs per address per window. */
   failWindowMs: 15 * 60 * 1000,
   maxFails: 10,
+  /** Wrong PINs per card per window, from all addresses together. */
+  maxPinFails: 5,
   /** Cards one address may create per 24 hours, and all public visitors together per UTC day. */
   madeWindowMs: 24 * 3600 * 1000,
   maxMade: 20,
@@ -132,6 +136,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       return createCard(env, key, await body(request));
     case "GET /api/me":
       return me(env, await session(request, env));
+    case "POST /api/me/pin":
+      return changeMyPin(env, key, await session(request, env), await body(request));
     case "GET /api/me/photo":
       return myPhoto(env, await session(request, env));
     case "POST /api/admin/cards":
@@ -149,6 +155,9 @@ async function route(request: Request, env: Env): Promise<Response> {
     case "POST /api/admin/delete":
       await master(request, env);
       return adminDelete(env, await body(request));
+    case "POST /api/admin/reset-pin":
+      await master(request, env);
+      return resetPin(env, await body(request));
     case "POST /api/admin/pin":
       await master(request, env);
       return changePin(env, key, await body(request));
@@ -189,15 +198,16 @@ interface Attempt {
  * nothing and reads at most `max` index entries. If the try can't be recorded (database full,
  * quota used up) nothing is checked: fail closed. Returns null when refused.
  */
-async function recordTry(env: Env, table: "fails" | "made", key: string, windowMs: number, max: number): Promise<Attempt | null> {
+async function recordTry(env: Env, table: "fails" | "made" | "pin_fails", key: string, windowMs: number, max: number): Promise<Attempt | null> {
+  const col = table === "pin_fails" ? "card_id" : "ip";
   const now = Date.now();
   let rows: D1Result[];
   try {
     rows = await env.DB.batch([
       env.DB.prepare(`DELETE FROM ${table} WHERE at < ?`).bind(now - Math.max(windowMs, 24 * 3600 * 1000)),
       env.DB.prepare(
-        `INSERT INTO ${table} (ip, at) SELECT ?1, ?2
-         WHERE (SELECT COUNT(*) FROM (SELECT 1 FROM ${table} WHERE ip = ?1 AND at > ?3 LIMIT ?4)) < ?4
+        `INSERT INTO ${table} (${col}, at) SELECT ?1, ?2
+         WHERE (SELECT COUNT(*) FROM (SELECT 1 FROM ${table} WHERE ${col} = ?1 AND at > ?3 LIMIT ?4)) < ?4
          RETURNING rowid AS id`,
       ).bind(key, now, now - windowMs, max),
     ]);
@@ -269,8 +279,122 @@ async function login(env: Env, key: string, input: Record<string, unknown>): Pro
 
   const card = await getCard(env, code);
   if (!card) throw new HttpError(404, "No card has that number. Check the 13 digits.");
+  const { id, pin: stored } = await cardPin(env, code);
+  const given = typeof input.pin === "string" ? input.pin : "";
+  if (!stored) {
+    // No PIN yet (an older card, or the master reset it): whoever has the number chooses one now.
+    if (input.newPin === undefined) {
+      await attempt.release();
+      return json({ needNewPin: true });
+    }
+    const tag = await firstPin(env, id, checkNewPin(input.newPin, code, "newPin"));
+    await attempt.release();
+    if (!tag) throw new HttpError(409, "A PIN was just chosen for this card. Enter that PIN.", { needPin: true });
+    return json({ role: "member", token: await signToken({ role: "member", id, tag }, env.SESSION_KEY), card });
+  }
+  if (!given) {
+    await attempt.release();
+    return json({ needPin: true });
+  }
+  await checkMemberPin(env, id, given, stored.hash);
   await attempt.release();
-  return json({ role: "member", token: await signToken({ role: "member", code }, env.SESSION_KEY), card });
+  return json({ role: "member", token: await signToken({ role: "member", id, tag: stored.tag }, env.SESSION_KEY), card });
+}
+
+// ---------- members' PINs ----------
+
+/** A card's permanent id (given now if an older Worker made the card) and its PIN, if one is chosen. */
+async function cardPin(env: Env, code: string): Promise<{ id: string; pin: { hash: string; tag: string } | null }> {
+  const read = () =>
+    env.DB.prepare("SELECT c.card_id, p.hash, p.tag FROM cards c LEFT JOIN pins p ON p.card_id = c.card_id WHERE c.code = ?")
+      .bind(code)
+      .first<{ card_id: string | null; hash: string | null; tag: string | null }>();
+  let row = await read();
+  if (row && !row.card_id) {
+    await env.DB.prepare("UPDATE cards SET card_id = ? WHERE code = ? AND card_id IS NULL").bind(randomId(), code).run();
+    row = await read();
+  }
+  if (!row?.card_id) throw new HttpError(404, "No card has that number. Check the 13 digits.");
+  return { id: row.card_id, pin: row.hash && row.tag ? { hash: row.hash, tag: row.tag } : null };
+}
+
+/** Stores a card's first PIN. Returns null, changing nothing, if one was chosen meanwhile. */
+async function firstPin(env: Env, id: string, pin: string): Promise<string | null> {
+  const tag = randomId();
+  const row = await env.DB.prepare(
+    `INSERT INTO pins (card_id, hash, tag, updated) SELECT ?1, ?2, ?3, ?4
+     WHERE EXISTS (SELECT 1 FROM cards WHERE card_id = ?1) ON CONFLICT (card_id) DO NOTHING RETURNING tag`,
+  )
+    .bind(id, await hashPin(pin), tag, Date.now())
+    .first();
+  return row ? tag : null;
+}
+
+/** Checks a member's PIN. The try is counted against the card first, so parallel guesses can't slip past. */
+async function checkMemberPin(env: Env, id: string, pin: string, hash: string, field = "pin"): Promise<void> {
+  const attempt = await recordTry(env, "pin_fails", id, LIMITS.failWindowMs, LIMITS.maxPinFails);
+  if (!attempt) throw new HttpError(429, "Too many wrong PINs for this card. Please wait 15 minutes and try again.");
+  if (!(await checkPin(pin, hash))) throw new HttpError(401, "That PIN isn't right.", { fields: { [field]: "That PIN isn't right." } });
+  await attempt.release();
+}
+
+function checkNewPin(v: unknown, code: string, field: string): string {
+  const pin = typeof v === "string" ? v : "";
+  const problem =
+    pin.length < MEMBER_PIN_MIN_LENGTH || pin.length > PIN_MAX_LENGTH
+      ? `Choose a PIN of ${MEMBER_PIN_MIN_LENGTH} to ${PIN_MAX_LENGTH} characters.`
+      : digitsOnly(pin) && code.includes(digitsOnly(pin))
+        ? "Choose a PIN that isn't part of your member number."
+        : /^(.)\1*$/.test(pin) || "01234567890123456789".includes(pin) || "98765432109876543210".includes(pin)
+          ? "That PIN is too easy to guess. Choose another."
+          : "";
+  if (problem) throw new HttpError(400, problem, { fields: { [field]: problem } });
+  return pin;
+}
+
+async function changeMyPin(env: Env, key: string, s: Session, input: Record<string, unknown>): Promise<Response> {
+  if (s.role !== "member") throw new HttpError(400, "Change the master PIN from the master view.");
+  const card = await sessionCard(env, s);
+  const next = checkNewPin(input.next, card.code, "next");
+  const current = typeof input.current === "string" ? input.current : "";
+  if (next === current) throw new HttpError(400, "Choose a PIN that isn't your current one.", { fields: { next: "Choose a different PIN." } });
+  const attempt = await guardedTry(env, key);
+  const { pin: stored } = await cardPin(env, card.code);
+  if (!stored) throw new HttpError(401, "Your PIN was reset. Please sign in again.");
+  await checkMemberPin(env, s.id, current, stored.hash, "current");
+  await attempt.release();
+  const tag = randomId();
+  // Only over the PIN just checked, so a reset or another change at the same moment wins.
+  const row = await env.DB.prepare("UPDATE pins SET hash = ?, tag = ?, updated = ? WHERE card_id = ? AND tag = ? RETURNING tag")
+    .bind(await hashPin(next), tag, Date.now(), s.id, stored.tag)
+    .first();
+  if (!row) throw new HttpError(401, "Your PIN was changed somewhere else. Please sign in again.");
+  return json({ token: await signToken({ role: "member", id: s.id, tag }, env.SESSION_KEY) });
+}
+
+/** The master forgets a member's PIN: every session ends, and the next sign-in chooses a new one. */
+async function resetPin(env: Env, input: Record<string, unknown>): Promise<Response> {
+  const code = digitsOnly(input.code);
+  const { id } = await cardPin(env, code);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM pins WHERE card_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM pin_fails WHERE card_id = ?").bind(id),
+  ]);
+  return json({ reset: code });
+}
+
+function randomId(): string {
+  return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The signed-in member's card, while the card exists and its PIN is still the one they signed in with. */
+async function sessionCard(env: Env, s: { id: string; tag: string }): Promise<CardRecord> {
+  const cols = CARD_COLUMNS.split(", ").map((c) => `c.${c}`).join(", ");
+  const row = await env.DB.prepare(`SELECT ${cols} FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.card_id = ? AND p.tag = ?`)
+    .bind(s.id, s.tag)
+    .first<CardRow>();
+  if (!row) throw new HttpError(401, "Your sign-in has ended. Please enter your member number again.");
+  return toRecord(row);
 }
 
 async function session(request: Request, env: Env): Promise<Session> {
@@ -291,14 +415,12 @@ async function master(request: Request, env: Env): Promise<void> {
 
 async function me(env: Env, s: Session): Promise<Response> {
   if (s.role === "master") return json({ role: "master" });
-  const card = await getCard(env, s.code);
-  if (!card) throw new HttpError(401, "This card no longer exists. Please enter your member number again.");
-  return json({ role: "member", card });
+  return json({ role: "member", card: await sessionCard(env, s) });
 }
 
 async function myPhoto(env: Env, s: Session): Promise<Response> {
   if (s.role !== "member") throw new HttpError(400, "Use the card list to see photos.");
-  return json({ photo: await getPhoto(env, s.code) });
+  return json({ photo: await getPhoto(env, (await sessionCard(env, s)).code) });
 }
 
 // ---------- public create ----------
@@ -306,6 +428,7 @@ async function myPhoto(env: Env, s: Session): Promise<Response> {
 async function createCard(env: Env, key: string, input: Record<string, unknown>): Promise<Response> {
   const fields = checkFields(input);
   const photo = checkPhoto(input.photo);
+  const pin = checkNewPin(input.pin, fields.code, "pin");
 
   // Every refusal below keeps this try counted, so an address that keeps retrying is soon refused
   // by guardedTry alone, which writes nothing. Only a created card gives the try back.
@@ -327,9 +450,9 @@ async function createCard(env: Env, key: string, input: Record<string, unknown>)
     await giveBack();
     throw takenError();
   }
-  let created: boolean;
+  let created: { id: string; tag: string } | null;
   try {
-    created = await insertCard(env, fields, photo);
+    created = await insertCard(env, fields, photo, pin);
   } catch (err) {
     // Not the visitor's fault (database full, quota): don't count it against them.
     await Promise.allSettled([giveBack(), fail.release()]);
@@ -341,22 +464,25 @@ async function createCard(env: Env, key: string, input: Record<string, unknown>)
   }
   await fail.release();
   const card = (await getCard(env, fields.code))!;
-  const token = await signToken({ role: "member", code: fields.code }, env.SESSION_KEY);
+  const token = await signToken({ role: "member", ...created }, env.SESSION_KEY);
   return json({ role: "member", token, card }, 201);
 }
 
 /**
  * Inserts a new card and its photo in one transaction, so a card never exists without the photo
- * it says it has (even if the visitor disconnects mid-request). Returns false if the number is
+ * it says it has (even if the visitor disconnects mid-request), and with its PIN if one was chosen.
+ * Returns the card's id and PIN tag, or null if the number is
  * taken; then nothing is written. changes() is the card INSERT's row count: 0 when it was taken.
  */
-async function insertCard(env: Env, fields: CardFields, photo: string | null): Promise<boolean> {
+async function insertCard(env: Env, fields: CardFields, photo: string | null, pin?: string): Promise<{ id: string; tag: string } | null> {
   const now = Date.now();
+  const id = randomId();
+  const tag = randomId();
   const statements = [
     env.DB.prepare(
-      `INSERT INTO cards (code, full_name, name_key, rank, dob, registered, renewed, has_photo, created, updated)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (code) DO NOTHING RETURNING code`,
-    ).bind(fields.code, fields.full_name, nameKey(fields.full_name), fields.rank, fields.dob, fields.registered, fields.renewed, photo ? 1 : 0, now, now),
+      `INSERT INTO cards (code, full_name, name_key, rank, dob, registered, renewed, has_photo, created, updated, card_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (code) DO NOTHING RETURNING code`,
+    ).bind(fields.code, fields.full_name, nameKey(fields.full_name), fields.rank, fields.dob, fields.registered, fields.renewed, photo ? 1 : 0, now, now, id),
   ];
   if (photo) {
     // A photo row left by a card deleted outside the Worker is replaced.
@@ -367,8 +493,13 @@ async function insertCard(env: Env, fields: CardFields, photo: string | null): P
       ).bind(fields.code, photo),
     );
   }
+  if (pin !== undefined) {
+    statements.push(
+      env.DB.prepare("INSERT INTO pins (card_id, hash, tag, updated) SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM cards WHERE card_id = ?1)").bind(id, await hashPin(pin), tag, now),
+    );
+  }
   const [card] = await env.DB.batch(statements);
-  return card!.results.length > 0;
+  return card!.results.length > 0 ? { id, tag } : null;
 }
 
 function takenError(): HttpError {
@@ -491,7 +622,10 @@ async function adminSave(env: Env, input: Record<string, unknown>): Promise<Resp
 
 async function adminDelete(env: Env, input: Record<string, unknown>): Promise<Response> {
   const code = digitsOnly(input.code);
-  const [res] = await env.DB.batch([
+  const theirs = "card_id = (SELECT card_id FROM cards WHERE code = ?)";
+  const [, , res] = await env.DB.batch([
+    env.DB.prepare(`DELETE FROM pins WHERE ${theirs}`).bind(code),
+    env.DB.prepare(`DELETE FROM pin_fails WHERE ${theirs}`).bind(code),
     env.DB.prepare("DELETE FROM cards WHERE code = ? RETURNING code").bind(code),
     env.DB.prepare("DELETE FROM photos WHERE code = ?").bind(code),
   ]);

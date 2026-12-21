@@ -382,16 +382,25 @@ function renderHome(prefill = ""): void {
   const pinRow = h(
     "div",
     { class: "field", hidden: true },
-    h("label", { for: "open-pin" }, "Master PIN"),
+    h("label", { for: "open-pin" }, "PIN"),
     pin,
-    h("p", { class: "hint" }, "Enter the PIN for this number."),
+    h("p", { class: "hint" }, "Enter the PIN for this number. Forgot it? Ask the Founder's office to reset it."),
+  );
+  // A card without a PIN yet: its holder chooses one here.
+  const newPin = h("input", { id: "open-new-pin", type: "password", autocomplete: "new-password", maxlength: 128, "aria-describedby": "open-new-pin-hint" });
+  const newPinAgain = h("input", { id: "open-new-pin-again", type: "password", autocomplete: "new-password", maxlength: 128 });
+  const newPinRow = h(
+    "div",
+    { hidden: true },
+    h("div", { class: "field" }, h("label", { for: "open-new-pin" }, "Choose a PIN"), newPin, h("p", { class: "hint", id: "open-new-pin-hint" }, NEW_PIN_HINT)),
+    h("div", { class: "field" }, h("label", { for: "open-new-pin-again" }, "PIN again"), newPinAgain),
   );
   // A different number than the one the PIN was asked for hides the PIN field again.
   let pinFor = "";
   code.addEventListener("input", () => {
-    if (!pinRow.hidden && code.value.replace(/[\s-]/g, "") !== pinFor) {
-      pinRow.hidden = true;
-      pin.value = "";
+    if ((!pinRow.hidden || !newPinRow.hidden) && code.value.replace(/[\s-]/g, "") !== pinFor) {
+      pinRow.hidden = newPinRow.hidden = true;
+      pin.value = newPin.value = newPinAgain.value = "";
     }
   });
   const submit = h("button", { type: "submit", class: "btn primary" }, "Open");
@@ -401,6 +410,7 @@ function renderHome(prefill = ""): void {
     h("h2", {}, "Open my card"),
     h("div", { class: "field" }, h("label", { for: "open-code" }, "Your 13-digit member number"), code, h("p", { id: "open-code-hint", class: "hint" }, "It's printed under the barcode on your card.")),
     pinRow,
+    newPinRow,
     h("div", { class: "actions" }, submit),
     status,
   );
@@ -415,16 +425,33 @@ function renderHome(prefill = ""): void {
         return;
       }
       code.removeAttribute("aria-invalid");
+      if (!newPinRow.hidden) {
+        const problem = newPinProblem(newPin.value, newPinAgain.value);
+        if (problem) {
+          setStatus(status, problem, "error");
+          newPin.focus();
+          return;
+        }
+      }
       setStatus(status, "Checking…");
       const at = nav;
       try {
-        const res = await api.login(digits, pinRow.hidden ? undefined : pin.value);
+        const res = newPinRow.hidden ? await api.login(digits, pinRow.hidden ? undefined : pin.value) : await api.loginNewPin(digits, newPin.value);
         if (at !== nav) return; // the person went elsewhere meanwhile
         if ("needPin" in res) {
           pinFor = digits;
+          newPinRow.hidden = true;
           pinRow.hidden = false;
           setStatus(status, "Enter the PIN.");
           pin.focus();
+          return;
+        }
+        if ("needNewPin" in res) {
+          pinFor = digits;
+          pinRow.hidden = true;
+          newPinRow.hidden = false;
+          setStatus(status, "This card has no PIN yet. Choose one to open it.");
+          newPin.focus();
           return;
         }
         setToken(res.token);
@@ -663,6 +690,10 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
   }
   for (const el of [name, rank, dob, registered, renewed, code]) el.addEventListener("input", update);
 
+  // Never kept in a draft: typed again after leaving the page.
+  const pin = h("input", { type: "password", autocomplete: "new-password", maxlength: 128, required: true });
+  const pinAgain = h("input", { id: "f-pin-again", type: "password", autocomplete: "new-password", maxlength: 128, required: true });
+
   const save = h("button", { type: "submit", class: "btn primary" }, editing ? "Save changes" : "Save card");
   const cancel = h("button", { type: "button", class: "btn" }, "Cancel");
   cancel.addEventListener("click", () => {
@@ -688,9 +719,15 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
       { class: "field" },
       h("label", { for: "f-code" }, "Member number (13 digits)"),
       h("div", { class: "row" }, code, gen),
-      h("p", { class: "hint", id: "code-hint" }, "This is the barcode. Anyone who has this number can open the card, so keep it private."),
+      h("p", { class: "hint", id: "code-hint" }, "This is the barcode. You'll use it with your PIN to open the card."),
       codeErr,
     ),
+    ...(opts.mode === "public"
+      ? [
+          field("pin", "Choose a PIN", pin, NEW_PIN_HINT),
+          h("div", { class: "field" }, h("label", { for: "f-pin-again" }, "PIN again"), pinAgain),
+        ]
+      : []),
     h("div", { class: "actions" }, save, cancel),
     status,
   );
@@ -700,7 +737,8 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
     void busy(save, async () => {
       for (const id of Object.keys(errors)) setFieldError(id, "");
       const check = validateFields(current() as unknown as Record<string, unknown>, localToday());
-      if (!check.ok) return showErrors(check.errors);
+      const pinProblem = opts.mode === "public" ? newPinProblem(pin.value, pinAgain.value) : "";
+      if (!check.ok || pinProblem) return showErrors({ ...(check.ok ? {} : check.errors), ...(pinProblem ? { pin: pinProblem } : {}) });
       setStatus(status, "Saving…");
       const navAt = nav;
       const epoch = sessionEpoch;
@@ -708,7 +746,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
         let photoB64: string | null | undefined = undefined;
         if (!editing || photoChanged) photoB64 = sourceImg ? await canvasToJpegBase64(cropToCanvas(sourceImg, crop, cropCanvas)) : null;
         if (opts.mode === "public") {
-          const res = await api.create(check.fields, photoB64 ?? null);
+          const res = await api.create(check.fields, photoB64 ?? null, pin.value);
           setDraft(undefined);
           if (epoch !== sessionEpoch) return; // someone signed in or out meanwhile: leave their session alone
           setToken(res.token);
@@ -801,7 +839,7 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
   const redraw = () => preview.draw(fields, img, eurion);
   const exp = expiresOn(parseYmd(card.registered)!, parseYmd(card.renewed));
   const notice = justSaved
-    ? h("p", { class: "notice", id: "saved-note" }, `Card saved. Write down your member number, ${card.code}: you'll need it to open the card again.`)
+    ? h("p", { class: "notice", id: "saved-note" }, `Card saved. Write down your member number, ${card.code}, and remember your PIN: you'll need both to open the card again.`)
     : null;
   const heading = h("h1", {}, `${card.full_name}'s card`);
   if (notice) heading.setAttribute("aria-describedby", "saved-note");
@@ -841,7 +879,8 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
             h("dt", {}, "Expires"),
             h("dd", {}, formatYmd(exp)),
           ),
-          h("p", { class: "hint" }, "To change anything on this card, ask the Founder's office. Keep your member number private: anyone who has it can open this card."),
+          h("p", { class: "hint" }, "To change anything on this card, ask the Founder's office. Keep your PIN private."),
+          changePinPanel({ summary: "Change your PIN", min: 8, hint: NEW_PIN_HINT, change: api.changeMyPin }),
         ),
       ),
     ),
@@ -979,6 +1018,19 @@ async function renderMaster(message = ""): Promise<void> {
         }
       }),
     );
+    const reset = h("button", { type: "button", class: "btn small" }, "Reset PIN");
+    reset.addEventListener("click", () =>
+      busy(reset, async () => {
+        if (!confirm(`Reset the PIN on ${c.full_name}'s card (${c.code})? They're signed out, and whoever signs in next with this number chooses the new PIN.`)) return;
+        const epoch = sessionEpoch;
+        try {
+          await api.resetPin(c.code);
+          if (listEl.isConnected) setStatus(itemStatus, "PIN reset. Ask them to sign in now and choose a new one.");
+        } catch (e) {
+          if (listEl.isConnected) handleMasterError(e, itemStatus, epoch);
+        }
+      }),
+    );
     const li = h(
       "li",
       { class: "card-item" },
@@ -989,7 +1041,7 @@ async function renderMaster(message = ""): Promise<void> {
         h("p", { class: "name" }, c.full_name),
         h("p", { class: "hint" }, h("span", { class: "mono" }, c.code), ` · ${rankOf(c.rank).title} · expires ${formatYmd(exp)}`),
       ),
-      h("div", { class: "actions" }, edit, downloadButtons(() => fields, () => photoFor(c), itemStatus), del),
+      h("div", { class: "actions" }, edit, downloadButtons(() => fields, () => photoFor(c), itemStatus), reset, del),
       itemStatus,
     );
     const item: MasterItem = { li, card: c, drawn: false, preview };
@@ -1145,7 +1197,7 @@ async function renderMaster(message = ""): Promise<void> {
       ),
       listEl,
       h("details", { class: "panel ranks-panel", open: true }, h("summary", {}, "Ranks"), rankGrid),
-      pinPanel(),
+      changePinPanel({ summary: "Change the master PIN", min: 12, hint: "At least 12 characters. Mixing letters, numbers and dashes is good.", change: api.changePin }),
     ),
   );
   // After show(): it runs the previous view's cleanup, then this view's is set for when it's left.
@@ -1166,17 +1218,24 @@ async function renderMaster(message = ""): Promise<void> {
   await load();
 }
 
-function pinPanel(): HTMLElement {
+const NEW_PIN_HINT = "At least 8 characters. Letters, numbers and dashes are all fine.";
+
+function newPinProblem(pin: string, again: string): string {
+  if (pin.length < 8) return "The PIN needs at least 8 characters.";
+  return pin === again ? "" : "The two PINs don't match.";
+}
+
+function changePinPanel(o: { summary: string; min: number; hint: string; change: (current: string, next: string) => Promise<{ token: string }> }): HTMLElement {
   const status = statusLine();
   const current = h("input", { id: "pin-current", type: "password", autocomplete: "current-password", maxlength: 128, required: true });
-  const next = h("input", { id: "pin-next", type: "password", autocomplete: "new-password", minlength: 12, maxlength: 128, required: true, "aria-describedby": "pin-next-hint" });
+  const next = h("input", { id: "pin-next", type: "password", autocomplete: "new-password", minlength: o.min, maxlength: 128, required: true, "aria-describedby": "pin-next-hint" });
   const again = h("input", { id: "pin-again", type: "password", autocomplete: "new-password", maxlength: 128, required: true });
   const submit = h("button", { type: "submit", class: "btn primary" }, "Change PIN");
   const form = h(
     "form",
     { novalidate: true },
     h("div", { class: "field" }, h("label", { for: "pin-current" }, "Current PIN"), current),
-    h("div", { class: "field" }, h("label", { for: "pin-next" }, "New PIN"), next, h("p", { class: "hint", id: "pin-next-hint" }, "At least 12 characters. Mixing letters, numbers and dashes is good.")),
+    h("div", { class: "field" }, h("label", { for: "pin-next" }, "New PIN"), next, h("p", { class: "hint", id: "pin-next-hint" }, o.hint)),
     h("div", { class: "field" }, h("label", { for: "pin-again" }, "New PIN again"), again),
     h("div", { class: "actions" }, submit),
     status,
@@ -1184,12 +1243,12 @@ function pinPanel(): HTMLElement {
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
     void busy(submit, async () => {
-      if (next.value.length < 12) return setStatus(status, "The new PIN needs at least 12 characters.", "error");
+      if (next.value.length < o.min) return setStatus(status, `The new PIN needs at least ${o.min} characters.`, "error");
       if (next.value !== again.value) return setStatus(status, "The two new PINs don't match.", "error");
       const epoch = sessionEpoch;
       try {
-        const { token } = await api.changePin(current.value, next.value);
-        // Signed out meanwhile: never hand a master token to whoever is at the device now.
+        const { token } = await o.change(current.value, next.value);
+        // Signed out meanwhile: never hand this sign-in to whoever is at the device now.
         if (epoch !== sessionEpoch) return;
         setToken(token);
         form.reset();
@@ -1201,7 +1260,7 @@ function pinPanel(): HTMLElement {
       }
     });
   });
-  return h("details", { class: "panel pin-panel" }, h("summary", {}, "Change the master PIN"), form);
+  return h("details", { class: "panel pin-panel" }, h("summary", {}, o.summary), form);
 }
 
 // ---------- start ----------

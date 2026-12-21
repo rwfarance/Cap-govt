@@ -146,8 +146,8 @@ describe("PDF writer", () => {
 
 describe("auth", () => {
   it("signs and checks tokens, refusing tampered or expired ones", async () => {
-    const t = await signToken({ role: "member", code: "5550100200300" }, "k1", Date.UTC(2026, 11, 21));
-    expect(await verifyToken(t, "k1", Date.UTC(2026, 11, 21, 1))).toEqual({ role: "member", code: "5550100200300" });
+    const t = await signToken({ role: "member", id: "abc123", tag: "t1" }, "k1", Date.UTC(2026, 11, 21));
+    expect(await verifyToken(t, "k1", Date.UTC(2026, 11, 21, 1))).toEqual({ role: "member", id: "abc123", tag: "t1" });
     expect(await verifyToken(t, "k2", Date.UTC(2026, 11, 21, 1))).toBeNull();
     expect(await verifyToken(t, "k1", Date.UTC(2026, 11, 23))).toBeNull();
     const [v, , sig] = t.split(".");

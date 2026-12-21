@@ -61,14 +61,18 @@ export interface CardList {
   rank_counts: Record<string, number>;
 }
 
-export type LoginResult = { needPin: true } | { role: "master"; token: string } | { role: "member"; token: string; card: CardRecord };
+export type LoginResult = { needPin: true } | { needNewPin: true } | { role: "master"; token: string } | { role: "member"; token: string; card: CardRecord };
 
 export const api = {
   login: (code: string, pin?: string) => call<LoginResult>("POST", "/api/login", pin ? { code, pin } : { code }),
+  /** Signs in to a card that has no PIN yet, choosing one. */
+  loginNewPin: (code: string, newPin: string) => call<LoginResult>("POST", "/api/login", { code, newPin }),
   me: () => call<{ role: "master" } | { role: "member"; card: CardRecord }>("GET", "/api/me"),
   myPhoto: () => call<{ photo: string | null }>("GET", "/api/me/photo"),
-  create: (fields: CardFields, photo: string | null) =>
-    call<{ role: "member"; token: string; card: CardRecord }>("POST", "/api/cards", { ...fields, photo }),
+  create: (fields: CardFields, photo: string | null, pin: string) =>
+    call<{ role: "member"; token: string; card: CardRecord }>("POST", "/api/cards", { ...fields, photo, pin }),
+  changeMyPin: (current: string, next: string) => call<{ token: string }>("POST", "/api/me/pin", { current, next }),
+  resetPin: (code: string) => call<{ reset: string }>("POST", "/api/admin/reset-pin", { code }),
   allCards: (q = "", rank = "") => call<CardList>("POST", "/api/admin/cards", { q, rank }),
   lookup: (codes: string[]) => call<{ cards: CardRecord[] }>("POST", "/api/admin/lookup", { codes }),
   photoOf: (code: string) => call<{ photo: string | null }>("POST", "/api/admin/photo", { code }),

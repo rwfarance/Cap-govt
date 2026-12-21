@@ -28,12 +28,13 @@ async function hmacKey(secret: string): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 }
 
-/** Who a token signs in: the holder of one card, or the master. */
-export type Session = { role: "member"; code: string } | { role: "master"; pinVer: number };
+/** Who a token signs in: the holder of one card (with the PIN `tag` names), or the master. */
+export type Session = { role: "member"; id: string; tag: string } | { role: "master"; pinVer: number };
 
 interface TokenBody {
   r: "m" | "a";
-  c?: string;
+  i?: string;
+  t?: string;
   v?: number;
   exp: number; // unix seconds
 }
@@ -46,13 +47,13 @@ export async function signToken(session: Session, secret: string, nowMs = Date.n
   const body: TokenBody =
     session.role === "master"
       ? { r: "a", v: session.pinVer, exp: Math.floor(nowMs / 1000) + ttl }
-      : { r: "m", c: session.code, exp: Math.floor(nowMs / 1000) + ttl };
+      : { r: "m", i: session.id, t: session.tag, exp: Math.floor(nowMs / 1000) + ttl };
   const payload = b64url(enc.encode(JSON.stringify(body)));
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(secret), enc.encode(`v1.${payload}`)));
   return `v1.${payload}.${b64url(sig)}`;
 }
 
-/** Checks the signature and expiry; the caller still checks the PIN version or that the card exists. */
+/** Checks the signature and expiry; the caller still checks the PIN version, or that the card and its PIN are unchanged. */
 export async function verifyToken(token: string, secret: string, nowMs = Date.now()): Promise<Session | null> {
   const parts = token.split(".");
   if (parts.length !== 3 || parts[0] !== "v1") return null;
@@ -72,7 +73,7 @@ export async function verifyToken(token: string, secret: string, nowMs = Date.no
   }
   if (typeof body.exp !== "number" || body.exp * 1000 <= nowMs) return null;
   if (body.r === "a" && typeof body.v === "number") return { role: "master", pinVer: body.v };
-  if (body.r === "m" && typeof body.c === "string" && /^\d{13}$/.test(body.c)) return { role: "member", code: body.c };
+  if (body.r === "m" && typeof body.i === "string" && body.i && typeof body.t === "string" && body.t) return { role: "member", id: body.i, tag: body.t };
   return null;
 }
 
@@ -83,6 +84,8 @@ export async function verifyToken(token: string, secret: string, nowMs = Date.no
 export const PIN_ITERATIONS = 5000;
 export const PIN_MIN_LENGTH = 12;
 export const PIN_MAX_LENGTH = 128;
+/** Members' own PINs. Shorter than the master's: wrong tries are also limited per card. */
+export const MEMBER_PIN_MIN_LENGTH = 8;
 
 async function pbkdf2(pin: string, salt: Uint8Array<ArrayBuffer>, iterations: number): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey("raw", enc.encode(pin), "PBKDF2", false, ["deriveBits"]);

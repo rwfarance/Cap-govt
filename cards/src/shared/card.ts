@@ -31,7 +31,7 @@ export const PHOTO_MAX_BYTES = 250_000;
 export const PHOTO_ASPECT = 46.0512 / 59.04;
 export const PHOTO_PX = { w: 624, h: 800 } as const;
 
-export type FieldErrors = Partial<Record<keyof CardFields | "photo", string>>;
+export type FieldErrors = Partial<Record<keyof CardFields | "photo" | "pin", string>>;
 
 /**
  * Normalises a name for printing: Unicode NFC (so a decomposed "e + accent" becomes "é", which the
