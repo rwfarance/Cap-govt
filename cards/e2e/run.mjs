@@ -1,0 +1,288 @@
+// End-to-end test of the card site in Chromium (Playwright), against `npm run dev` or the live site.
+//
+//   BASE_URL=http://127.0.0.1:8787 ADMIN_CODE=... PIN=... node e2e/run.mjs
+//
+// On the live site add SKIP_PIN_CHANGE=1, so a failed run can never leave the PIN changed.
+//
+// Covers: designing and saving a card, the duplicate-number error, opening a card by number,
+// both Letter PDFs, the master login (wrong PIN, right PIN), editing, "download all", deleting,
+// and changing the PIN (and back). Downloads and screenshots go to e2e/out/; then run
+// `python3 e2e/check_pdf.py e2e/out` to measure each PDF and decode its barcode.
+
+import { createRequire } from "node:module";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { deflateSync } from "node:zlib";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// Playwright is preinstalled globally in the dev container; require() finds it there (and in node_modules).
+const { chromium, devices } = createRequire(import.meta.url)("playwright");
+
+const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8787";
+const ADMIN_CODE = process.env.ADMIN_CODE;
+const PIN = process.env.PIN;
+if (!ADMIN_CODE || !PIN) throw new Error("Set ADMIN_CODE and PIN");
+const OUT = join(dirname(fileURLToPath(import.meta.url)), "out");
+mkdirSync(OUT, { recursive: true });
+
+const results = [];
+function check(name, ok, detail = "") {
+  results.push({ name, ok, detail });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
+}
+
+/** A 600 x 800 test portrait: a PNG with a face-like pattern, made without any image library. */
+function testPhoto() {
+  const w = 600, h = 800;
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 3 + 1)] = 0;
+    for (let x = 0; x < w; x++) {
+      const head = (x - 300) ** 2 / 150 ** 2 + (y - 320) ** 2 / 190 ** 2 < 1;
+      const body = y > 520 && Math.abs(x - 300) < 80 + (y - 520) * 0.9;
+      const [r, g, b] = head ? [226, 186, 160] : body ? [40, 60, 110] : [120 + y / 10, 150, 170];
+      const o = y * (w * 3 + 1) + 1 + x * 3;
+      raw[o] = r; raw[o + 1] = g; raw[o + 2] = b;
+    }
+  }
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const c = Buffer.alloc(4); c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+  const file = join(OUT, "test-photo.png");
+  writeFileSync(file, png);
+  return file;
+}
+
+function randomCode() {
+  let s = "";
+  while (s.length < 13) s += Math.floor(Math.random() * 10);
+  return s;
+}
+
+async function download(page, buttonName, file) {
+  const [dl] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: buttonName }).first().click()]);
+  await dl.saveAs(join(OUT, file));
+  return dl.suggestedFilename();
+}
+
+const proxy = process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY, bypass: "127.0.0.1,localhost" } : undefined;
+const browser = await chromium.launch(proxy ? { proxy } : {});
+const errors = [];
+const watch = (page) => {
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  // Expected 4xx answers (wrong PIN, taken number…) show up as "Failed to load resource"; those aren't page errors.
+  page.on("console", (m) => m.type() === "error" && !/fonts\.g|Failed to load resource/.test(m.text()) && errors.push(`console: ${m.text()}`));
+};
+
+try {
+  const photo = testPhoto();
+  const code = randomCode();
+  const name = "Ada Test Member";
+
+  // ---- A. Design and save a card (public) ----
+  const ctxA = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true, deviceScaleFactor: 1 });
+  const a = await ctxA.newPage();
+  watch(a);
+  await a.goto(BASE);
+  check("home loads", (await a.getByRole("heading", { level: 1 }).textContent()) === "CAP member cards");
+  await a.getByRole("button", { name: "Design a card" }).click();
+  await a.getByLabel("Photo").setInputFiles(photo);
+  await a.getByLabel("Full name").fill(name);
+  await a.getByLabel("Rank", { exact: true }).selectOption("governor");
+  await a.getByLabel("Date of birth").fill("2012-05-17");
+  await a.getByLabel("Registration date").fill("2026-11-11");
+  await a.getByLabel("Renewed on (optional)").fill("2027-05-11");
+  check("expiry follows renewal", (await a.locator("#expires-note").textContent()).includes("Nov 11, 2027"));
+  await a.getByLabel("Member number (13 digits)").fill(code);
+  await a.getByLabel("Zoom").fill("1.3");
+  await a.getByLabel("Show the EURion pattern").check();
+  await a.waitForTimeout(400);
+  await a.screenshot({ path: join(OUT, "designer.png"), fullPage: true });
+  await a.getByRole("button", { name: "Save card" }).click();
+  await a.getByRole("heading", { name: `${name}'s card` }).waitFor();
+  check("saved card opens", true);
+  await a.waitForTimeout(400);
+  await a.screenshot({ path: join(OUT, "my-card.png"), fullPage: true });
+  check("card creator gets no download buttons", (await a.getByRole("button", { name: /Letter PDF|Download/ }).count()) === 0);
+
+  // ---- B. Same number again is refused ----
+  await a.getByRole("button", { name: "Sign out" }).click();
+  await a.getByRole("button", { name: "Design a card" }).click();
+  await a.getByLabel("Full name").fill("Copy Cat");
+  await a.getByLabel("Date of birth").fill("2011-01-01");
+  await a.getByLabel("Member number (13 digits)").fill(code);
+  await a.getByRole("button", { name: "Save card" }).click();
+  await a.locator("#code-error").waitFor({ state: "visible" });
+  check("duplicate number refused", (await a.locator("#code-error").textContent()).includes("already taken"));
+  await a.getByLabel("Member number (13 digits)").fill(ADMIN_CODE);
+  await a.getByRole("button", { name: "Save card" }).click();
+  await a.waitForTimeout(500);
+  check("master number can't be claimed", (await a.locator("#code-error").textContent()).includes("already taken"));
+
+  // ---- C. Open a card by its number in a fresh session ----
+  const ctxC = await browser.newContext({ ...devices["iPhone 13"], acceptDownloads: true });
+  const c = await ctxC.newPage();
+  watch(c);
+  await c.goto(BASE);
+  await c.screenshot({ path: join(OUT, "phone-home.png"), fullPage: true });
+  await c.getByLabel("Your 13-digit member number").fill("1111111111111");
+  await c.getByRole("button", { name: "Open" }).click();
+  await c.getByText("No card has that number").waitFor();
+  check("unknown number refused", true);
+  await c.getByLabel("Your 13-digit member number").fill(code.replace(/(\d{4})(\d{4})/, "$1 $2 "));
+  await c.getByRole("button", { name: "Open" }).click();
+  await c.getByRole("heading", { name: `${name}'s card` }).waitFor();
+  check("member opens own card (spaces allowed)", true);
+  await c.waitForTimeout(500);
+  await c.screenshot({ path: join(OUT, "phone-card.png"), fullPage: true });
+  check("member gets no download buttons", (await c.getByRole("button", { name: /Letter PDF|Download/ }).count()) === 0);
+  const expected = {};
+
+  // ---- D. Master: wrong PIN, right PIN, list, edit, download all, delete ----
+  const ctxD = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
+  const d = await ctxD.newPage();
+  watch(d);
+  d.on("dialog", (dlg) => dlg.accept());
+  await d.goto(BASE);
+  await d.getByLabel("Your 13-digit member number").fill(ADMIN_CODE);
+  await d.getByRole("button", { name: "Open" }).click();
+  await d.getByLabel("Master PIN").waitFor();
+  check("master number asks for PIN", true);
+  await d.getByLabel("Master PIN").fill("wrong-pin-000000");
+  await d.getByRole("button", { name: "Open" }).click();
+  await d.getByText("That PIN isn't right").waitFor();
+  check("wrong PIN refused", true);
+  await d.getByLabel("Master PIN").fill(PIN);
+  await d.getByRole("button", { name: "Open" }).click();
+  await d.getByRole("heading", { name: "All cards" }).waitFor();
+  const cardsList = d.getByRole("list", { name: "All cards" });
+  await cardsList.getByRole("listitem").filter({ hasText: code }).waitFor();
+  check("master sees all cards", (await cardsList.getByRole("listitem").count()) >= 1, `${await cardsList.getByRole("listitem").count()} cards`);
+  check("rank overview shows 12 ranks", (await d.getByRole("list", { name: "Ranks" }).getByRole("listitem").count()) === 12);
+  await d.waitForTimeout(600);
+  await d.screenshot({ path: join(OUT, "master.png"), fullPage: true });
+
+  // Only the master downloads: one card, both versions.
+  {
+    const it = cardsList.getByRole("listitem").filter({ hasText: code });
+    const names = [];
+    for (const [label, file] of [["Letter PDF, with EURion", "member-eurion.pdf"], ["Letter PDF, no EURion", "member-plain.pdf"]]) {
+      const [dl] = await Promise.all([d.waitForEvent("download"), it.getByRole("button", { name: label }).click()]);
+      await dl.saveAs(join(OUT, file));
+      names.push(dl.suggestedFilename());
+      expected[file] = code;
+    }
+    check("master downloads one card", names[0] === `CAP-card-${code}-eurion.pdf` && names[1] === `CAP-card-${code}.pdf`, names.join(", "));
+  }
+
+  // Edit: change rank and renewal.
+  const item = cardsList.getByRole("listitem").filter({ hasText: code });
+  await item.getByRole("button", { name: "Edit" }).click();
+  await d.getByRole("heading", { name: `Edit ${name}'s card` }).waitFor();
+  await d.getByLabel("Rank", { exact: true }).selectOption("treasurer");
+  await d.getByLabel("Renewed on (optional)").fill("");
+  await d.getByRole("button", { name: "Save changes" }).click();
+  await d.getByText(`Saved ${name}'s card.`).waitFor();
+  check("master edits a card", (await cardsList.getByRole("listitem").filter({ hasText: code }).textContent()).includes("Treasurer"));
+  check("expiry back to registration + 6 months", (await cardsList.getByRole("listitem").filter({ hasText: code }).textContent()).includes("May 11, 2027"));
+
+  // Master creates the Founder card with the master number.
+  const founderExists = (await cardsList.getByRole("listitem").filter({ hasText: ADMIN_CODE }).count()) > 0;
+  if (!founderExists) {
+    await d.getByRole("button", { name: "New card" }).click();
+    await d.getByRole("heading", { name: "New card" }).waitFor();
+    await d.getByLabel("Photo").setInputFiles(photo);
+    await d.getByLabel("Full name").fill("Founder Test");
+    await d.getByLabel("Rank", { exact: true }).selectOption("founder");
+    await d.getByLabel("Date of birth").fill("2012-03-08");
+    await d.getByLabel("Registration date").fill("2026-11-11");
+    await d.getByLabel("Renewed on (optional)").fill("2027-11-11");
+    await d.getByLabel("Member number (13 digits)").fill(ADMIN_CODE);
+    await d.getByRole("button", { name: "Save card" }).click();
+    await d.getByText("Saved Founder Test's card.").waitFor();
+  }
+  check("master can use the master number for a card", (await cardsList.getByRole("listitem").filter({ hasText: ADMIN_CODE }).count()) === 1);
+  await d.getByLabel("Search").fill(ADMIN_CODE.slice(0, 6));
+  {
+    const founderItem = cardsList.getByRole("listitem").filter({ hasText: ADMIN_CODE });
+    const [dl] = await Promise.all([d.waitForEvent("download"), founderItem.getByRole("button", { name: "Letter PDF, with EURion" }).click()]);
+    await dl.saveAs(join(OUT, "founder-eurion.pdf"));
+  }
+  expected["founder-eurion.pdf"] = ADMIN_CODE;
+  await d.getByLabel("Search").fill("");
+
+  const allName = await download(d, "Download all, with EURion", "all-eurion.pdf");
+  check("download all", /^CAP-cards-\d+-eurion\.pdf$/.test(allName), allName);
+  await download(d, "Download all, no EURion", "all-plain.pdf");
+
+  // Delete the test card.
+  await cardsList.getByRole("listitem").filter({ hasText: code }).getByRole("button", { name: "Delete" }).click();
+  await d.getByText(`Deleted ${name}'s card.`).waitFor();
+  check("master deletes a card", (await cardsList.getByRole("listitem").filter({ hasText: code }).count()) === 0);
+
+  // The member's session for the deleted card stops working.
+  await c.reload();
+  await c.getByRole("heading", { name: "CAP member cards" }).waitFor();
+  check("deleted card's session ends", true);
+
+  // ---- E. Change the PIN and back (skipped on the live site: SKIP_PIN_CHANGE=1) ----
+  if (process.env.SKIP_PIN_CHANGE !== "1") {
+  const temp = `temporary-pin-${Date.now()}`;
+  await d.getByText("Change the master PIN").click();
+  await d.getByLabel("Current PIN").fill(PIN);
+  await d.getByLabel("New PIN", { exact: true }).fill(temp);
+  await d.getByLabel("New PIN again").fill(temp);
+  await d.getByRole("button", { name: "Change PIN" }).click();
+  await d.getByText("PIN changed").waitFor();
+  const ctxE = await browser.newContext();
+  const e = await ctxE.newPage();
+  await e.goto(BASE);
+  await e.getByLabel("Your 13-digit member number").fill(ADMIN_CODE);
+  await e.getByRole("button", { name: "Open" }).click();
+  await e.getByLabel("Master PIN").fill(PIN);
+  await e.getByRole("button", { name: "Open" }).click();
+  await e.getByText("That PIN isn't right").waitFor();
+  await e.getByLabel("Master PIN").fill(temp);
+  await e.getByRole("button", { name: "Open" }).click();
+  await e.getByRole("heading", { name: "All cards" }).waitFor();
+  check("new PIN works, old PIN doesn't", true);
+  await e.getByText("Change the master PIN").click();
+  await e.getByLabel("Current PIN").fill(temp);
+  await e.getByLabel("New PIN", { exact: true }).fill(PIN);
+  await e.getByLabel("New PIN again").fill(PIN);
+  await e.getByRole("button", { name: "Change PIN" }).click();
+  await e.getByText("PIN changed").waitFor();
+  // The first master tab used an older PIN version, so it is signed out on its next request.
+  await d.reload();
+  await d.getByRole("heading", { name: "CAP member cards" }).waitFor();
+  check("PIN change signs out older master sessions", true);
+  await ctxE.close();
+  }
+
+  writeFileSync(join(OUT, "expected.json"), JSON.stringify(expected, null, 2));
+  check("no page errors", errors.length === 0, errors.join(" | "));
+} catch (err) {
+  check("e2e run", false, err instanceof Error ? err.message.split("\n")[0] : String(err));
+} finally {
+  await browser.close();
+}
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
+process.exit(failed.length ? 1 : 0);

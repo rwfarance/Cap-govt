@@ -7,6 +7,8 @@ This project moves the Base44 app `cap-govt.base44.app` to Cloudflare without it
 
 The full migration plan (phases, owners, risks) is in [`docs/PLAN.md`](docs/PLAN.md).
 
+**Also in this repository:** [`cards/`](cards/README.md), the member-card designer at `cards.capgov.workers.dev`. It is a separate Worker with its own D1 database. It designs CAP cards, opens them by member number, and gives the master login print-ready Letter PDFs with and without the EURion pattern.
+
 ## Status
 
 | Phase | State |

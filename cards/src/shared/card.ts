@@ -1,0 +1,124 @@
+// A member card's fields, their rules, and the values printed on the card.
+
+import { ageOn, compareYmd, expiresOn, formatYmd, parseYmd, type Ymd } from "./dates";
+import { isWinAnsi } from "./metrics";
+import { RANK_KEYS, rankOf, type Rank } from "./ranks";
+
+export interface CardFields {
+  code: string; // 13 digits
+  full_name: string;
+  rank: string; // a key of RANKS
+  dob: string; // YYYY-MM-DD
+  registered: string; // YYYY-MM-DD, printed as ISSUED
+  renewed: string | null; // YYYY-MM-DD or null
+}
+
+export interface CardRecord extends CardFields {
+  has_photo: boolean;
+  created: number;
+  updated: number;
+}
+
+export const CODE_RE = /^\d{13}$/;
+export const NAME_MAX = 60;
+export const PHOTO_MAX_BYTES = 1_000_000;
+/** The photo frame on the card is 46.0512 x 59.04 pt; uploads are cropped to this ratio. */
+export const PHOTO_ASPECT = 46.0512 / 59.04;
+export const PHOTO_PX = { w: 624, h: 800 } as const;
+
+export type FieldErrors = Partial<Record<keyof CardFields | "photo", string>>;
+
+/** Collapses runs of spaces and trims. */
+export function cleanName(name: string): string {
+  return name.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Checks and normalises card fields. `today` bounds the date of birth.
+ * Returns the cleaned fields, or the error message for each bad field.
+ */
+export function validateFields(
+  input: Record<string, unknown>,
+  today: Ymd,
+): { ok: true; fields: CardFields } | { ok: false; errors: FieldErrors } {
+  const errors: FieldErrors = {};
+  const code = typeof input.code === "string" ? input.code.trim() : "";
+  if (!CODE_RE.test(code)) errors.code = "Enter exactly 13 digits.";
+
+  const full_name = typeof input.full_name === "string" ? cleanName(input.full_name) : "";
+  if (!full_name) errors.full_name = "Enter the name to print on the card.";
+  else if (full_name.length > NAME_MAX) errors.full_name = `Keep the name to ${NAME_MAX} characters.`;
+  else if (!isWinAnsi(full_name)) errors.full_name = "Use Latin letters (accents are fine); emoji and other scripts can't be printed.";
+
+  const rank = typeof input.rank === "string" ? input.rank : "";
+  if (!RANK_KEYS.includes(rank)) errors.rank = "Choose a rank.";
+
+  const dob = parseYmd(input.dob);
+  if (!dob) errors.dob = "Enter a date of birth.";
+  else if (dob.y < 1900) errors.dob = "Enter a date after 1900.";
+  else if (compareYmd(dob, addDay(today)) > 0) errors.dob = "The date of birth can't be in the future.";
+
+  const registered = parseYmd(input.registered);
+  if (!registered) errors.registered = "Enter the registration date.";
+  else if (registered.y < 1900 || registered.y > 2100) errors.registered = "Enter a date between 1900 and 2100.";
+  else if (dob && compareYmd(registered, dob) < 0) errors.registered = "Registration can't be before the date of birth.";
+
+  let renewed: Ymd | null = null;
+  if (input.renewed !== undefined && input.renewed !== null && input.renewed !== "") {
+    renewed = parseYmd(input.renewed);
+    if (!renewed) errors.renewed = "Enter a valid renewal date or leave it empty.";
+    else if (renewed.y > 2100) errors.renewed = "Enter a date before 2100.";
+    else if (registered && compareYmd(renewed, registered) < 0) errors.renewed = "Renewal can't be before registration.";
+  }
+
+  if (Object.keys(errors).length) return { ok: false, errors };
+  return {
+    ok: true,
+    fields: {
+      code,
+      full_name,
+      rank,
+      dob: input.dob as string,
+      registered: input.registered as string,
+      renewed: renewed ? (input.renewed as string) : null,
+    },
+  };
+}
+
+// The Worker checks dates in UTC; a browser east of UTC can be a day ahead.
+function addDay(v: Ymd): Ymd {
+  const t = new Date(Date.UTC(v.y, v.m - 1, v.d + 1));
+  return { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate() };
+}
+
+/** The text printed on the card, worked out for `today`. */
+export interface CardFace {
+  code: string;
+  name: string;
+  rank: Rank;
+  dob: string;
+  age: string;
+  issued: string;
+  expires: string;
+}
+
+export function cardFace(f: CardFields, today: Ymd): CardFace {
+  const dob = parseYmd(f.dob);
+  const registered = parseYmd(f.registered);
+  const renewed = parseYmd(f.renewed);
+  const age = dob ? ageOn(dob, today) : NaN;
+  return {
+    code: f.code,
+    name: f.full_name,
+    rank: rankOf(f.rank),
+    dob: dob ? formatYmd(dob) : "",
+    age: Number.isFinite(age) && age >= 0 ? `${age} ${age === 1 ? "year" : "years"}` : "",
+    issued: registered ? formatYmd(registered) : "",
+    expires: registered ? formatYmd(expiresOn(registered, renewed)) : "",
+  };
+}
+
+/** True when the bytes start like a JPEG file. */
+export function isJpeg(bytes: Uint8Array): boolean {
+  return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+}

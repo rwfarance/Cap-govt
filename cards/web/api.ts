@@ -1,0 +1,71 @@
+// Calls to the Worker's JSON API. The sign-in token lives in sessionStorage, so closing the tab signs out.
+
+import type { CardFields, CardRecord, FieldErrors } from "../src/shared/card";
+
+const TOKEN_KEY = "cap-cards-token";
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly fields: FieldErrors = {},
+  ) {
+    super(message);
+  }
+}
+
+export function getToken(): string | null {
+  try {
+    return sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setToken(token: string | null): void {
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+    else sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* private mode: the token just isn't kept */
+  }
+}
+
+async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {};
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  let res: Response;
+  try {
+    res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch {
+    throw new ApiError(0, "Can't reach the card office. Check your connection and try again.");
+  }
+  let data: Record<string, unknown> = {};
+  try {
+    data = (await res.json()) as Record<string, unknown>;
+  } catch {
+    /* empty or non-JSON body */
+  }
+  if (!res.ok) {
+    throw new ApiError(res.status, typeof data.error === "string" ? data.error : "Something went wrong.", (data.fields as FieldErrors) ?? {});
+  }
+  return data as T;
+}
+
+export type LoginResult = { needPin: true } | { role: "master"; token: string } | { role: "member"; token: string; card: CardRecord };
+
+export const api = {
+  login: (code: string, pin?: string) => call<LoginResult>("POST", "/api/login", pin ? { code, pin } : { code }),
+  me: () => call<{ role: "master" } | { role: "member"; card: CardRecord }>("GET", "/api/me"),
+  myPhoto: () => call<{ photo: string | null }>("GET", "/api/me/photo"),
+  create: (fields: CardFields, photo: string | null) =>
+    call<{ role: "member"; token: string; card: CardRecord }>("POST", "/api/cards", { ...fields, photo }),
+  allCards: () => call<{ cards: CardRecord[] }>("GET", "/api/admin/cards"),
+  photoOf: (code: string) => call<{ photo: string | null }>("POST", "/api/admin/photo", { code }),
+  save: (originalCode: string | null, fields: CardFields, photo: string | null | undefined) =>
+    call<{ card: CardRecord }>("POST", "/api/admin/save", { ...fields, original_code: originalCode, photo }),
+  remove: (code: string) => call<{ deleted: string }>("POST", "/api/admin/delete", { code }),
+  changePin: (current: string, next: string) => call<{ token: string }>("POST", "/api/admin/pin", { current, next }),
+};

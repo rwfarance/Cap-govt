@@ -1,0 +1,23 @@
+{
+  "name": "cap-cards",
+  "private": true,
+  "type": "module",
+  "description": "CAP member card designer served at cards.capgov.workers.dev",
+  "scripts": {
+    "build:web": "node scripts/build-web.mjs",
+    "dev": "npm run build:web && wrangler dev",
+    "bundle": "npm run build:web && wrangler deploy --dry-run --outdir dist",
+    "deploy": "npm run build:web && wrangler deploy",
+    "typecheck": "npm run build:web && tsc --noEmit && tsc --noEmit -p web",
+    "test": "npm run build:web && vitest run",
+    "e2e": "node e2e/run.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.0",
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.176.0"
+  }
+}

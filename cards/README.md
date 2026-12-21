@@ -1,0 +1,144 @@
+# CAP Cards: `cards.capgov.workers.dev`
+
+A card designer for Cap Government member cards. One Cloudflare Worker serves the page and a small JSON API backed by D1. Everything fits the Workers **Free** plan.
+
+## What it does
+
+| Who | How they get in | What they can do |
+|---|---|---|
+| Anyone | "Design a card" | Make a card: photo, full name, rank, date of birth, registration date, optional renewal date, 13-digit member number. Saving signs them in to that card. |
+| A member | Their 13-digit member number | See their own card (view only). |
+| The master | The master member number, then the PIN | See every card, search and filter by rank, edit, delete, change the PIN, and **download PDFs**. |
+
+Only the master can download PDFs.
+
+### The card
+
+- **Layout:** copied from the example print sheet (`CAP-member-card-print-letter.pdf`, made with ReportLab). It uses the same coordinates, colours and Helvetica, Helvetica-Bold and Courier-Bold.
+- **Barcode:** the member number in Code 128 (Start C, digit pairs, Code B for an odd last digit). Any phone or USB scanner reads it.
+- **Expiry:** 6 months after "Renewed on", or 6 months after registration if the card was never renewed. Day-of-month is clamped, so Aug 31 becomes Feb 28 or 29.
+- **Age:** worked out on the day the card is shown or printed.
+- **Ranks:** the app's 12 ranks, Founder · Tier I to Resident · Tier XII, with the app's dot colours.
+
+### PDFs (master only)
+
+- **Single card:** a Letter page with the card at exactly 3.375 × 2.125 in (CR80), centred 1.5 in from the top, with crop marks.
+- **Download all:** 8 cards per Letter page (2 × 4), with crop marks in the margins.
+- **Two versions of each:** with and without the **EURion** pattern. The pattern is 3 constellations of 5 green rings, about 1.6 mm per ring. The geometry comes from the owner's reference image. The spots were chosen so the rings never touch the photo, the rank pill, the barcode or any text.
+  - At this size and count the pattern is mostly decorative. Copiers look for ~1 mm rings repeated across the whole page.
+- **Printing:** print at **100% / Actual size**. Some copiers, scanners and image editors refuse files with the EURion pattern, which is why the plain version exists.
+
+## Layout of this folder
+
+| Path | What |
+|---|---|
+| `src/worker.ts` | The Worker: page, API, rate limits, security headers |
+| `src/auth.ts` | Signed sign-in tokens (HMAC) and the PIN hash (PBKDF2) |
+| `src/shared/` | Shared by the Worker and the page: ranks, dates, card rules, Code 128, font widths, card layout, EURion, PDF writer |
+| `web/` | The page: `app.ts` (views), `canvas.ts` (preview), `photo.ts` (crop), `api.ts`, `index.html`, `style.css` |
+| `scripts/build-web.mjs` | Bundles `web/` into `src/generated/assets.ts` (git-ignored), so the Worker is a single file |
+| `scripts/pin-hash.mjs` | Prints the SQL that stores a PIN hash; reads the PIN from standard input |
+| `migrations/0001_init.sql` | D1 schema |
+| `test/` | Unit and API tests (Vitest in the Workers runtime) |
+| `e2e/` | Browser test (Playwright) and PDF checker (size, barcode, EURion) |
+
+## Secrets and data
+
+Never commit any of these: this repository is public.
+
+| What | Where it lives |
+|---|---|
+| Master member number | Worker secret `ADMIN_CODE` |
+| Token signing key | Worker secret `SESSION_KEY` (random) |
+| Master PIN | Only as a salted PBKDF2 hash, in D1 table `meta`. Change it from the master view (at least 12 characters). Changing it signs out every other master session. |
+| Photos and birthdays | Only in the D1 database `cap-cards` |
+
+Member numbers act as keys: anyone who has one can open that card. The API keeps them out of URLs and limits each IP address to:
+
+- 10 wrong numbers or PINs per 15 minutes;
+- 20 new cards per day.
+
+## Run it locally
+
+```bash
+npm install
+```
+
+```bash
+printf 'ADMIN_CODE=5550100200300\nSESSION_KEY=%s\n' "$(openssl rand -hex 32)" > .dev.vars
+```
+
+```bash
+npx wrangler d1 migrations apply cap-cards --local
+```
+
+```bash
+printf '%s' 'a-local-test-pin' | node scripts/pin-hash.mjs > /tmp/pin.sql && npx wrangler d1 execute cap-cards --local --file /tmp/pin.sql
+```
+
+```bash
+npm run dev
+```
+
+Then open http://127.0.0.1:8787.
+
+## Test
+
+```bash
+npm test
+```
+
+```bash
+npm run typecheck
+```
+
+With `npm run dev` running:
+
+```bash
+ADMIN_CODE=5550100200300 PIN=a-local-test-pin node e2e/run.mjs
+```
+
+```bash
+python3 e2e/check_pdf.py e2e/out
+```
+
+`check_pdf.py` needs `pip install pillow zxing-cpp` and poppler (`pdfinfo`, `pdftoppm`). If an earlier run locked you out, clear the local rate-limit tables:
+
+```bash
+npx wrangler d1 execute cap-cards --local --command "DELETE FROM fails; DELETE FROM made"
+```
+
+## Deploy
+
+1. Create the D1 database `cap-cards` and put its id in `wrangler.jsonc`.
+2. Apply the schema:
+
+   ```bash
+   npx wrangler d1 migrations apply cap-cards --remote
+   ```
+
+3. Set the master number:
+
+   ```bash
+   npx wrangler secret put ADMIN_CODE
+   ```
+
+4. Set the signing key:
+
+   ```bash
+   npx wrangler secret put SESSION_KEY
+   ```
+
+5. Store the PIN hash:
+
+   ```bash
+   printf '%s' 'the-pin' | node scripts/pin-hash.mjs > /tmp/pin.sql && npx wrangler d1 execute cap-cards --remote --file /tmp/pin.sql
+   ```
+
+6. Deploy:
+
+   ```bash
+   npm run deploy
+   ```
+
+The Worker is named `cards`. On the account's `capgov` workers.dev subdomain, that gives `https://cards.capgov.workers.dev`.
