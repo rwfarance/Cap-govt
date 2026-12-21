@@ -11,8 +11,7 @@
     {
       "binding": "DB",
       "database_name": "cap-cards",
-      // Filled in at deploy time (the database is created on the owner's account).
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "c54dd1e4-10ab-419c-94ad-4d2a5724a7e1",
       "migrations_dir": "migrations"
     }
   ],
