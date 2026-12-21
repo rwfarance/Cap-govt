@@ -1,0 +1,8 @@
+{
+  "name": "cap-home",
+  "private": true,
+  "type": "module",
+  "description": "CAP home portal served at home.capgov.workers.dev",
+  "scripts": { "test": "node --test" },
+  "devDependencies": { "miniflare": "^4.20260101.0" }
+}
