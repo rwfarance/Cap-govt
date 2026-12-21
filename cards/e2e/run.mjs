@@ -146,8 +146,8 @@ try {
   await a.locator("#code-error").waitFor({ state: "visible" });
   check("duplicate number refused", (await a.locator("#code-error").textContent()).includes("already taken"));
   await a.getByLabel("Member number (13 digits)").fill(ADMIN_CODE);
-  await a.getByRole("button", { name: "Save card" }).click();
-  await a.waitForTimeout(500);
+  await a.getByRole("button", { name: "Save card" }).click(); // clears the earlier error at once
+  await a.locator("#code-error").waitFor({ state: "visible" });
   check("master number can't be claimed", (await a.locator("#code-error").textContent()).includes("already taken"));
 
   // ---- C. Open a card by its number in a fresh session ----
