@@ -1,12 +1,22 @@
 import { env, exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { hashPin } from "../src/auth";
-import { LIMITS } from "../src/worker";
+import { LIMITS, rateKey } from "../src/worker";
 
 const MASTER = "5550100200300"; // made-up test master number (matches vitest.config.ts)
 const PIN = "test-master-pin-001";
-// A tiny JPEG (header only is enough: the Worker checks the first bytes and the size).
-const JPEG_B64 = btoa(String.fromCharCode(0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01));
+/** A JPEG header the Worker accepts: SOI, APP0 "JFIF", then a baseline frame header (the image data isn't checked). */
+function jpegHeader(w = 624, h = 800, opts: { marker?: number; components?: number; exif?: boolean } = {}): string {
+  const bytes = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00];
+  if (opts.exif) bytes.push(0xff, 0xe1, 0x00, 0x08, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00);
+  const comps = opts.components ?? 3;
+  bytes.push(0xff, opts.marker ?? 0xc0, 0x00, 8 + comps * 3, 0x08, h >> 8, h & 255, w >> 8, w & 255, comps);
+  for (let c = 1; c <= comps; c++) bytes.push(c, 0x11, 0x00);
+  bytes.push(0xff, 0xd9, 0x00);
+  while (bytes.length % 3) bytes.push(0);
+  return btoa(String.fromCharCode(...bytes));
+}
+const JPEG_B64 = jpegHeader();
 
 let ipCounter = 0;
 const newIp = () => `203.0.113.${++ipCounter}`;
@@ -93,18 +103,53 @@ describe("making a card (anyone)", () => {
     expect(Object.keys(r.json.fields).sort()).toEqual(["code", "dob", "full_name", "rank"]);
   });
 
-  it("only takes JPEG photos under the size limit", async () => {
-    const png = btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0));
-    expect((await call("/api/cards", { body: { ...card(newCode()), photo: png } })).status).toBe(400);
-    expect((await call("/api/cards", { body: { ...card(newCode()), photo: "not base64!" } })).status).toBe(400);
-    const big = "/9j/" + "A".repeat(1_400_000);
-    expect((await call("/api/cards", { body: { ...card(newCode()), photo: big } })).status).toBe(400);
+  it("only takes the kind of photo the page makes", async () => {
+    const bad = async (photo: string) => (await call("/api/cards", { body: { ...card(newCode()), photo } })).status;
+    expect(await bad(btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0)))).toBe(400); // PNG
+    expect(await bad("not base64!")).toBe(400);
+    expect(await bad(btoa(String.fromCharCode(0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01)))).toBe(400); // no frame header
+    expect(await bad(jpegHeader(640, 480))).toBe(400); // wrong size
+    expect(await bad(jpegHeader(624, 800, { components: 4 }))).toBe(400); // CMYK
+    expect(await bad(jpegHeader(624, 800, { marker: 0xc3 }))).toBe(400); // lossless JPEG
+    expect(await bad(jpegHeader(624, 800, { exif: true }))).toBe(400); // Exif rotation would differ in print
+    expect(await bad(JPEG_B64.slice(0, -4) + "A".repeat(600_000))).toBe(400); // over 400 KB
+    expect(await bad(jpegHeader(624, 800, { marker: 0xc2 }))).toBe(201); // progressive is fine
   });
 
   it("limits how many cards one address can make in a day", async () => {
     const ip = newIp();
     for (let i = 0; i < LIMITS.maxMade; i++) expect((await call("/api/cards", { body: card(newCode()), ip })).status).toBe(201);
     expect((await call("/api/cards", { body: card(newCode()), ip })).status).toBe(429);
+  });
+
+  it("never goes over the limit when requests arrive all at once", async () => {
+    const ip = newIp();
+    const statuses = await Promise.all(Array.from({ length: LIMITS.maxMade + 20 }, () => call("/api/cards", { body: card(newCode()), ip }).then((r) => r.status)));
+    const made = statuses.filter((s) => s === 201).length;
+    expect(made).toBeGreaterThan(0);
+    expect(made).toBeLessThanOrEqual(LIMITS.maxMade);
+    expect(statuses.every((s) => s === 201 || s === 429)).toBe(true);
+  });
+
+  it("counts an IPv6 /64 as one address", async () => {
+    expect(rateKey("2001:db8:1:2:aaaa::1")).toBe("2001:db8:1:2::/64");
+    expect(rateKey("2001:0db8:0001:0002:ffff:0:0:9")).toBe("2001:db8:1:2::/64");
+    expect(rateKey("2001:db8::5")).toBe("2001:db8:0:0::/64");
+    expect(rateKey("::ffff:198.51.100.7")).toBe("198.51.100.7");
+    expect(rateKey("198.51.100.7")).toBe("198.51.100.7");
+    for (let i = 1; i <= LIMITS.maxFails; i++) {
+      expect((await call("/api/login", { body: { code: "9999999999999" }, ip: `2001:db8:77:1::${i.toString(16)}` })).status).toBe(404);
+    }
+    expect((await call("/api/login", { body: { code: "9999999999999" }, ip: "2001:db8:77:1:ffff::99" })).status).toBe(429);
+  });
+
+  it("stops all public cards for the day after the global cap", async () => {
+    const now = Date.now();
+    await env.DB.batch(Array.from({ length: LIMITS.maxMadeGlobal }, (_, i) => env.DB.prepare("INSERT INTO made (ip, at) VALUES (?, ?)").bind(`198.18.0.${i % 250}`, now)));
+    const r = await call("/api/cards", { body: card(newCode()) });
+    expect(r.status).toBe(429);
+    expect(r.json.error).toContain("all the cards it can today");
+    await env.DB.prepare("DELETE FROM made").run();
   });
 });
 
@@ -131,6 +176,29 @@ describe("signing in", () => {
     expect((await call("/api/login", { body: { code: MASTER, pin: PIN } })).status).toBe(200); // other addresses unaffected
   });
 
+  it("checks no more than the limit when wrong PINs arrive all at once", async () => {
+    const ip = newIp();
+    const statuses = await Promise.all(Array.from({ length: 30 }, (_, i) => call("/api/login", { body: { code: MASTER, pin: `wrong-pin-${i}-xxxxx` }, ip }).then((r) => r.status)));
+    expect(statuses.filter((s) => s === 401).length).toBeLessThanOrEqual(LIMITS.maxFails);
+    expect(statuses.filter((s) => s === 429).length).toBeGreaterThanOrEqual(30 - LIMITS.maxFails);
+  });
+
+  it("checks nothing when a try can't be recorded (fails closed)", async () => {
+    await env.DB.prepare("ALTER TABLE fails RENAME TO fails_off").run();
+    try {
+      const r = await call("/api/login", { body: { code: MASTER, pin: PIN } });
+      expect(r.status).toBe(503);
+      expect(r.json.token).toBeUndefined();
+    } finally {
+      await env.DB.prepare("ALTER TABLE fails_off RENAME TO fails").run();
+    }
+  });
+
+  it("doesn't count successful sign-ins against the address", async () => {
+    const ip = newIp();
+    for (let i = 0; i < LIMITS.maxFails + 5; i++) expect((await call("/api/login", { body: { code: MASTER, pin: PIN }, ip })).status).toBe(200);
+  });
+
   it("refuses requests from other sites and bad tokens", async () => {
     expect((await call("/api/login", { body: { code: MASTER }, headers: { Origin: "https://evil.example" } })).status).toBe(403);
     expect((await call("/api/me", { token: "v1.abc.def" })).status).toBe(401);
@@ -147,13 +215,14 @@ describe("master", () => {
     const code = newCode();
     const made = await call("/api/cards", { body: { ...card(code), photo: JPEG_B64 } });
     const member = made.json.token;
-    expect((await call("/api/admin/cards", { token: member })).status).toBe(403);
+    expect((await call("/api/admin/cards", { token: member, body: {} })).status).toBe(403);
     expect((await call("/api/admin/delete", { token: member, body: { code } })).status).toBe(403);
 
     const token = await masterToken();
-    const list = await call("/api/admin/cards", { token });
+    const list = await call("/api/admin/cards", { token, body: {} });
     expect(list.json.cards.some((c: { code: string }) => c.code === code)).toBe(true);
     expect(list.text).not.toContain(JPEG_B64); // the list never carries photos
+    expect(list.json.rank_counts.citizen).toBeGreaterThan(0);
     expect((await call("/api/admin/photo", { token, body: { code } })).json.photo).toBe(JPEG_B64);
 
     // Change rank, renewal and number; keep the photo.
@@ -171,14 +240,30 @@ describe("master", () => {
     expect((await call("/api/admin/delete", { token, body: { code: moved } })).status).toBe(404);
   });
 
+  it("searches by name (ignoring spaces and hyphens), number and rank", async () => {
+    const token = await masterToken();
+    const a = newCode();
+    const b = newCode();
+    await call("/api/admin/save", { token, body: { ...card(a, { full_name: "Mary-Jane Quill", rank: "archivist" }), original_code: null } });
+    await call("/api/admin/save", { token, body: { ...card(b, { full_name: "Percy 100% Odd_Name", rank: "archivist" }), original_code: null } });
+    const find = async (q: string, rank = "") => (await call("/api/admin/cards", { token, body: { q, rank } })).json.cards.map((c: { code: string }) => c.code);
+    expect(await find("mary jane")).toEqual([a]);
+    expect(await find("MaryJane")).toEqual([a]);
+    expect(await find(a.slice(4, 10))).toContain(a);
+    expect(await find("100%")).toEqual([b]); // % is matched literally
+    expect(await find("_")).toEqual([b]);
+    expect(await find("", "archivist")).toEqual(expect.arrayContaining([a, b]));
+    expect(await find("quill", "founder")).toEqual([]);
+  });
+
   it("changes the PIN and signs out older master sessions", async () => {
     const old = await masterToken();
     expect((await call("/api/admin/pin", { token: old, body: { current: "wrong-pin-000000", next: "another-pin-0001" } })).status).toBe(401);
     expect((await call("/api/admin/pin", { token: old, body: { current: PIN, next: "short" } })).status).toBe(400);
     const changed = await call("/api/admin/pin", { token: old, body: { current: PIN, next: "another-pin-0001" } });
     expect(changed.status).toBe(200);
-    expect((await call("/api/admin/cards", { token: old })).status).toBe(401);
-    expect((await call("/api/admin/cards", { token: changed.json.token })).status).toBe(200);
+    expect((await call("/api/admin/cards", { token: old, body: {} })).status).toBe(401);
+    expect((await call("/api/admin/cards", { token: changed.json.token, body: {} })).status).toBe(200);
     expect((await call("/api/login", { body: { code: MASTER, pin: PIN } })).status).toBe(401);
     // Put it back for other tests.
     expect((await call("/api/admin/pin", { token: changed.json.token, body: { current: "another-pin-0001", next: PIN } })).status).toBe(200);

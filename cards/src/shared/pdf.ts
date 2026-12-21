@@ -4,6 +4,7 @@
 
 import type { CardFace } from "./card";
 import { CARD_H, CARD_RADIUS, CARD_W, cardOps, circlePath, rrectPath, type Op, type PathSeg } from "./layout";
+import { isPrintableFrame, readJpegFrame } from "./jpeg";
 import { textWidth, winAnsiByte, type FontId } from "./metrics";
 
 export const LETTER_W = 612;
@@ -17,6 +18,8 @@ export interface PrintCard {
 
 export interface PrintOptions {
   eurion: boolean;
+  /** Called for each card whose photo can't be embedded; that card prints with the empty photo frame. */
+  onBadPhoto?: (code: string) => void;
 }
 
 /** Where the single card sits on a Letter page (same place as the example: centred, 1.5 in from the top). */
@@ -96,6 +99,13 @@ function footer(textStr: string, y: number): string {
 
 /** The drawing commands for one card with its bottom-left corner at (x, y). */
 function drawCard(doc: PdfDoc, card: PrintCard, opts: PrintOptions, x: number, y: number): string {
+  let photo = card.photo;
+  if (photo && !isPrintableFrame(readJpegFrame(photo))) {
+    // One unusable photo must never stop a whole sheet: print this card with the empty frame.
+    opts.onBadPhoto?.(card.face.code);
+    photo = null;
+  }
+  card = { ...card, photo };
   const ops = cardOps(card.face, { eurion: opts.eurion, hasPhoto: !!card.photo });
   let s = `q\n1 0 0 1 ${n(x)} ${n(y)} cm\n`;
   s += `n ${path(rrectPath(0, 0, CARD_W, CARD_H, CARD_RADIUS))} W n\n`;
@@ -190,36 +200,11 @@ export interface JpegInfo {
   components: number;
 }
 
-/** Reads the size and colour components of a JPEG from its frame header. */
+/** Reads the size and colour channels of a JPEG the PDF can embed; throws for one it can't. */
 export function jpegInfo(bytes: Uint8Array): JpegInfo {
-  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new Error("Not a JPEG");
-  let i = 2;
-  while (i + 3 < bytes.length) {
-    if (bytes[i] !== 0xff) {
-      i++;
-      continue;
-    }
-    const marker = bytes[i + 1]!;
-    if (marker === 0xff) {
-      i++;
-      continue;
-    }
-    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-      i += 2;
-      continue;
-    }
-    const len = (bytes[i + 2]! << 8) | bytes[i + 3]!;
-    const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
-    if (isSof && i + 9 < bytes.length) {
-      return {
-        height: (bytes[i + 5]! << 8) | bytes[i + 6]!,
-        width: (bytes[i + 7]! << 8) | bytes[i + 8]!,
-        components: bytes[i + 9]!,
-      };
-    }
-    i += 2 + len;
-  }
-  throw new Error("JPEG has no frame header");
+  const frame = readJpegFrame(bytes);
+  if (!isPrintableFrame(frame)) throw new Error("This photo can't be printed (it must be an 8-bit RGB or greyscale JPEG).");
+  return { width: frame.width, height: frame.height, components: frame.components };
 }
 
 const enc = new TextEncoder();
@@ -246,8 +231,7 @@ class PdfDoc {
     const known = this.images.get(bytes);
     if (known) return known;
     const info = jpegInfo(bytes);
-    const cs = info.components === 1 ? "/DeviceGray" : info.components === 3 ? "/DeviceRGB" : null;
-    if (!cs) throw new Error("Photo must be an RGB or greyscale JPEG");
+    const cs = info.components === 1 ? "/DeviceGray" : "/DeviceRGB";
     const id = this.addStream(
       `/Type /XObject /Subtype /Image /Width ${info.width} /Height ${info.height} /ColorSpace ${cs} /BitsPerComponent 8 /Filter /DCTDecode`,
       bytes,

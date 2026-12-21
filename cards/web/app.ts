@@ -1,10 +1,11 @@
 // The CAP card designer page: home, designer, "my card" and the master view.
+// Only the master view offers PDF downloads (owner's rule).
 
-import { cardFace, CODE_RE, NAME_MAX, validateFields, type CardFields, type CardRecord, type FieldErrors } from "../src/shared/card";
+import { cardFace, cleanName, CODE_RE, NAME_MAX, validateFields, type CardFields, type CardRecord, type FieldErrors } from "../src/shared/card";
 import { expiresOn, formatYmd, localToday, parseYmd, toIso } from "../src/shared/dates";
 import { sheetPdf, singleCardPdf, type PrintCard } from "../src/shared/pdf";
 import { RANKS, rankOf } from "../src/shared/ranks";
-import { api, ApiError, getToken, setToken } from "./api";
+import { api, ApiError, getToken, setToken, type CardList } from "./api";
 import { drawCard, fitCanvas, loadCardFonts, type PhotoSource } from "./canvas";
 import { base64ToBytes, canvasToJpegBase64, cropToCanvas, DEFAULT_CROP, loadImage, type Crop } from "./photo";
 
@@ -30,7 +31,10 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...
 const app = document.getElementById("app")!;
 const signOutBtn = document.getElementById("signout") as HTMLButtonElement;
 
+/** Replaces the view and moves focus to its heading. */
 function show(...nodes: Node[]): void {
+  viewCleanup?.();
+  viewCleanup = null;
   app.replaceChildren(...nodes);
   const heading = app.querySelector("h1");
   if (heading) {
@@ -39,37 +43,73 @@ function show(...nodes: Node[]): void {
   }
   window.scrollTo(0, 0);
 }
+let viewCleanup: (() => void) | null = null;
 
+/** A live region. It stays in the page while empty, so screen readers announce what is put in it later. */
 function statusLine(): HTMLParagraphElement {
   return h("p", { class: "status", role: "status", "aria-live": "polite" });
 }
 
 function setStatus(el: HTMLElement, msg: string, kind: "info" | "error" = "info"): void {
-  el.textContent = msg;
   el.classList.toggle("error", kind === "error");
+  // Set after the region is in the page, so the change is announced.
+  if (el.isConnected) el.textContent = msg;
+  else requestAnimationFrame(() => (el.textContent = msg));
 }
 
-// ---------- state ----------
+/**
+ * Runs a button's async action once at a time. The button is marked busy with aria-disabled
+ * instead of `disabled`, so it keeps keyboard focus during and after the request.
+ */
+async function busy(btn: HTMLButtonElement, fn: () => Promise<void>): Promise<void> {
+  if (btn.getAttribute("aria-disabled") === "true") return;
+  btn.setAttribute("aria-disabled", "true");
+  try {
+    await fn();
+  } finally {
+    btn.removeAttribute("aria-disabled");
+  }
+}
+
+// ---------- state and navigation ----------
 
 interface Session {
   role: "member" | "master";
   card?: CardRecord;
 }
+type View = "home" | "design" | "card" | "master" | "edit";
 
 let session: Session | null = null;
-const photoCache = new Map<string, string | null>(); // code -> base64 JPEG (master view)
+/** code -> photo request (shared by everything that needs it, kept while it succeeds). */
+const photoRequests = new Map<string, Promise<string | null>>();
 
 function updateHeader(): void {
   signOutBtn.hidden = !session;
 }
 
+function go(view: View, render: () => unknown, replace = false): void {
+  if (replace) history.replaceState({ v: view }, "", "/");
+  else history.pushState({ v: view }, "", "/");
+  render();
+}
+
+function routeTo(view: View): void {
+  if (view === "design") return void renderDesigner(designerDrafts.public ?? { mode: "public" });
+  if (view === "edit" && session?.role === "master" && designerDrafts.master) return void renderDesigner(designerDrafts.master);
+  if ((view === "master" || view === "edit") && session?.role === "master") return void renderMaster();
+  if (view === "card" && session?.role === "member" && session.card) return void renderMyCard(session.card);
+  renderHome();
+}
+
+window.addEventListener("popstate", (e) => routeTo(((e.state as { v?: View } | null)?.v ?? "home") as View));
+
 function signOut(): void {
   setToken(null);
   session = null;
-  photoCache.clear();
+  photoRequests.clear();
+  designerDrafts.master = undefined;
   updateHeader();
-  history.replaceState(null, "", "/");
-  renderHome();
+  go("home", renderHome, true);
 }
 signOutBtn.addEventListener("click", signOut);
 
@@ -111,34 +151,42 @@ function printCard(fields: CardFields, photoB64: string | null): PrintCard {
   return { face: cardFace(fields, localToday()), photo: photoB64 ? base64ToBytes(photoB64) : null };
 }
 
-async function downloadOne(fields: CardFields, photoB64: string | null, eurion: boolean): Promise<void> {
-  const bytes = await singleCardPdf(printCard(fields, photoB64), { eurion });
-  saveFile(bytes, `CAP-card-${fields.code}${eurion ? "-eurion" : ""}.pdf`);
+/** The master's photo for a card, fetched once even when many parts of the page ask at the same time. */
+function photoFor(c: CardRecord): Promise<string | null> {
+  if (!c.has_photo) return Promise.resolve(null);
+  const key = `${c.code}:${c.updated}`;
+  let p = photoRequests.get(key);
+  if (!p) {
+    p = api.photoOf(c.code).then((r) => r.photo);
+    p.catch(() => photoRequests.delete(key));
+    photoRequests.set(key, p);
+  }
+  return p;
 }
 
-/** A live card preview that redraws when its size or contents change. */
-function cardPreview(label: string): { el: HTMLCanvasElement; draw: (fields: CardFields, photo: PhotoSource, eurion: boolean) => void } {
+/** A card preview canvas that redraws when its size or contents change. */
+function cardPreview(label: string, maxPixelRatio = 3): { el: HTMLCanvasElement; draw: (fields: CardFields, photo: PhotoSource, eurion: boolean) => void; dispose: () => void } {
   const el = h("canvas", { class: "card-canvas", role: "img", "aria-label": label });
   let last: [CardFields, PhotoSource, boolean] | null = null;
   let frame = 0;
   const paint = () => {
     frame = 0;
     if (!last || !el.isConnected) return;
-    fitCanvas(el);
+    fitCanvas(el, maxPixelRatio);
     drawCard(el, cardFace(last[0], localToday()), last[1], last[2]);
+  };
+  const schedule = () => {
+    if (!frame) frame = requestAnimationFrame(paint);
   };
   const draw = (fields: CardFields, photo: PhotoSource, eurion: boolean) => {
     last = [fields, photo, eurion];
     el.setAttribute("aria-label", `${label}: ${fields.full_name || "no name yet"}, ${rankOf(fields.rank).title}, member number ${fields.code}`);
-    if (!frame) frame = requestAnimationFrame(paint);
+    schedule();
   };
-  new ResizeObserver(() => {
-    if (!frame) frame = requestAnimationFrame(paint);
-  }).observe(el);
-  loadCardFonts().then(() => {
-    if (!frame) frame = requestAnimationFrame(paint);
-  });
-  return { el, draw };
+  const resize = new ResizeObserver(schedule);
+  resize.observe(el);
+  loadCardFonts().then(schedule);
+  return { el, draw, dispose: () => resize.disconnect() };
 }
 
 function eurionToggle(onChange: (on: boolean) => void, initial = false): HTMLElement {
@@ -148,21 +196,27 @@ function eurionToggle(onChange: (on: boolean) => void, initial = false): HTMLEle
   return h("label", { class: "toggle", for: input.id }, input, " Show the EURion pattern");
 }
 
+/** The two Letter PDF buttons (master view only). */
 function downloadButtons(getFields: () => CardFields, getPhoto: () => Promise<string | null>, status: HTMLElement): HTMLElement {
-  const run = async (eurion: boolean, btn: HTMLButtonElement) => {
-    btn.disabled = true;
-    setStatus(status, "Making your PDF…");
-    try {
-      await downloadOne(getFields(), await getPhoto(), eurion);
-      setStatus(status, "PDF downloaded. Print it at 100% (Actual size).");
-    } catch (e) {
-      setStatus(status, e instanceof Error ? e.message : "Couldn't make the PDF.", "error");
-    } finally {
-      btn.disabled = false;
-    }
-  };
-  const withEu = h("button", { type: "button", class: "btn primary" }, "Letter PDF, with EURion");
-  const plain = h("button", { type: "button", class: "btn" }, "Letter PDF, no EURion");
+  const run = (eurion: boolean, btn: HTMLButtonElement) =>
+    busy(btn, async () => {
+      setStatus(status, "Making the PDF…");
+      try {
+        const fields = getFields();
+        let bad = false;
+        const bytes = await singleCardPdf(printCard(fields, await getPhoto()), { eurion, onBadPhoto: () => (bad = true) });
+        saveFile(bytes, `CAP-card-${fields.code}${eurion ? "-eurion" : ""}.pdf`);
+        setStatus(
+          status,
+          bad ? "PDF downloaded, but the photo couldn't be printed, so the frame is empty. Upload a new photo with Edit." : "PDF downloaded. Print it at 100% (Actual size).",
+          bad ? "error" : "info",
+        );
+      } catch (e) {
+        setStatus(status, e instanceof Error ? e.message : "Couldn't make the PDF.", "error");
+      }
+    });
+  const withEu = h("button", { type: "button", class: "btn primary small" }, "Letter PDF, with EURion");
+  const plain = h("button", { type: "button", class: "btn small" }, "Letter PDF, no EURion");
   withEu.addEventListener("click", () => run(true, withEu));
   plain.addEventListener("click", () => run(false, plain));
   return h("div", { class: "actions" }, withEu, plain);
@@ -181,6 +235,7 @@ function renderHome(prefill = ""): void {
     required: true,
     "aria-describedby": "open-code-hint",
     value: prefill,
+    class: "mono",
   });
   const pin = h("input", { id: "open-pin", name: "pin", type: "password", autocomplete: "current-password", maxlength: 128 });
   const pinRow = h(
@@ -188,8 +243,16 @@ function renderHome(prefill = ""): void {
     { class: "field", hidden: true },
     h("label", { for: "open-pin" }, "Master PIN"),
     pin,
-    h("p", { class: "hint" }, "This number is the master card. Enter its PIN to see every card."),
+    h("p", { class: "hint" }, "Enter the PIN for this number."),
   );
+  // A different number than the one the PIN was asked for hides the PIN field again.
+  let pinFor = "";
+  code.addEventListener("input", () => {
+    if (!pinRow.hidden && code.value.replace(/[\s-]/g, "") !== pinFor) {
+      pinRow.hidden = true;
+      pin.value = "";
+    }
+  });
   const submit = h("button", { type: "submit", class: "btn primary" }, "Open");
   const form = h(
     "form",
@@ -200,44 +263,43 @@ function renderHome(prefill = ""): void {
     h("div", { class: "actions" }, submit),
     status,
   );
-  form.addEventListener("submit", async (ev) => {
+  form.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    const digits = code.value.replace(/[\s-]/g, "");
-    if (!CODE_RE.test(digits)) {
-      setStatus(status, "Enter all 13 digits of the member number.", "error");
-      code.setAttribute("aria-invalid", "true");
-      code.focus();
-      return;
-    }
-    code.removeAttribute("aria-invalid");
-    submit.disabled = true;
-    setStatus(status, "Checking…");
-    try {
-      const res = await api.login(digits, pinRow.hidden ? undefined : pin.value);
-      if ("needPin" in res) {
-        pinRow.hidden = false;
-        setStatus(status, "Enter the master PIN.");
-        pin.focus();
+    void busy(submit, async () => {
+      const digits = code.value.replace(/[\s-]/g, "");
+      if (!CODE_RE.test(digits)) {
+        setStatus(status, "Enter all 13 digits of the member number.", "error");
+        code.setAttribute("aria-invalid", "true");
+        code.focus();
         return;
       }
-      setToken(res.token);
-      if (res.role === "master") {
-        session = { role: "master" };
-        updateHeader();
-        history.pushState({ v: "master" }, "", "/");
-        await renderMaster();
-      } else {
-        session = { role: "member", card: res.card };
-        updateHeader();
-        history.pushState({ v: "card" }, "", "/");
-        await renderMyCard(res.card);
+      code.removeAttribute("aria-invalid");
+      setStatus(status, "Checking…");
+      try {
+        const res = await api.login(digits, pinRow.hidden ? undefined : pin.value);
+        if ("needPin" in res) {
+          pinFor = digits;
+          pinRow.hidden = false;
+          setStatus(status, "Enter the PIN.");
+          pin.focus();
+          return;
+        }
+        setToken(res.token);
+        photoRequests.clear();
+        if (res.role === "master") {
+          session = { role: "master" };
+          updateHeader();
+          go("master", () => renderMaster());
+        } else {
+          session = { role: "member", card: res.card };
+          updateHeader();
+          go("card", () => renderMyCard(res.card));
+        }
+      } catch (e) {
+        setStatus(status, e instanceof ApiError ? e.message : "Something went wrong.", "error");
+        if (!pinRow.hidden) pin.select();
       }
-    } catch (e) {
-      setStatus(status, e instanceof ApiError ? e.message : "Something went wrong.", "error");
-      if (!pinRow.hidden) pin.select();
-    } finally {
-      submit.disabled = false;
-    }
+    });
   });
 
   const design = h(
@@ -245,23 +307,15 @@ function renderHome(prefill = ""): void {
     { class: "panel" },
     h("h2", {}, "Make a new card"),
     h("p", {}, "Add a photo, name, rank and dates and pick a member number. The Founder's office prints the finished cards."),
-    h(
-      "div",
-      { class: "actions" },
-      h(
-        "button",
-        {
-          type: "button",
-          class: "btn",
-          onclick: () => {
-            history.pushState({ v: "design" }, "", "/");
-            renderDesigner({ mode: "public" });
-          },
-        },
-        "Design a card",
-      ),
-    ),
+    h("div", { class: "actions" }, h("button", { type: "button", class: "btn", onclick: () => go("design", () => renderDesigner(designerDrafts.public ?? { mode: "public" })) }, "Design a card")),
   );
+
+  const signedIn =
+    session?.role === "member" && session.card
+      ? h("p", { class: "notice" }, `You're signed in to ${session.card.full_name}'s card. `, h("button", { type: "button", class: "linklike", onclick: () => go("card", () => renderMyCard(session!.card!)) }, "Open it"))
+      : session?.role === "master"
+        ? h("p", { class: "notice" }, "You're signed in as the master. ", h("button", { type: "button", class: "linklike", onclick: () => go("master", () => renderMaster()) }, "Open all cards"))
+        : null;
 
   show(
     h(
@@ -269,6 +323,7 @@ function renderHome(prefill = ""): void {
       { class: "home" },
       h("h1", {}, "CAP member cards"),
       h("p", { class: "lede" }, "Credit-card size (CR80) member cards with a scannable barcode. Open yours with your 13-digit member number."),
+      signedIn,
       h("div", { class: "home-grid" }, form, design),
     ),
   );
@@ -280,18 +335,25 @@ interface DesignerOptions {
   mode: "public" | "master-new" | "master-edit";
   card?: CardRecord;
   photo?: string | null;
+  /** A draft kept when the person navigated away (Back) without saving. */
+  draft?: { fields: CardFields; sourceImg: HTMLImageElement | null; crop: Crop; eurion: boolean; photoChanged: boolean };
 }
+
+/** Unsaved designer work, kept so Back and Forward don't lose it. */
+const designerDrafts: { public?: DesignerOptions; master?: DesignerOptions } = {};
 
 async function renderDesigner(opts: DesignerOptions): Promise<void> {
   const editing = opts.mode === "master-edit" && opts.card;
-  const start: CardFields = editing
-    ? fieldsOf(opts.card!)
-    : { code: randomCode(), full_name: "", rank: "resident", dob: "", registered: todayIso(), renewed: null };
+  const draftSlot: "public" | "master" = opts.mode === "public" ? "public" : "master";
+  const start: CardFields =
+    opts.draft?.fields ??
+    (editing ? fieldsOf(opts.card!) : { code: randomCode(), full_name: "", rank: "resident", dob: "", registered: todayIso(), renewed: null });
 
-  let sourceImg: HTMLImageElement | null = await imageFromBase64(opts.photo ?? null);
-  let crop: Crop = { ...DEFAULT_CROP };
-  let photoChanged = false; // true once the photo was replaced, re-cropped or removed
-  let eurion = false;
+  let sourceImg: HTMLImageElement | null = opts.draft ? opts.draft.sourceImg : await imageFromBase64(opts.photo ?? null);
+  let crop: Crop = opts.draft ? { ...opts.draft.crop } : { ...DEFAULT_CROP };
+  let photoChanged = opts.draft?.photoChanged ?? false; // true once the photo was replaced, re-cropped or removed
+  let eurion = opts.draft?.eurion ?? false;
+  let photoSeq = 0; // the latest photo pick wins, even if an earlier one finishes loading later
   const cropCanvas = document.createElement("canvas");
 
   const preview = cardPreview("Card preview");
@@ -317,7 +379,8 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
   const dob = h("input", { name: "dob", type: "date", min: "1900-01-01", max: todayIso(), value: start.dob, required: true });
   const registered = h("input", { name: "registered", type: "date", min: "1900-01-01", max: "2100-12-31", value: start.registered, required: true });
   const renewed = h("input", { name: "renewed", type: "date", min: "1900-01-01", max: "2100-12-31", value: start.renewed ?? "" });
-  const code = h("input", { name: "code", inputmode: "numeric", autocomplete: "off", maxlength: 13, value: start.code, required: true, class: "mono" });
+  // maxlength 20 so a pasted "5550 1002 00300" arrives whole; the handler keeps the 13 digits.
+  const code = h("input", { name: "code", inputmode: "numeric", autocomplete: "off", maxlength: 20, value: start.code, required: true, class: "mono" });
   code.addEventListener("input", () => {
     const clean = code.value.replace(/\D/g, "").slice(0, 13);
     if (clean !== code.value) code.value = clean;
@@ -331,17 +394,11 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
 
   // Photo controls
   const fileInput = h("input", { type: "file", accept: "image/*", name: "photo" });
-  const zoom = h("input", { type: "range", min: 1, max: 3, step: 0.01, value: 1 });
-  const panX = h("input", { type: "range", min: -1, max: 1, step: 0.01, value: 0 });
-  const panY = h("input", { type: "range", min: -1, max: 1, step: 0.01, value: 0 });
+  const zoom = h("input", { type: "range", min: 1, max: 3, step: 0.01, value: crop.zoom });
+  const panX = h("input", { type: "range", min: -1, max: 1, step: 0.01, value: crop.x });
+  const panY = h("input", { type: "range", min: -1, max: 1, step: 0.01, value: crop.y });
   const removeBtn = h("button", { type: "button", class: "btn small" }, "Remove photo");
-  const sliders = h(
-    "div",
-    { class: "sliders" },
-    h("label", {}, "Zoom", zoom),
-    h("label", {}, "Left / right", panX),
-    h("label", {}, "Up / down", panY),
-  );
+  const sliders = h("div", { class: "sliders" }, h("label", {}, "Zoom", zoom), h("label", {}, "Left / right", panX), h("label", {}, "Up / down", panY));
   const syncPhotoControls = () => {
     sliders.hidden = !sourceImg;
     removeBtn.hidden = !sourceImg;
@@ -354,18 +411,15 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
   for (const r of [zoom, panX, panY]) r.addEventListener("input", onCrop);
   fileInput.addEventListener("change", async () => {
     const file = fileInput.files?.[0];
+    const seq = ++photoSeq;
     if (!file) return;
     setFieldError("photo", "");
-    if (!file.type.startsWith("image/")) {
-      setFieldError("photo", "Choose a picture file (JPEG, PNG, HEIC…).");
-      return;
-    }
-    if (file.size > 25 * 1024 * 1024) {
-      setFieldError("photo", "That picture is over 25 MB. Choose a smaller one.");
-      return;
-    }
+    if (!file.type.startsWith("image/")) return setFieldError("photo", "Choose a picture file (JPEG, PNG, HEIC…).");
+    if (file.size > 25 * 1024 * 1024) return setFieldError("photo", "That picture is over 25 MB. Choose a smaller one.");
     try {
-      sourceImg = await loadImage(file);
+      const img = await loadImage(file);
+      if (seq !== photoSeq) return; // a newer pick or a removal happened meanwhile
+      sourceImg = img;
       zoom.value = "1";
       panX.value = "0";
       panY.value = "0";
@@ -374,17 +428,23 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
       syncPhotoControls();
       update();
     } catch (e) {
-      setFieldError("photo", e instanceof Error ? e.message : "Couldn't open that picture.");
+      if (seq === photoSeq) setFieldError("photo", e instanceof Error ? e.message : "Couldn't open that picture.");
     }
   });
   removeBtn.addEventListener("click", () => {
+    photoSeq++;
     sourceImg = null;
     photoChanged = true;
     fileInput.value = "";
+    fileInput.focus(); // the Remove button is about to disappear
     syncPhotoControls();
     update();
   });
 
+  const photoErr = h("p", { class: "field-error", id: "photo-error", hidden: true });
+  errors.photo = photoErr;
+  fileInput.id = "f-photo";
+  fileInput.setAttribute("aria-describedby", "photo-hint photo-error");
   const photoField = h(
     "div",
     { class: "field" },
@@ -393,12 +453,8 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
     h("p", { class: "hint", id: "photo-hint" }, "A head-and-shoulders picture works best. You can zoom and move it to fit the frame."),
     sliders,
     removeBtn,
+    photoErr,
   );
-  fileInput.id = "f-photo";
-  const photoErr = h("p", { class: "field-error", id: "photo-error", hidden: true });
-  errors.photo = photoErr;
-  fileInput.setAttribute("aria-describedby", "photo-hint photo-error");
-  photoField.append(photoErr);
 
   function setFieldError(id: string, msg: string): void {
     const el = errors[id];
@@ -429,14 +485,23 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
       expiresNote.textContent = `Expires ${formatYmd(exp)}: 6 months after ${f.renewed ? "the renewal date" : "registration"}.`;
     } else expiresNote.textContent = "";
     const photo = sourceImg ? cropToCanvas(sourceImg, crop, cropCanvas) : null;
-    preview.draw({ ...f, full_name: f.full_name.trim() }, photo, eurion);
+    // The same cleaning as when saving, so the preview is what will print.
+    preview.draw({ ...f, full_name: cleanName(f.full_name) }, photo, eurion);
+    designerDrafts[draftSlot] = { ...opts, draft: { fields: f, sourceImg, crop, eurion, photoChanged } };
   }
   for (const el of [name, rank, dob, registered, renewed, code]) el.addEventListener("input", update);
 
   const save = h("button", { type: "submit", class: "btn primary" }, editing ? "Save changes" : "Save card");
   const cancel = h("button", { type: "button", class: "btn" }, "Cancel");
-  cancel.addEventListener("click", () => history.back());
+  cancel.addEventListener("click", () => {
+    designerDrafts[draftSlot] = undefined;
+    history.back();
+  });
 
+  const codeErr = h("p", { class: "field-error", id: "code-error", hidden: true });
+  errors.code = codeErr;
+  code.id = "f-code";
+  code.setAttribute("aria-describedby", "code-hint code-error");
   const form = h(
     "form",
     { class: "panel designer-form", novalidate: true },
@@ -452,51 +517,42 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
       h("label", { for: "f-code" }, "Member number (13 digits)"),
       h("div", { class: "row" }, code, gen),
       h("p", { class: "hint", id: "code-hint" }, "This is the barcode. Anyone who has this number can open the card, so keep it private."),
-      (errors.code = h("p", { class: "field-error", id: "code-error", hidden: true })),
+      codeErr,
     ),
     h("div", { class: "actions" }, save, cancel),
     status,
   );
-  code.id = "f-code";
-  code.setAttribute("aria-describedby", "code-hint code-error");
 
-  form.addEventListener("submit", async (ev) => {
+  form.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    for (const id of Object.keys(errors)) setFieldError(id, "");
-    const check = validateFields(current() as unknown as Record<string, unknown>, localToday());
-    if (!check.ok) {
-      showErrors(check.errors);
-      return;
-    }
-    save.disabled = true;
-    setStatus(status, "Saving…");
-    try {
-      let photoB64: string | null | undefined = undefined;
-      if (!editing || photoChanged) photoB64 = sourceImg ? await canvasToJpegBase64(cropToCanvas(sourceImg, crop, cropCanvas)) : null;
-      if (opts.mode === "public") {
-        const res = await api.create(check.fields, photoB64 ?? null);
-        setToken(res.token);
-        session = { role: "member", card: res.card };
-        updateHeader();
-        history.replaceState({ v: "card" }, "", "/");
-        await renderMyCard(res.card, photoB64 ?? null, "Card saved. Write down your member number: you'll need it to open the card again.");
-      } else {
-        const res = await api.save(editing ? opts.card!.code : null, check.fields, editing ? photoB64 : (photoB64 ?? null));
-        if (editing && opts.card!.code !== res.card.code) photoCache.delete(opts.card!.code);
-        if (photoB64 !== undefined) photoCache.set(res.card.code, photoB64);
-        else if (editing && photoCache.has(opts.card!.code)) photoCache.set(res.card.code, photoCache.get(opts.card!.code) ?? null);
-        history.replaceState({ v: "master" }, "", "/");
-        await renderMaster(`Saved ${res.card.full_name}'s card.`);
+    void busy(save, async () => {
+      for (const id of Object.keys(errors)) setFieldError(id, "");
+      const check = validateFields(current() as unknown as Record<string, unknown>, localToday());
+      if (!check.ok) return showErrors(check.errors);
+      setStatus(status, "Saving…");
+      try {
+        let photoB64: string | null | undefined = undefined;
+        if (!editing || photoChanged) photoB64 = sourceImg ? await canvasToJpegBase64(cropToCanvas(sourceImg, crop, cropCanvas)) : null;
+        if (opts.mode === "public") {
+          const res = await api.create(check.fields, photoB64 ?? null);
+          designerDrafts.public = undefined;
+          setToken(res.token);
+          session = { role: "member", card: res.card };
+          updateHeader();
+          go("card", () => renderMyCard(res.card, photoB64 ?? null, true), true);
+        } else {
+          const res = await api.save(editing ? opts.card!.code : null, check.fields, editing ? photoB64 : (photoB64 ?? null));
+          designerDrafts.master = undefined;
+          go("master", () => renderMaster(`Saved ${res.card.full_name}'s card.`), true);
+        }
+      } catch (e) {
+        if (e instanceof ApiError) {
+          if (Object.keys(e.fields).length) showErrors(e.fields);
+          setStatus(status, e.message, "error");
+          if (e.status === 401) setTimeout(signOut, 1500);
+        } else setStatus(status, e instanceof Error ? e.message : "Couldn't save the card.", "error");
       }
-    } catch (e) {
-      if (e instanceof ApiError) {
-        showErrors(e.fields);
-        setStatus(status, e.message, "error");
-        if (e.status === 401) setTimeout(signOut, 1500);
-      } else setStatus(status, e instanceof Error ? e.message : "Couldn't save the card.", "error");
-    } finally {
-      save.disabled = false;
-    }
+    });
   });
 
   function showErrors(errs: FieldErrors): void {
@@ -511,6 +567,9 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
   }
 
   const title = opts.mode === "public" ? "Design a card" : editing ? `Edit ${opts.card!.full_name}'s card` : "New card";
+  const onUnload = (e: BeforeUnloadEvent) => {
+    if (designerDrafts[draftSlot]) e.preventDefault();
+  };
   show(
     h(
       "div",
@@ -528,42 +587,47 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
           eurionToggle((on) => {
             eurion = on;
             update();
-          }),
+          }, eurion),
           h("p", { class: "hint" }, "This is how the card prints: 3.375 × 2.125 in."),
         ),
       ),
     ),
   );
+  window.addEventListener("beforeunload", onUnload);
+  viewCleanup = () => {
+    window.removeEventListener("beforeunload", onUnload);
+    preview.dispose();
+  };
   syncPhotoControls();
-  update();
+  preview.draw({ ...start, full_name: cleanName(start.full_name) }, sourceImg ? cropToCanvas(sourceImg, crop, cropCanvas) : null, eurion);
+  if (opts.draft) update();
+  else designerDrafts[draftSlot] = undefined;
+  // Only real edits create a draft.
+  for (const el of [name, rank, dob, registered, renewed, code, fileInput]) el.addEventListener("change", update);
 }
 
 // ---------- my card ----------
 
-async function renderMyCard(card: CardRecord, photoB64?: string | null, message = ""): Promise<void> {
+async function renderMyCard(card: CardRecord, photoB64?: string | null, justSaved = false): Promise<void> {
   const status = statusLine();
-  if (message) setStatus(status, message);
-  let photo: string | null = photoB64 === undefined ? null : photoB64;
-  let loaded = photoB64 !== undefined || !card.has_photo;
-  const getPhoto = async () => {
-    if (!loaded) {
-      photo = (await api.myPhoto()).photo;
-      loaded = true;
-    }
-    return photo;
-  };
   const fields = fieldsOf(card);
   const preview = cardPreview("Your card");
   let eurion = false;
   let img: HTMLImageElement | null = null;
   const redraw = () => preview.draw(fields, img, eurion);
-
   const exp = expiresOn(parseYmd(card.registered)!, parseYmd(card.renewed));
+  const notice = justSaved
+    ? h("p", { class: "notice", id: "saved-note" }, `Card saved. Write down your member number, ${card.code}: you'll need it to open the card again.`)
+    : null;
+  const heading = h("h1", {}, `${card.full_name}'s card`);
+  if (notice) heading.setAttribute("aria-describedby", "saved-note");
+
   show(
     h(
       "div",
       { class: "mycard" },
-      h("h1", {}, `${card.full_name}'s card`),
+      heading,
+      notice,
       h(
         "div",
         { class: "card-view" },
@@ -598,122 +662,131 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, message 
       ),
     ),
   );
+  viewCleanup = preview.dispose;
   redraw();
   try {
-    img = await imageFromBase64(await getPhoto());
+    const b64 = photoB64 !== undefined ? photoB64 : card.has_photo ? (await api.myPhoto()).photo : null;
+    img = await imageFromBase64(b64);
     redraw();
   } catch (e) {
     setStatus(status, e instanceof ApiError ? e.message : "Couldn't load the photo.", "error");
+    if (e instanceof ApiError && e.status === 401) setTimeout(signOut, 1500);
   }
 }
 
 // ---------- master ----------
 
+interface MasterItem {
+  li: HTMLLIElement;
+  card: CardRecord;
+  drawn: boolean;
+  preview: ReturnType<typeof cardPreview>;
+}
+
 async function renderMaster(message = ""): Promise<void> {
   const status = statusLine();
-  const listEl = h("ul", { class: "card-list", "aria-label": "All cards" });
+  const listEl = h("ul", { class: "card-list", "aria-label": "All cards", tabindex: "-1" });
   const search = h("input", { type: "search", id: "m-search", placeholder: "Name or number", autocomplete: "off" });
   const rankFilter = h("select", { id: "m-rank" }, h("option", { value: "" }, "All ranks"), ...RANKS.map((r) => h("option", { value: r.key }, r.title)));
   const count = h("p", { class: "hint", "aria-live": "polite" });
-  let cards: CardRecord[] = [];
+  let list: CardList = { cards: [], matched: 0, truncated: false, rank_counts: {} };
+  const items = new Map<string, MasterItem>(); // `${code}:${updated}` -> list item, reused across searches
 
-  const allBtn = (eurion: boolean) => {
-    const b = h("button", { type: "button", class: eurion ? "btn primary" : "btn" }, eurion ? "Download all, with EURion" : "Download all, no EURion");
-    b.addEventListener("click", async () => {
-      const shown = filtered();
-      if (!shown.length) return setStatus(status, "No cards to download.", "error");
-      b.disabled = true;
-      try {
-        for (const [i, c] of shown.entries()) {
-          setStatus(status, `Getting photos… ${i + 1} of ${shown.length}`);
-          await photoFor(c);
-        }
-        setStatus(status, "Making the PDF…");
-        const bytes = await sheetPdf(shown.map((c) => printCard(fieldsOf(c), photoCache.get(c.code) ?? null)), { eurion });
-        saveFile(bytes, `CAP-cards-${shown.length}${eurion ? "-eurion" : ""}.pdf`);
-        setStatus(status, `Downloaded ${shown.length} card${shown.length === 1 ? "" : "s"}, 8 per page.`);
-      } catch (e) {
-        setStatus(status, e instanceof Error ? e.message : "Couldn't make the PDF.", "error");
-      } finally {
-        b.disabled = false;
-      }
-    });
-    return b;
+  // Thumbnails are drawn (and their photos fetched) only once they scroll into view, at 1x pixel ratio.
+  const seen = new IntersectionObserver((entries) => {
+    for (const en of entries) {
+      if (!en.isIntersecting) continue;
+      const item = [...items.values()].find((it) => it.li === en.target);
+      if (item && !item.drawn) drawItem(item);
+      seen.unobserve(en.target);
+    }
+  });
+  viewCleanup = () => {
+    seen.disconnect();
+    for (const it of items.values()) it.preview.dispose();
   };
 
-  const filtered = () => {
-    const q = search.value.trim().toLowerCase().replace(/[\s-]/g, "");
-    return cards.filter(
-      (c) => (!rankFilter.value || c.rank === rankFilter.value) && (!q || c.full_name.toLowerCase().replace(/\s/g, "").includes(q) || c.code.includes(q)),
-    );
-  };
-
-  const rankGrid = h("ul", { class: "rank-grid", "aria-label": "Ranks" });
-  const renderRanks = () => {
-    rankGrid.replaceChildren(
-      ...RANKS.map((r) => {
-        const n = cards.filter((c) => c.rank === r.key).length;
-        const pressed = rankFilter.value === r.key;
-        const btn = h(
-          "button",
-          { type: "button", class: "rank-tile", "aria-pressed": pressed ? "true" : "false" },
-          h("span", { class: "rank-tier" }, `Tier ${r.tier}`, h("span", { class: "dot", style: `background:${r.dot}`, "aria-hidden": "true" })),
-          h("span", { class: "rank-title" }, r.title),
-          h("span", { class: "rank-summary" }, r.summary),
-          h("span", { class: "rank-count" }, `${n} member${n === 1 ? "" : "s"}`),
-        );
-        btn.addEventListener("click", () => {
-          rankFilter.value = pressed ? "" : r.key;
-          renderList();
-        });
-        return h("li", {}, btn);
-      }),
-    );
-  };
-
-  const renderList = () => {
-    const shown = filtered();
-    count.textContent = `${shown.length} of ${cards.length} card${cards.length === 1 ? "" : "s"}`;
-    listEl.replaceChildren(...shown.map(cardItem));
-    renderRanks();
-  };
-
-  const cardItem = (c: CardRecord): HTMLElement => {
-    const fields = fieldsOf(c);
-    const preview = cardPreview("Card");
-    preview.draw(fields, null, false);
-    if (c.has_photo) {
-      photoFor(c)
+  const drawItem = (item: MasterItem) => {
+    item.drawn = true;
+    const fields = fieldsOf(item.card);
+    item.preview.draw(fields, null, false);
+    if (item.card.has_photo) {
+      photoFor(item.card)
         .then((b64) => imageFromBase64(b64))
-        .then((img) => img && preview.draw(fields, img, false))
+        .then((img) => img && item.preview.draw(fields, img, false))
         .catch(() => undefined);
     }
+  };
+
+  // Rank tiles: built once, updated in place so focus stays on the pressed tile.
+  const rankTiles = RANKS.map((r) => {
+    const countEl = h("span", { class: "rank-count" });
+    const btn = h(
+      "button",
+      { type: "button", class: "rank-tile", "aria-pressed": "false" },
+      h("span", { class: "rank-tier" }, `Tier ${r.tier}`, h("span", { class: "dot", style: `background:${r.dot}`, "aria-hidden": "true" })),
+      h("span", { class: "rank-title" }, r.title),
+      h("span", { class: "rank-summary" }, r.summary),
+      countEl,
+    );
+    btn.addEventListener("click", () => {
+      rankFilter.value = rankFilter.value === r.key ? "" : r.key;
+      void load();
+    });
+    return { r, btn, countEl };
+  });
+  const rankGrid = h("ul", { class: "rank-grid", "aria-label": "Ranks" }, ...rankTiles.map((t) => h("li", {}, t.btn)));
+  const syncRanks = () => {
+    for (const t of rankTiles) {
+      const n = list.rank_counts[t.r.key] ?? 0;
+      t.countEl.textContent = `${n} member${n === 1 ? "" : "s"}`;
+      t.btn.setAttribute("aria-pressed", String(rankFilter.value === t.r.key));
+    }
+  };
+
+  const itemFor = (c: CardRecord): MasterItem => {
+    const key = `${c.code}:${c.updated}`;
+    const known = items.get(key);
+    if (known) return known;
+    const preview = cardPreview("Card", 1);
     const itemStatus = statusLine();
+    const fields = fieldsOf(c);
     const exp = expiresOn(parseYmd(c.registered)!, parseYmd(c.renewed));
-    const del = h("button", { type: "button", class: "btn small danger" }, "Delete");
-    del.addEventListener("click", async () => {
-      if (!confirm(`Delete ${c.full_name}'s card (${c.code})? This can't be undone.`)) return;
-      try {
-        await api.remove(c.code);
-        cards = cards.filter((x) => x.code !== c.code);
-        photoCache.delete(c.code);
-        renderList();
-        setStatus(status, `Deleted ${c.full_name}'s card.`);
-      } catch (e) {
-        handleMasterError(e, itemStatus);
-      }
-    });
     const edit = h("button", { type: "button", class: "btn small" }, "Edit");
-    edit.addEventListener("click", async () => {
-      try {
-        const photo = await photoFor(c);
-        history.pushState({ v: "edit" }, "", "/");
-        await renderDesigner({ mode: "master-edit", card: c, photo });
-      } catch (e) {
-        handleMasterError(e, itemStatus);
-      }
-    });
-    return h(
+    edit.addEventListener("click", () =>
+      busy(edit, async () => {
+        try {
+          const photo = await photoFor(c);
+          go("edit", () => renderDesigner({ mode: "master-edit", card: c, photo }));
+        } catch (e) {
+          handleMasterError(e, itemStatus);
+        }
+      }),
+    );
+    const del = h("button", { type: "button", class: "btn small danger" }, "Delete");
+    del.addEventListener("click", () =>
+      busy(del, async () => {
+        if (!confirm(`Delete ${c.full_name}'s card (${c.code})? This can't be undone.`)) return;
+        try {
+          await api.remove(c.code);
+          const idx = list.cards.findIndex((x) => x.code === c.code);
+          list.cards = list.cards.filter((x) => x.code !== c.code);
+          list.matched--;
+          list.rank_counts[c.rank] = Math.max(0, (list.rank_counts[c.rank] ?? 1) - 1);
+          items.get(key)?.preview.dispose();
+          items.delete(key);
+          renderList();
+          setStatus(status, `Deleted ${c.full_name}'s card.`);
+          // Keep keyboard focus in the list: the next card's Edit, or the list itself.
+          const next = list.cards[Math.min(idx, list.cards.length - 1)];
+          const nextBtn = next ? items.get(`${next.code}:${next.updated}`)?.li.querySelector("button") : null;
+          (nextBtn ?? listEl).focus();
+        } catch (e) {
+          handleMasterError(e, itemStatus);
+        }
+      }),
+    );
+    const li = h(
       "li",
       { class: "card-item" },
       preview.el,
@@ -726,18 +799,86 @@ async function renderMaster(message = ""): Promise<void> {
       h("div", { class: "actions" }, edit, downloadButtons(() => fields, () => photoFor(c), itemStatus), del),
       itemStatus,
     );
+    const item: MasterItem = { li, card: c, drawn: false, preview };
+    items.set(key, item);
+    seen.observe(li);
+    return item;
   };
+
+  const renderList = () => {
+    listEl.replaceChildren(...list.cards.map((c) => itemFor(c).li));
+    const shown = list.cards.length;
+    count.textContent = list.truncated
+      ? `Showing the first ${shown.toLocaleString()} of ${list.matched.toLocaleString()} matching cards. Search to narrow it down.`
+      : `${shown} card${shown === 1 ? "" : "s"}${search.value.trim() || rankFilter.value ? " match" : ""}`;
+    syncRanks();
+  };
+
+  let loadSeq = 0;
+  const load = async () => {
+    const seq = ++loadSeq;
+    try {
+      const res = await api.allCards(search.value.trim(), rankFilter.value);
+      if (seq !== loadSeq) return; // a newer search answered first
+      list = res;
+      renderList();
+    } catch (e) {
+      if (seq === loadSeq) handleMasterError(e, status);
+    }
+  };
+  let debounce = 0;
+  search.addEventListener("input", () => {
+    clearTimeout(debounce);
+    debounce = window.setTimeout(load, 250);
+  });
+  rankFilter.addEventListener("change", () => void load());
 
   const handleMasterError = (e: unknown, where: HTMLElement) => {
     setStatus(where, e instanceof Error ? e.message : "Something went wrong.", "error");
     if (e instanceof ApiError && e.status === 401) setTimeout(signOut, 1500);
   };
 
+  const allBtn = (eurion: boolean) => {
+    const b = h("button", { type: "button", class: eurion ? "btn primary" : "btn" }, eurion ? "Download all, with EURion" : "Download all, no EURion");
+    b.addEventListener("click", () =>
+      busy(b, async () => {
+        const shown = list.cards;
+        if (!shown.length) return setStatus(status, "No cards to download.", "error");
+        try {
+          let done = 0;
+          setStatus(status, `Getting photos… 0 of ${shown.length}`);
+          const photos = await Promise.all(
+            shown.map((c) =>
+              photoFor(c).then((p) => {
+                done++;
+                if (done % 5 === 0 || done === shown.length) status.textContent = `Getting photos… ${done} of ${shown.length}`;
+                return p;
+              }),
+            ),
+          );
+          setStatus(status, "Making the PDF…");
+          const bad: string[] = [];
+          const bytes = await sheetPdf(
+            shown.map((c, i) => printCard(fieldsOf(c), photos[i] ?? null)),
+            { eurion, onBadPhoto: (code) => bad.push(shown.find((c) => c.code === code)?.full_name ?? code) },
+          );
+          saveFile(bytes, `CAP-cards-${shown.length}${eurion ? "-eurion" : ""}.pdf`);
+          setStatus(
+            status,
+            `Downloaded ${shown.length} card${shown.length === 1 ? "" : "s"}, 8 per page.` +
+              (bad.length ? ` These photos couldn't be printed, so their frames are empty: ${bad.join(", ")}.` : ""),
+            bad.length ? "error" : "info",
+          );
+        } catch (e) {
+          handleMasterError(e, status);
+        }
+      }),
+    );
+    return b;
+  };
+
   const newBtn = h("button", { type: "button", class: "btn primary" }, "New card");
-  newBtn.addEventListener("click", () => {
-    history.pushState({ v: "edit" }, "", "/");
-    renderDesigner({ mode: "master-new" });
-  });
+  newBtn.addEventListener("click", () => go("edit", () => renderDesigner(designerDrafts.master?.mode === "master-new" ? designerDrafts.master : { mode: "master-new" })));
 
   show(
     h(
@@ -759,22 +900,7 @@ async function renderMaster(message = ""): Promise<void> {
     ),
   );
   if (message) setStatus(status, message);
-  search.addEventListener("input", renderList);
-  rankFilter.addEventListener("change", renderList);
-  try {
-    cards = (await api.allCards()).cards;
-    renderList();
-  } catch (e) {
-    handleMasterError(e, status);
-  }
-}
-
-async function photoFor(c: CardRecord): Promise<string | null> {
-  if (!c.has_photo) return null;
-  if (photoCache.has(c.code)) return photoCache.get(c.code) ?? null;
-  const { photo } = await api.photoOf(c.code);
-  photoCache.set(c.code, photo);
-  return photo;
+  await load();
 }
 
 function pinPanel(): HTMLElement {
@@ -792,32 +918,26 @@ function pinPanel(): HTMLElement {
     h("div", { class: "actions" }, submit),
     status,
   );
-  form.addEventListener("submit", async (ev) => {
+  form.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    if (next.value.length < 12) return setStatus(status, "The new PIN needs at least 12 characters.", "error");
-    if (next.value !== again.value) return setStatus(status, "The two new PINs don't match.", "error");
-    submit.disabled = true;
-    try {
-      const { token } = await api.changePin(current.value, next.value);
-      setToken(token);
-      form.reset();
-      setStatus(status, "PIN changed. Use the new PIN next time.");
-    } catch (e) {
-      setStatus(status, e instanceof Error ? e.message : "Couldn't change the PIN.", "error");
-    } finally {
-      submit.disabled = false;
-    }
+    void busy(submit, async () => {
+      if (next.value.length < 12) return setStatus(status, "The new PIN needs at least 12 characters.", "error");
+      if (next.value !== again.value) return setStatus(status, "The two new PINs don't match.", "error");
+      try {
+        const { token } = await api.changePin(current.value, next.value);
+        setToken(token);
+        form.reset();
+        setStatus(status, "PIN changed. Use the new PIN next time.");
+      } catch (e) {
+        setStatus(status, e instanceof Error ? e.message : "Couldn't change the PIN.", "error");
+        if (e instanceof ApiError && e.status === 401 && !(e.fields as Record<string, string>).current) setTimeout(signOut, 1500);
+      }
+    });
   });
   return h("details", { class: "panel pin-panel" }, h("summary", {}, "Change the master PIN"), form);
 }
 
 // ---------- start ----------
-
-window.addEventListener("popstate", () => {
-  if (session?.role === "master") renderMaster();
-  else if (session?.role === "member" && session.card) renderMyCard(session.card);
-  else renderHome();
-});
 
 async function start(): Promise<void> {
   loadCardFonts();
@@ -826,14 +946,30 @@ async function start(): Promise<void> {
       const res = await api.me();
       session = res.role === "master" ? { role: "master" } : { role: "member", card: res.card };
       updateHeader();
-      if (res.role === "master") return void (await renderMaster());
-      return void (await renderMyCard(res.card));
-    } catch {
-      setToken(null);
+      if (res.role === "master") return go("master", () => renderMaster(), true);
+      return go("card", () => renderMyCard(res.card), true);
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        setToken(null);
+      } else {
+        // Offline or a server hiccup: keep the sign-in and offer to try again.
+        const retry = h("button", { type: "button", class: "btn primary", onclick: () => void start() }, "Try again");
+        const other = h("button", { type: "button", class: "btn", onclick: signOut }, "Use a different number");
+        show(
+          h(
+            "div",
+            { class: "panel" },
+            h("h1", {}, "Can't reach the card office"),
+            h("p", {}, e instanceof Error ? e.message : "Please try again."),
+            h("div", { class: "actions" }, retry, other),
+          ),
+        );
+        return;
+      }
     }
   }
   updateHeader();
-  renderHome();
+  go("home", renderHome, true);
 }
 
-start();
+void start();

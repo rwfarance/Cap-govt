@@ -10,7 +10,7 @@ export default defineConfig({
       miniflare: {
         bindings: {
           TEST_MIGRATIONS: await readD1Migrations(path.join(import.meta.dirname, "migrations")),
-          ADMIN_CODE: "5550100200300" // a made-up test number, not the real master number,
+          ADMIN_CODE: "5550100200300", // a made-up test number, not the real master number
           SESSION_KEY: "test-session-key-not-secret",
         },
       },

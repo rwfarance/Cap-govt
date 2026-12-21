@@ -1,6 +1,7 @@
 // A member card's fields, their rules, and the values printed on the card.
 
 import { ageOn, compareYmd, expiresOn, formatYmd, parseYmd, type Ymd } from "./dates";
+import { readJpegFrame, isPrintableFrame } from "./jpeg";
 import { isWinAnsi } from "./metrics";
 import { RANK_KEYS, rankOf, type Rank } from "./ranks";
 
@@ -21,16 +22,21 @@ export interface CardRecord extends CardFields {
 
 export const CODE_RE = /^\d{13}$/;
 export const NAME_MAX = 60;
-export const PHOTO_MAX_BYTES = 1_000_000;
+/** The page makes 624 x 800 JPEGs of about 100-200 KB; this cap keeps the Free D1 database from filling. */
+export const PHOTO_MAX_BYTES = 400_000;
 /** The photo frame on the card is 46.0512 x 59.04 pt; uploads are cropped to this ratio. */
 export const PHOTO_ASPECT = 46.0512 / 59.04;
 export const PHOTO_PX = { w: 624, h: 800 } as const;
 
 export type FieldErrors = Partial<Record<keyof CardFields | "photo", string>>;
 
-/** Collapses runs of spaces and trims. */
+/**
+ * Normalises a name for printing: Unicode NFC (so a decomposed "e + accent" becomes "é", which the
+ * card fonts can print), no soft hyphens (invisible on screen, a visible hyphen in the PDF),
+ * runs of spaces collapsed, ends trimmed.
+ */
 export function cleanName(name: string): string {
-  return name.replace(/\s+/g, " ").trim();
+  return name.normalize("NFC").replace(/\u00ad/g, "").replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -118,7 +124,15 @@ export function cardFace(f: CardFields, today: Ymd): CardFace {
   };
 }
 
-/** True when the bytes start like a JPEG file. */
-export function isJpeg(bytes: Uint8Array): boolean {
-  return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+/**
+ * Checks the start of an uploaded photo (the first few KB are enough): it must be the kind of JPEG
+ * the page makes, 624 x 800, 8-bit, greyscale or RGB, baseline or progressive, with no Exif
+ * rotation that the PDF would ignore. Returns an error message, or null if it's fine.
+ */
+export function photoHeadProblem(head: Uint8Array): string | null {
+  const frame = readJpegFrame(head);
+  if (!isPrintableFrame(frame)) return "The photo must be a JPEG made by this page.";
+  if (frame.width !== PHOTO_PX.w || frame.height !== PHOTO_PX.h) return `The photo must be ${PHOTO_PX.w} x ${PHOTO_PX.h} pixels.`;
+  if (frame.exif) return "The photo must not carry Exif data.";
+  return null;
 }

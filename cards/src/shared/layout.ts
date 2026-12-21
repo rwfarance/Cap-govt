@@ -105,9 +105,14 @@ export function cardOps(face: CardFace, opts: LayoutOptions): Op[] {
   let name = face.name;
   const full = textWidth("HB", NAME_SIZE, name);
   if (full > nameMax) {
-    size = Math.max(NAME_MIN_SIZE, (NAME_SIZE * nameMax) / full);
-    while (name.length > 1 && textWidth("HB", size, name) > nameMax) {
-      name = name.slice(0, -2).trimEnd() + "\u2026";
+    // Width scales linearly with size, so this size fits exactly; the floor keeps rounding from
+    // making it a hair too wide. Only a name that doesn't fit even at the minimum size is cut.
+    size = Math.max(NAME_MIN_SIZE, Math.floor(((NAME_SIZE * nameMax) / full) * 1000) / 1000);
+    const chars = [...name];
+    while (chars.length > 1 && textWidth("HB", size, name) > nameMax + 1e-6) {
+      chars.splice(chars[chars.length - 1] === "\u2026" ? -2 : -1, 2, "\u2026");
+      while (chars.length > 1 && chars[chars.length - 2] === " ") chars.splice(-2, 1);
+      name = chars.join("");
     }
   }
   ops.push(text(NAME_X, 111.24, name, "HB", size, 0, C.white));

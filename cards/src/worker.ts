@@ -5,17 +5,18 @@
 //   POST /api/cards          card fields + photo     -> anyone can create a card with an unused number
 //   GET  /api/me                                     -> the signed-in card (member) or {role: master}
 //   GET  /api/me/photo                               -> the signed-in card's photo
-//   GET  /api/admin/cards                            -> every card (master)
+//   POST /api/admin/cards    {q?, rank?}             -> search every card (master)
 //   POST /api/admin/photo    {code}                  -> one card's photo (master)
 //   POST /api/admin/save     {original_code?, ...}   -> create or change a card (master)
 //   POST /api/admin/delete   {code}                  -> delete a card (master)
 //   POST /api/admin/pin      {current, next}         -> change the master PIN (master)
-// Member numbers never travel in URLs. Photos are base64 JPEG strings, passed through untouched,
-// so the Worker stays well inside the Free plan's 10 ms of CPU per request.
+// Member numbers never travel in URLs. Photos are base64 JPEG strings, checked from their first
+// few KB and then passed through untouched, so the Worker stays inside the Free plan's 10 ms of CPU.
 
 import { checkPin, hashPin, PIN_MAX_LENGTH, PIN_MIN_LENGTH, safeEqual, signToken, verifyToken, type Session } from "./auth";
-import { isJpeg, PHOTO_MAX_BYTES, validateFields, type CardFields, type CardRecord } from "./shared/card";
+import { PHOTO_MAX_BYTES, photoHeadProblem, validateFields, type CardFields, type CardRecord } from "./shared/card";
 import { utcToday } from "./shared/dates";
+import { RANK_KEYS } from "./shared/ranks";
 import { APP_CSS, APP_JS, ASSET_HASH, FAVICON_SVG, INDEX_HTML } from "./generated/assets";
 
 export interface Env {
@@ -27,11 +28,16 @@ export interface Env {
 }
 
 export const LIMITS = {
+  /** Wrong member numbers / PINs per address per window. */
   failWindowMs: 15 * 60 * 1000,
   maxFails: 10,
+  /** Cards one address may create per day, and all public visitors together. */
   madeWindowMs: 24 * 3600 * 1000,
   maxMade: 20,
+  maxMadeGlobal: 300,
   maxBodyBytes: 2_000_000,
+  /** Cards returned by one master search. */
+  listLimit: 1000,
 };
 
 class HttpError extends Error {
@@ -110,20 +116,19 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (origin && origin !== url.origin) throw new HttpError(403, "Requests from other sites aren't allowed.");
   }
 
-  const ip = request.headers.get("CF-Connecting-IP") ?? "local";
-  const key = `${method} ${path}`;
-  switch (key) {
+  const key = rateKey(request.headers.get("CF-Connecting-IP") ?? "local");
+  switch (`${method} ${path}`) {
     case "POST /api/login":
-      return login(env, ip, await body(request));
+      return login(env, key, await body(request));
     case "POST /api/cards":
-      return createCard(env, ip, await body(request));
+      return createCard(env, key, await body(request));
     case "GET /api/me":
       return me(env, await session(request, env));
     case "GET /api/me/photo":
       return myPhoto(env, await session(request, env));
-    case "GET /api/admin/cards":
+    case "POST /api/admin/cards":
       await master(request, env);
-      return listCards(env);
+      return listCards(env, await body(request));
     case "POST /api/admin/photo":
       await master(request, env);
       return adminPhoto(env, await body(request));
@@ -135,37 +140,99 @@ async function route(request: Request, env: Env): Promise<Response> {
       return adminDelete(env, await body(request));
     case "POST /api/admin/pin":
       await master(request, env);
-      return changePin(env, ip, await body(request));
+      return changePin(env, key, await body(request));
     default:
       throw new HttpError(404, "Not found.");
   }
 }
 
+// ---------- rate limits ----------
+
+/**
+ * The key rate limits are counted under: the full address for IPv4, the /64 network for IPv6
+ * (one home or server gets a whole /64, so per-address counting would let it rotate freely).
+ */
+export function rateKey(ip: string): string {
+  const addr = ip.trim().toLowerCase();
+  if (!addr.includes(":")) return addr;
+  const [head = "", tail = ""] = addr.split("::", 2);
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const last = t.length ? t[t.length - 1]! : h[h.length - 1] ?? "";
+  if (last.includes(".")) return last; // IPv4-mapped (::ffff:1.2.3.4)
+  const zeros = addr.includes("::") ? Array(Math.max(0, 8 - h.length - t.length)).fill("0") : [];
+  const groups = [...h, ...zeros, ...t].slice(0, 4).map((g) => g.replace(/^0+(?=.)/, ""));
+  return `${groups.join(":")}::/64`;
+}
+
+/** One recorded try: `count` (this address) and `total` (everyone) include it; `release()` removes it. */
+interface Attempt {
+  count: number;
+  total: number;
+  release(): Promise<void>;
+}
+
+/**
+ * Records a try before anything is checked, and counts the tries in the window, in one D1
+ * transaction. Parallel requests therefore can't all slip under the limit, and if the try can't
+ * be recorded (database full, daily write quota used up) nothing is checked: fail closed.
+ */
+async function recordTry(env: Env, table: "fails" | "made", key: string, windowMs: number): Promise<Attempt> {
+  const now = Date.now();
+  let rows: D1Result[];
+  try {
+    rows = await env.DB.batch([
+      env.DB.prepare(`INSERT INTO ${table} (ip, at) VALUES (?, ?) RETURNING rowid AS id`).bind(key, now),
+      env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE ip = ? AND at > ?`).bind(key, now - windowMs),
+      env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE at > ?`).bind(now - windowMs),
+      env.DB.prepare(`DELETE FROM ${table} WHERE at < ?`).bind(now - Math.max(windowMs, 24 * 3600 * 1000)),
+    ]);
+  } catch (err) {
+    console.error(`Couldn't record a try in ${table}`, err instanceof Error ? err.message : err);
+    throw new HttpError(503, "The card office is busy. Please try again later.");
+  }
+  const id = (rows[0]!.results[0] as { id: number }).id;
+  const count = (rows[1]!.results[0] as { n: number }).n;
+  const total = (rows[2]!.results[0] as { n: number }).n;
+  return {
+    count,
+    total,
+    async release() {
+      await env.DB.prepare(`DELETE FROM ${table} WHERE rowid = ?`).bind(id).run();
+    },
+  };
+}
+
+async function guardedTry(env: Env, key: string): Promise<Attempt> {
+  const attempt = await recordTry(env, "fails", key, LIMITS.failWindowMs);
+  if (attempt.count > LIMITS.maxFails) throw new HttpError(429, "Too many wrong tries. Please wait 15 minutes and try again.");
+  return attempt;
+}
+
 // ---------- sign-in ----------
 
-async function login(env: Env, ip: string, input: Record<string, unknown>): Promise<Response> {
-  await checkFails(env, ip);
+async function login(env: Env, key: string, input: Record<string, unknown>): Promise<Response> {
   const code = digitsOnly(input.code);
   if (code.length !== 13) throw new HttpError(400, "Enter the 13-digit member number.");
+  const attempt = await guardedTry(env, key);
 
   if (safeEqual(code, env.ADMIN_CODE)) {
     const pin = typeof input.pin === "string" ? input.pin : "";
-    if (!pin) return json({ needPin: true });
+    if (!pin) {
+      await attempt.release();
+      return json({ needPin: true });
+    }
     const stored = await getMeta(env, "pin");
     if (!stored) throw new HttpError(503, "The master PIN hasn't been set up.");
-    if (!(await checkPin(pin, stored))) {
-      await recordFail(env, ip);
-      throw new HttpError(401, "That PIN isn't right.");
-    }
+    if (!(await checkPin(pin, stored))) throw new HttpError(401, "That PIN isn't right.");
+    await attempt.release();
     const pinVer = await getPinVer(env);
     return json({ role: "master", token: await signToken({ role: "master", pinVer }, env.SESSION_KEY) });
   }
 
   const card = await getCard(env, code);
-  if (!card) {
-    await recordFail(env, ip);
-    throw new HttpError(404, "No card has that number. Check the 13 digits.");
-  }
+  if (!card) throw new HttpError(404, "No card has that number. Check the 13 digits.");
+  await attempt.release();
   return json({ role: "member", token: await signToken({ role: "member", code }, env.SESSION_KEY), card });
 }
 
@@ -199,16 +266,25 @@ async function myPhoto(env: Env, s: Session): Promise<Response> {
 
 // ---------- public create ----------
 
-async function createCard(env: Env, ip: string, input: Record<string, unknown>): Promise<Response> {
-  await checkFails(env, ip);
-  const since = Date.now() - LIMITS.madeWindowMs;
-  const made = await env.DB.prepare("SELECT COUNT(*) AS n FROM made WHERE ip = ? AND at > ?").bind(ip, since).first<{ n: number }>();
-  if ((made?.n ?? 0) >= LIMITS.maxMade) throw new HttpError(429, "You've made a lot of cards today. Please try again tomorrow.");
-
+async function createCard(env: Env, key: string, input: Record<string, unknown>): Promise<Response> {
   const fields = checkFields(input);
   const photo = checkPhoto(input.photo);
+
+  // A "taken" answer tells whether a number exists, so every try counts until it succeeds.
+  const fail = await guardedTry(env, key);
+  const made = await recordTry(env, "made", key, LIMITS.madeWindowMs);
+  if (made.count > LIMITS.maxMade || made.total > LIMITS.maxMadeGlobal) {
+    await Promise.all([made.release(), fail.release()]);
+    throw new HttpError(
+      429,
+      made.count > LIMITS.maxMade
+        ? "You've made a lot of cards today. Please try again tomorrow."
+        : "The card office has made all the cards it can today. Please try again tomorrow.",
+    );
+  }
+
   if (safeEqual(fields.code, env.ADMIN_CODE)) {
-    await recordFail(env, ip);
+    await made.release();
     throw takenError();
   }
   const now = Date.now();
@@ -219,13 +295,10 @@ async function createCard(env: Env, ip: string, input: Record<string, unknown>):
     .bind(fields.code, fields.full_name, fields.rank, fields.dob, fields.registered, fields.renewed, photo ?? null, now, now)
     .run();
   if (!res.meta.changes) {
-    await recordFail(env, ip);
+    await made.release();
     throw takenError();
   }
-  await env.DB.batch([
-    env.DB.prepare("INSERT INTO made (ip, at) VALUES (?, ?)").bind(ip, now),
-    env.DB.prepare("DELETE FROM made WHERE at < ?").bind(now - LIMITS.madeWindowMs),
-  ]);
+  await fail.release();
   const card = (await getCard(env, fields.code))!;
   const token = await signToken({ role: "member", code: fields.code }, env.SESSION_KEY);
   return json({ role: "member", token, card }, 201);
@@ -239,12 +312,24 @@ function takenError(): HttpError {
 
 // ---------- master ----------
 
-async function listCards(env: Env): Promise<Response> {
-  const { results } = await env.DB.prepare(
-    `SELECT code, full_name, rank, dob, registered, renewed, photo IS NOT NULL AS has_photo, created, updated
-     FROM cards ORDER BY full_name COLLATE NOCASE, code LIMIT 5000`,
-  ).run<CardRow>();
-  return json({ cards: results.map(toRecord) });
+const CARD_COLUMNS = "code, full_name, rank, dob, registered, renewed, photo IS NOT NULL AS has_photo, created, updated";
+
+/** Search by name (spaces and hyphens ignored) or number, optionally one rank; plus counts per rank. */
+async function listCards(env: Env, input: Record<string, unknown>): Promise<Response> {
+  const q = typeof input.q === "string" ? input.q.toLowerCase().replace(/[\s-]/g, "").slice(0, 60) : "";
+  const rank = typeof input.rank === "string" && RANK_KEYS.includes(input.rank) ? input.rank : "";
+  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const where = `(?1 = '' OR rank = ?1) AND (?2 = '' OR replace(replace(lower(full_name), ' ', ''), '-', '') LIKE ?3 ESCAPE '\\' OR code LIKE ?3 ESCAPE '\\')`;
+  const [list, total, ranks] = await env.DB.batch([
+    env.DB.prepare(`SELECT ${CARD_COLUMNS} FROM cards WHERE ${where} ORDER BY full_name COLLATE NOCASE, code LIMIT ?4`).bind(rank, q, like, LIMITS.listLimit),
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM cards WHERE ${where}`).bind(rank, q, like),
+    env.DB.prepare("SELECT rank, COUNT(*) AS n FROM cards GROUP BY rank"),
+  ]);
+  const cards = (list!.results as unknown as CardRow[]).map(toRecord);
+  const matched = (total!.results[0] as { n: number }).n;
+  const rankCounts: Record<string, number> = {};
+  for (const r of ranks!.results as Array<{ rank: string; n: number }>) rankCounts[r.rank] = r.n;
+  return json({ cards, matched, truncated: matched > cards.length, rank_counts: rankCounts });
 }
 
 async function adminPhoto(env: Env, input: Record<string, unknown>): Promise<Response> {
@@ -278,10 +363,18 @@ async function adminSave(env: Env, input: Record<string, unknown>): Promise<Resp
     sets.push("photo = ?");
     args.push(photo);
   }
-  const res = await env.DB.prepare(`UPDATE cards SET ${sets.join(", ")} WHERE code = ?`)
-    .bind(...args, original)
-    .run();
-  if (!res.meta.changes) throw new HttpError(404, "That card no longer exists.");
+  let changes = 0;
+  try {
+    const res = await env.DB.prepare(`UPDATE cards SET ${sets.join(", ")} WHERE code = ?`)
+      .bind(...args, original)
+      .run();
+    changes = res.meta.changes;
+  } catch (err) {
+    // Another save took the new number between the check above and this update.
+    if (err instanceof Error && /UNIQUE|PRIMARY KEY/i.test(err.message)) throw takenError();
+    throw err;
+  }
+  if (!changes) throw new HttpError(404, "That card no longer exists.");
   return json({ card: await getCard(env, fields.code) });
 }
 
@@ -292,15 +385,9 @@ async function adminDelete(env: Env, input: Record<string, unknown>): Promise<Re
   return json({ deleted: code });
 }
 
-async function changePin(env: Env, ip: string, input: Record<string, unknown>): Promise<Response> {
-  await checkFails(env, ip);
+async function changePin(env: Env, key: string, input: Record<string, unknown>): Promise<Response> {
   const current = typeof input.current === "string" ? input.current : "";
   const next = typeof input.next === "string" ? input.next : "";
-  const stored = await getMeta(env, "pin");
-  if (!stored || !(await checkPin(current, stored))) {
-    await recordFail(env, ip);
-    throw new HttpError(401, "Your current PIN isn't right.", { fields: { current: "That PIN isn't right." } });
-  }
   if (next.length < PIN_MIN_LENGTH || next.length > PIN_MAX_LENGTH) {
     throw new HttpError(400, `The new PIN needs ${PIN_MIN_LENGTH} to ${PIN_MAX_LENGTH} characters.`, {
       fields: { next: `Use at least ${PIN_MIN_LENGTH} characters.` },
@@ -311,6 +398,12 @@ async function changePin(env: Env, ip: string, input: Record<string, unknown>): 
       fields: { next: "Choose a different PIN." },
     });
   }
+  const attempt = await guardedTry(env, key);
+  const stored = await getMeta(env, "pin");
+  if (!stored || !(await checkPin(current, stored))) {
+    throw new HttpError(401, "Your current PIN isn't right.", { fields: { current: "That PIN isn't right." } });
+  }
+  await attempt.release();
   const pinVer = (await getPinVer(env)) + 1;
   await env.DB.batch([
     env.DB.prepare("INSERT INTO meta (k, v) VALUES ('pin', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v").bind(await hashPin(next)),
@@ -349,12 +442,7 @@ function toRecord(r: CardRow): CardRecord {
 
 async function getCard(env: Env, code: string): Promise<CardRecord | null> {
   if (!/^\d{13}$/.test(code)) return null;
-  const row = await env.DB.prepare(
-    `SELECT code, full_name, rank, dob, registered, renewed, photo IS NOT NULL AS has_photo, created, updated
-     FROM cards WHERE code = ?`,
-  )
-    .bind(code)
-    .first<CardRow>();
+  const row = await env.DB.prepare(`SELECT ${CARD_COLUMNS} FROM cards WHERE code = ?`).bind(code).first<CardRow>();
   return row ? toRecord(row) : null;
 }
 
@@ -374,20 +462,6 @@ async function getPinVer(env: Env): Promise<number> {
   return Number(await getMeta(env, "pin_ver")) || 1;
 }
 
-async function checkFails(env: Env, ip: string): Promise<void> {
-  const since = Date.now() - LIMITS.failWindowMs;
-  const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM fails WHERE ip = ? AND at > ?").bind(ip, since).first<{ n: number }>();
-  if ((row?.n ?? 0) >= LIMITS.maxFails) throw new HttpError(429, "Too many wrong tries. Please wait 15 minutes and try again.");
-}
-
-async function recordFail(env: Env, ip: string): Promise<void> {
-  const now = Date.now();
-  await env.DB.batch([
-    env.DB.prepare("INSERT INTO fails (ip, at) VALUES (?, ?)").bind(ip, now),
-    env.DB.prepare("DELETE FROM fails WHERE at < ?").bind(now - 24 * 3600 * 1000),
-  ]);
-}
-
 // ---------- input helpers ----------
 
 function checkFields(input: Record<string, unknown>): CardFields {
@@ -397,14 +471,22 @@ function checkFields(input: Record<string, unknown>): CardFields {
 }
 
 const B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+/** 16 KB of decoded header is plenty to reach a JPEG's frame header. */
+const HEAD_B64_CHARS = (16 * 1024 * 4) / 3;
 
-/** A base64 JPEG no bigger than PHOTO_MAX_BYTES, checked without decoding all of it. */
+/**
+ * A base64 JPEG of the kind the page makes: no bigger than PHOTO_MAX_BYTES, 624 x 800, printable.
+ * Only the first 16 KB are decoded, so this costs next to no CPU.
+ */
 function checkPhoto(v: unknown): string | null {
   if (v === undefined || v === null || v === "") return null;
-  const bad = new HttpError(400, "The photo must be a JPEG under 1 MB.", { fields: { photo: "Choose another photo." } });
-  if (typeof v !== "string" || v.length % 4 !== 0 || v.length > Math.ceil(PHOTO_MAX_BYTES / 3) * 4 || !B64_RE.test(v)) throw bad;
-  const head = Uint8Array.from(atob(v.slice(0, 8)), (c) => c.charCodeAt(0));
-  if (!isJpeg(head)) throw bad;
+  const bad = (msg: string) => new HttpError(400, msg, { fields: { photo: msg } });
+  if (typeof v !== "string" || v.length % 4 !== 0 || !B64_RE.test(v)) throw bad("Choose another photo.");
+  if (v.length > Math.ceil(PHOTO_MAX_BYTES / 3) * 4) throw bad("The photo is too big. Choose another picture.");
+  const headB64 = v.slice(0, Math.floor(HEAD_B64_CHARS / 4) * 4);
+  const head = Uint8Array.from(atob(headB64), (c) => c.charCodeAt(0));
+  const problem = photoHeadProblem(head);
+  if (problem) throw bad(problem);
   return v;
 }
 

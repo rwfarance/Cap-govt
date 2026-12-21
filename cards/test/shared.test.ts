@@ -162,3 +162,52 @@ describe("auth", () => {
     expect(await checkPin("anything", "garbage")).toBe(false);
   });
 });
+
+describe("review fixes", () => {
+  const today = ymd("2026-12-21");
+  const nameOp = (full_name: string) => {
+    const ops = cardOps(cardFace({ code: "5550100200300", full_name, rank: "citizen", dob: "2010-01-01", registered: "2026-01-01", renewed: null }, today), { eurion: false, hasPhoto: false });
+    return ops.find((o) => o.t === "text" && o.font === "HB" && o.y === 111.24) as Extract<ReturnType<typeof cardOps>[number], { t: "text" }>;
+  };
+
+  it("shrinks a long name without cutting it when it fits at 7 pt or more", () => {
+    for (const n of ["Alexander Christopher Worthington", "Alexander Maximilian Rodríguez-García", "Alexander Jacqueline Van der Merwe"]) {
+      const op = nameOp(n);
+      expect(op.text).toBe(n);
+      expect(op.size).toBeLessThan(11.5);
+      expect(textWidth("HB", op.size, op.text)).toBeLessThanOrEqual(230.76 - 68.3712);
+    }
+  });
+
+  it("cuts only names too long even at 7 pt, and keeps them inside the card", () => {
+    const op = nameOp("Maximiliana Alexandrina Featherstonehaugh-Worthington III");
+    expect(op.size).toBe(7);
+    expect(op.text.endsWith("\u2026")).toBe(true);
+    expect(op.text).not.toMatch(/ \u2026$/);
+    expect(textWidth("HB", op.size, op.text)).toBeLessThanOrEqual(230.76 - 68.3712);
+  });
+
+  it("normalises names: decomposed accents accepted, soft hyphens removed", () => {
+    const r = validateFields({ code: "5550100200300", full_name: "Jose\u0301 Anna\u00adMaria", rank: "citizen", dob: "2010-01-01", registered: "2026-01-01" }, today);
+    expect(r.ok && r.fields.full_name).toBe("José AnnaMaria");
+  });
+
+  it("reads JPEG frame headers strictly", async () => {
+    const { readJpegFrame, isPrintableFrame } = await import("../src/shared/jpeg");
+    expect(isPrintableFrame(readJpegFrame(FAKE_JPEG))).toBe(true);
+    expect(readJpegFrame(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xd9]))).toBeNull();
+    expect(readJpegFrame(new Uint8Array([0xff, 0xd8, 0x00, 0x00]))).toBeNull();
+    const cmyk = FAKE_JPEG.slice();
+    cmyk[17] = 4;
+    expect(isPrintableFrame(readJpegFrame(cmyk))).toBe(false);
+  });
+
+  it("prints a sheet even when one photo can't be embedded, and names that card", async () => {
+    const face = (code: string) => cardFace({ code, full_name: "T", rank: "citizen", dob: "2010-01-01", registered: "2026-01-01", renewed: null }, today);
+    const broken = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xd9]);
+    const bad: string[] = [];
+    const bytes = await sheetPdf([{ face: face("1111111111111"), photo: FAKE_JPEG }, { face: face("2222222222222"), photo: broken }], { eurion: false, onBadPhoto: (c) => bad.push(c) });
+    expect(bad).toEqual(["2222222222222"]);
+    expect(new TextDecoder("latin1").decode(bytes)).toContain("/Subtype /Image");
+  });
+});

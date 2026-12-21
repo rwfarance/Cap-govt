@@ -101,7 +101,22 @@ try {
   watch(a);
   await a.goto(BASE);
   check("home loads", (await a.getByRole("heading", { level: 1 }).textContent()) === "CAP member cards");
+  check(
+    "visitor sees no Sign out and no PIN field",
+    !(await a.getByRole("button", { name: "Sign out" }).isVisible()) && !(await a.getByLabel("Master PIN").isVisible()),
+  );
+  // Back and Forward keep an unsaved design.
   await a.getByRole("button", { name: "Design a card" }).click();
+  await a.getByLabel("Full name").fill("Draft Keeper");
+  await a.goBack();
+  await a.getByRole("heading", { name: "CAP member cards" }).waitFor();
+  await a.goForward();
+  await a.getByRole("heading", { name: "Design a card" }).waitFor();
+  check("Back/Forward keeps the draft", (await a.getByLabel("Full name").inputValue()) === "Draft Keeper");
+  await a.getByRole("button", { name: "Cancel" }).click();
+  await a.getByRole("heading", { name: "CAP member cards" }).waitFor();
+  await a.getByRole("button", { name: "Design a card" }).click();
+  check("Cancel drops the draft", (await a.getByLabel("Full name").inputValue()) === "");
   await a.getByLabel("Photo").setInputFiles(photo);
   await a.getByLabel("Full name").fill(name);
   await a.getByLabel("Rank", { exact: true }).selectOption("governor");
@@ -175,6 +190,11 @@ try {
   await cardsList.getByRole("listitem").filter({ hasText: code }).waitFor();
   check("master sees all cards", (await cardsList.getByRole("listitem").count()) >= 1, `${await cardsList.getByRole("listitem").count()} cards`);
   check("rank overview shows 12 ranks", (await d.getByRole("list", { name: "Ranks" }).getByRole("listitem").count()) === 12);
+  await d.getByLabel("Search").fill("ada-test mem");
+  await cardsList.getByRole("listitem").filter({ hasText: code }).waitFor();
+  check("search ignores spaces and hyphens", (await cardsList.getByRole("listitem").count()) >= 1);
+  await d.getByLabel("Search").fill("");
+  await d.waitForTimeout(600);
   await d.waitForTimeout(600);
   await d.screenshot({ path: join(OUT, "master.png"), fullPage: true });
 

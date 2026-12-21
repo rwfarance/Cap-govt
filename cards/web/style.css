@@ -14,6 +14,8 @@
   color-scheme: light;
 }
 * { box-sizing: border-box; }
+/* The hidden attribute must win over the display rules below (.field, .btn, .sliders). */
+[hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
@@ -26,15 +28,17 @@ body {
 }
 .wrap { width: 100%; max-width: 1120px; margin: 0 auto; padding: 0 max(16px, 3vw); }
 main.wrap { flex: 1; padding-top: 28px; padding-bottom: 40px; outline: none; }
-h1 { font-size: clamp(1.6rem, 3vw, 2.1rem); line-height: 1.2; margin: 0 0 8px; outline: none; }
+h1 { font-size: clamp(1.6rem, 3vw, 2.1rem); line-height: 1.2; margin: 0 0 8px; outline: none; overflow-wrap: anywhere; }
 h2 { font-size: 1.2rem; margin: 0 0 12px; }
 p { margin: 0 0 12px; }
 .lede { color: var(--muted); margin-bottom: 24px; max-width: 60ch; }
-.mono { font-family: Cousine, "Courier New", monospace; letter-spacing: .06em; }
+.mono, input.mono { font-family: Cousine, "Courier New", monospace; letter-spacing: .06em; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .skip { position: absolute; left: -999px; top: 8px; background: var(--paper); color: var(--ink); padding: 8px 12px; border-radius: 8px; z-index: 10; }
 .skip:focus { left: 8px; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+/* Headings get focus only so screen readers start there after a view change; no ring needed. */
+h1[tabindex="-1"]:focus-visible { outline: none; }
 
 /* Header and footer */
 .top { background: var(--green); color: var(--cream); }
@@ -49,14 +53,14 @@ p { margin: 0 0 12px; }
 .field > label, .sliders label { font-weight: 700; font-size: .95rem; }
 input:not([type=checkbox]):not([type=range]):not([type=file]), select {
   font: inherit; color: inherit; background: var(--paper);
-  border: 1px solid #b9b2a2; border-radius: 10px; padding: 10px 12px; min-height: 44px; width: 100%;
+  border: 1px solid #857d6d; border-radius: 10px; padding: 10px 12px; min-height: 44px; width: 100%;
 }
 input[type=file] { font: inherit; max-width: 100%; }
 input[aria-invalid=true], select[aria-invalid=true] { border-color: var(--danger); box-shadow: 0 0 0 1px var(--danger); }
 .hint { color: var(--muted); font-size: .88rem; margin: 0; }
 .field-error { color: var(--danger); font-size: .9rem; font-weight: 700; margin: 0; }
-.row { display: flex; gap: 8px; align-items: stretch; }
-.row input { flex: 1; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+.row input { flex: 1 1 15ch; }
 .sliders { display: grid; gap: 8px; }
 .sliders label { display: grid; grid-template-columns: 7.5em 1fr; align-items: center; gap: 10px; font-weight: 400; }
 .sliders input { width: 100%; accent-color: var(--green); }
@@ -77,11 +81,14 @@ input[aria-invalid=true], select[aria-invalid=true] { border-color: var(--danger
 .btn.danger:hover { background: #fbeeec; }
 .btn.ghost { background: transparent; color: var(--cream); border-color: rgba(248, 245, 238, .5); }
 .btn.ghost:hover { background: rgba(255, 255, 255, .08); }
-.btn:disabled { opacity: .6; cursor: progress; }
+.btn:disabled, .btn[aria-disabled=true] { opacity: .6; cursor: progress; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .status { min-height: 1.5em; margin: 12px 0 0; font-size: .95rem; }
 .status.error { color: var(--danger); font-weight: 700; }
-.status:empty { display: none; }
+/* Empty status regions stay in the page (so later messages are announced) but take no space. */
+.status:empty { margin: 0; min-height: 0; }
+.notice { background: #eef3ef; border: 1px solid #b7cbbf; border-radius: 10px; padding: 10px 14px; margin: 0 0 16px; }
+.linklike { font: inherit; color: var(--green); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; font-weight: 700; min-height: 24px; }
 
 /* Home */
 .home-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); align-items: start; }

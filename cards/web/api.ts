@@ -54,6 +54,13 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
   return data as T;
 }
 
+export interface CardList {
+  cards: CardRecord[];
+  matched: number;
+  truncated: boolean;
+  rank_counts: Record<string, number>;
+}
+
 export type LoginResult = { needPin: true } | { role: "master"; token: string } | { role: "member"; token: string; card: CardRecord };
 
 export const api = {
@@ -62,7 +69,7 @@ export const api = {
   myPhoto: () => call<{ photo: string | null }>("GET", "/api/me/photo"),
   create: (fields: CardFields, photo: string | null) =>
     call<{ role: "member"; token: string; card: CardRecord }>("POST", "/api/cards", { ...fields, photo }),
-  allCards: () => call<{ cards: CardRecord[] }>("GET", "/api/admin/cards"),
+  allCards: (q = "", rank = "") => call<CardList>("POST", "/api/admin/cards", { q, rank }),
   photoOf: (code: string) => call<{ photo: string | null }>("POST", "/api/admin/photo", { code }),
   save: (originalCode: string | null, fields: CardFields, photo: string | null | undefined) =>
     call<{ card: CardRecord }>("POST", "/api/admin/save", { ...fields, original_code: originalCode, photo }),

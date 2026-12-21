@@ -128,9 +128,9 @@ function paint(ctx: CanvasRenderingContext2D, fill?: string, stroke?: string, lw
 }
 
 /** Sizes a canvas's backing store to its displayed width (sharp on high-DPI screens). */
-export function fitCanvas(canvas: HTMLCanvasElement): void {
+export function fitCanvas(canvas: HTMLCanvasElement, maxRatio = 3): void {
   const cssW = canvas.clientWidth || CARD_W * 2;
-  const ratio = Math.min(window.devicePixelRatio || 1, 3);
+  const ratio = Math.min(window.devicePixelRatio || 1, maxRatio);
   const w = Math.round(cssW * ratio);
   const h = Math.round((w * CARD_H) / CARD_W);
   if (canvas.width !== w || canvas.height !== h) {
