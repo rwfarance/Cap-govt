@@ -22,8 +22,11 @@ export interface CardRecord extends CardFields {
 
 export const CODE_RE = /^\d{13}$/;
 export const NAME_MAX = 60;
-/** The page makes 624 x 800 JPEGs of about 100-200 KB; this cap keeps the Free D1 database from filling. */
-export const PHOTO_MAX_BYTES = 400_000;
+/**
+ * The page makes 624 x 800 JPEGs of about 60-200 KB (it lowers the quality until one fits). With
+ * the Worker's daily storage budget for public cards, this keeps the Free D1 database from filling.
+ */
+export const PHOTO_MAX_BYTES = 250_000;
 /** The photo frame on the card is 46.0512 x 59.04 pt; uploads are cropped to this ratio. */
 export const PHOTO_ASPECT = 46.0512 / 59.04;
 export const PHOTO_PX = { w: 624, h: 800 } as const;
@@ -37,6 +40,19 @@ export type FieldErrors = Partial<Record<keyof CardFields | "photo", string>>;
  */
 export function cleanName(name: string): string {
   return name.normalize("NFC").replace(/\u00ad/g, "").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * The form names (and searches) are compared in: accents dropped, lower case, no spaces, hyphens or
+ * dashes, so "Mary-Jane", "mary jane" and "MÁRY JANE" all match. Computed here, not in SQL, because
+ * SQLite's lower() and LIKE only fold ASCII letters.
+ */
+export function searchKey(s: string): string {
+  return s
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[\s\u00ad\u2010-\u2015-]/g, "");
 }
 
 /**
@@ -125,14 +141,15 @@ export function cardFace(f: CardFields, today: Ymd): CardFace {
 }
 
 /**
- * Checks the start of an uploaded photo (the first few KB are enough): it must be the kind of JPEG
- * the page makes, 624 x 800, 8-bit, greyscale or RGB, baseline or progressive, with no Exif
- * rotation that the PDF would ignore. Returns an error message, or null if it's fine.
+ * Checks the start of an uploaded photo, up to its first scan (a few KB): it must be the kind of
+ * JPEG the page makes, 624 x 800, 8-bit, greyscale or RGB, baseline or progressive, with its tables,
+ * and with no Exif rotation (browsers apply it, PDF readers don't, so screen and print would differ).
+ * Exif without a rotation, such as Safari adds, is fine. Returns an error message, or null.
  */
 export function photoHeadProblem(head: Uint8Array): string | null {
   const frame = readJpegFrame(head);
+  if (frame && frame.orientation > 1) return "The photo carries a rotation the printer would ignore. Choose the picture again on this page.";
   if (!isPrintableFrame(frame)) return "The photo must be a JPEG made by this page.";
   if (frame.width !== PHOTO_PX.w || frame.height !== PHOTO_PX.h) return `The photo must be ${PHOTO_PX.w} x ${PHOTO_PX.h} pixels.`;
-  if (frame.exif) return "The photo must not carry Exif data.";
   return null;
 }

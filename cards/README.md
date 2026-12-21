@@ -38,7 +38,7 @@ Only the master can download PDFs.
 | `web/` | The page: `app.ts` (views), `canvas.ts` (preview), `photo.ts` (crop), `api.ts`, `index.html`, `style.css` |
 | `scripts/build-web.mjs` | Bundles `web/` into `src/generated/assets.ts` (git-ignored), so the Worker is a single file |
 | `scripts/pin-hash.mjs` | Prints the SQL that stores a PIN hash; reads the PIN from standard input |
-| `migrations/0001_init.sql` | D1 schema |
+| `migrations/` | D1 schema (`0001`), name search key and photo budget (`0002`) |
 | `test/` | Unit and API tests (Vitest in the Workers runtime) |
 | `e2e/` | Browser test (Playwright) and PDF checker (size, barcode, EURion) |
 
@@ -53,10 +53,12 @@ Never commit any of these: this repository is public.
 | Master PIN | Only as a salted PBKDF2 hash, in D1 table `meta`. Change it from the master view (at least 12 characters). Changing it signs out every other master session. |
 | Photos and birthdays | Only in the D1 database `cap-cards` |
 
-Member numbers act as keys: anyone who has one can open that card. The API keeps them out of URLs and limits each IP address to:
+Member numbers act as keys: anyone who has one can open that card. The API keeps them out of URLs and limits each IP address (each /64 network for IPv6) to:
 
 - 10 wrong numbers or PINs per 15 minutes;
 - 20 new cards per day.
+
+A try that is refused writes nothing, so hammering a locked-out address can't use up the Free plan's daily D1 quota. Public cards together are limited to 300 a day and 40 MB of photos a day (a photo is at most 250 KB), and they stop altogether once the database reaches 400 MB, so sign-ins and the master's edits keep working on the Free plan's 500 MB.
 
 ## Run it locally
 

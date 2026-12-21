@@ -47,14 +47,36 @@ let viewCleanup: (() => void) | null = null;
 
 /** A live region. It stays in the page while empty, so screen readers announce what is put in it later. */
 function statusLine(): HTMLParagraphElement {
-  return h("p", { class: "status", role: "status", "aria-live": "polite" });
+  const el = h("p", { class: "status", role: "status", "aria-live": "polite" });
+  freshStatus.add(el);
+  return el;
 }
+/** Status lines that haven't shown a message yet, and messages waiting to be shown. */
+const freshStatus = new WeakSet<HTMLElement>();
+const pendingStatus = new Map<HTMLElement, [string, "info" | "error"]>();
 
 function setStatus(el: HTMLElement, msg: string, kind: "info" | "error" = "info"): void {
-  el.classList.toggle("error", kind === "error");
-  // Set after the region is in the page, so the change is announced.
-  if (el.isConnected) el.textContent = msg;
-  else requestAnimationFrame(() => (el.textContent = msg));
+  const apply = (m: string, k: "info" | "error") => {
+    el.classList.toggle("error", k === "error");
+    el.textContent = m;
+  };
+  if (el.isConnected && !freshStatus.has(el)) {
+    pendingStatus.delete(el);
+    return apply(msg, kind);
+  }
+  // Screen readers announce changes to a live region, not what it held when it appeared: give a
+  // new region a moment in the page before its first message. Later calls replace the waiting one.
+  const waiting = pendingStatus.has(el);
+  pendingStatus.set(el, [msg, kind]);
+  if (waiting) return;
+  requestAnimationFrame(() =>
+    setTimeout(() => {
+      const next = pendingStatus.get(el);
+      pendingStatus.delete(el);
+      freshStatus.delete(el);
+      if (next) apply(...next);
+    }, 100),
+  );
 }
 
 /**
@@ -78,8 +100,22 @@ interface Session {
   card?: CardRecord;
 }
 type View = "home" | "design" | "card" | "master" | "edit";
+/** A history entry: the view, and for "edit" which draft ("new" or the card's `code:updated`). */
+interface NavState {
+  v?: View;
+  k?: string;
+}
 
 let session: Session | null = null;
+/**
+ * Bumped by every navigation (`nav`) and every sign-in or sign-out (`sessionEpoch`). Async work
+ * notes them before it awaits and drops its result if they changed meanwhile, so a late answer
+ * never navigates away from where the person went, or shows a card after Sign out.
+ */
+let nav = 0;
+let sessionEpoch = 0;
+/** "Saved …" to show on the master list once Back has brought it up. */
+let pendingMasterMessage = "";
 /** code -> photo request (shared by everything that needs it, kept while it succeeds). */
 const photoRequests = new Map<string, Promise<string | null>>();
 
@@ -87,27 +123,66 @@ function updateHeader(): void {
   signOutBtn.hidden = !session;
 }
 
-function go(view: View, render: () => unknown, replace = false): void {
-  if (replace) history.replaceState({ v: view }, "", "/");
-  else history.pushState({ v: view }, "", "/");
-  render();
+function go(view: View, render: () => unknown, replace = false, k?: string): void {
+  nav++;
+  const state: NavState = k ? { v: view, k } : { v: view };
+  if (replace) history.replaceState(state, "", "/");
+  else history.pushState(state, "", "/");
+  run(render);
 }
 
-function routeTo(view: View): void {
-  if (view === "design") return void renderDesigner(designerDrafts.public ?? { mode: "public" });
-  if (view === "edit" && session?.role === "master" && designerDrafts.master) return void renderDesigner(designerDrafts.master);
-  if ((view === "master" || view === "edit") && session?.role === "master") return void renderMaster();
-  if (view === "card" && session?.role === "member" && session.card) return void renderMyCard(session.card);
-  renderHome();
+/** Runs a view's render, showing a way back if it fails instead of leaving the old view up. */
+function run(render: () => unknown): void {
+  const broken = (e: unknown) => {
+    console.error(e);
+    const back = h("button", { type: "button", class: "btn primary", onclick: () => history.back() }, "Go back");
+    show(h("div", { class: "panel" }, h("h1", {}, "Something went wrong"), h("p", {}, e instanceof Error ? e.message : "Please try again."), h("div", { class: "actions" }, back)));
+  };
+  try {
+    const r = render();
+    if (r instanceof Promise) r.catch(broken);
+  } catch (e) {
+    broken(e);
+  }
 }
 
-window.addEventListener("popstate", (e) => routeTo(((e.state as { v?: View } | null)?.v ?? "home") as View));
+function routeTo(state: NavState | null): void {
+  // Signed in but the card office couldn't be reached at start: try again rather than look signed out.
+  if (!session && getToken()) return void start();
+  const view = state?.v ?? "home";
+  if (view === "design") return run(() => renderDesigner(designerDrafts.public ?? { mode: "public" }));
+  if (view === "edit" && session?.role === "master") {
+    const draft = state?.k === "new" ? designerDrafts.masterNew : state?.k ? designerDrafts.masterEdit.get(state.k) : undefined;
+    if (draft) return run(() => renderDesigner(draft));
+  }
+  if ((view === "master" || view === "edit") && session?.role === "master") {
+    const message = pendingMasterMessage;
+    pendingMasterMessage = "";
+    return run(() => renderMaster(message));
+  }
+  if (view === "card" && session?.role === "member" && session.card) return run(() => renderMyCard(session!.card!));
+  run(() => renderHome());
+}
+
+window.addEventListener("popstate", (e) => {
+  nav++;
+  routeTo(e.state as NavState | null);
+});
+
+function clearMasterDrafts(): void {
+  designerDrafts.masterNew = undefined;
+  designerDrafts.masterEdit.clear();
+  pendingMasterMessage = "";
+}
 
 function signOut(): void {
   setToken(null);
   session = null;
+  sessionEpoch++;
   photoRequests.clear();
-  designerDrafts.master = undefined;
+  // Nothing the last person typed stays for the next one at this device.
+  designerDrafts.public = undefined;
+  clearMasterDrafts();
   updateHeader();
   go("home", renderHome, true);
 }
@@ -133,9 +208,20 @@ function fieldsOf(card: CardRecord): CardFields {
   return { code: card.code, full_name: card.full_name, rank: card.rank, dob: card.dob, registered: card.registered, renewed: card.renewed };
 }
 
+/**
+ * A stored photo as an <img>. Throws if the browser can't decode it: Chromium fires onload (and
+ * resolves decode()) for a JPEG whose header is good but whose image data is broken, and then
+ * draws nothing; createImageBitmap is what refuses it.
+ */
 async function imageFromBase64(b64: string | null): Promise<HTMLImageElement | null> {
   if (!b64) return null;
-  return loadImage(new Blob([base64ToBytes(b64)], { type: "image/jpeg" }));
+  const blob = new Blob([base64ToBytes(b64)], { type: "image/jpeg" });
+  try {
+    (await createImageBitmap(blob)).close();
+  } catch {
+    throw new Error("That photo can't be opened.");
+  }
+  return loadImage(blob);
 }
 
 function saveFile(bytes: Uint8Array, name: string): void {
@@ -147,8 +233,37 @@ function saveFile(bytes: Uint8Array, name: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-function printCard(fields: CardFields, photoB64: string | null): PrintCard {
-  return { face: cardFace(fields, localToday()), photo: photoB64 ? base64ToBytes(photoB64) : null };
+function printCard(fields: CardFields, photo: Uint8Array | null): PrintCard {
+  return { face: cardFace(fields, localToday()), photo };
+}
+
+/**
+ * A photo's bytes for a PDF if this browser can decode them, else null: a PDF reader would show a
+ * stored photo that is broken past its header as an empty frame, or refuse the page.
+ */
+async function printablePhoto(b64: string | null): Promise<{ bytes: Uint8Array | null; bad: boolean }> {
+  if (!b64) return { bytes: null, bad: false };
+  const bytes = base64ToBytes(b64);
+  try {
+    (await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }))).close();
+    return { bytes, bad: false };
+  } catch {
+    return { bytes: null, bad: true };
+  }
+}
+
+/** Runs `fn` over `items`, at most `size` at a time, keeping the order. */
+async function mapPool<T, R>(items: readonly T[], size: number, fn: (item: T, i: number) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]!, i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, worker));
+  return out;
 }
 
 /** The master's photo for a card, fetched once even when many parts of the page ask at the same time. */
@@ -198,13 +313,16 @@ function eurionToggle(onChange: (on: boolean) => void, initial = false): HTMLEle
 
 /** The two Letter PDF buttons (master view only). */
 function downloadButtons(getFields: () => CardFields, getPhoto: () => Promise<string | null>, status: HTMLElement): HTMLElement {
-  const run = (eurion: boolean, btn: HTMLButtonElement) =>
+  const make = (eurion: boolean, btn: HTMLButtonElement) =>
     busy(btn, async () => {
+      const epoch = sessionEpoch;
       setStatus(status, "Making the PDF…");
       try {
         const fields = getFields();
-        let bad = false;
-        const bytes = await singleCardPdf(printCard(fields, await getPhoto()), { eurion, onBadPhoto: () => (bad = true) });
+        const photo = await printablePhoto(await getPhoto());
+        let bad = photo.bad;
+        const bytes = await singleCardPdf(printCard(fields, photo.bytes), { eurion, onBadPhoto: () => (bad = true) });
+        if (epoch !== sessionEpoch) return; // signed out meanwhile: don't hand over the card
         saveFile(bytes, `CAP-card-${fields.code}${eurion ? "-eurion" : ""}.pdf`);
         setStatus(
           status,
@@ -217,8 +335,8 @@ function downloadButtons(getFields: () => CardFields, getPhoto: () => Promise<st
     });
   const withEu = h("button", { type: "button", class: "btn primary small" }, "Letter PDF, with EURion");
   const plain = h("button", { type: "button", class: "btn small" }, "Letter PDF, no EURion");
-  withEu.addEventListener("click", () => run(true, withEu));
-  plain.addEventListener("click", () => run(false, plain));
+  withEu.addEventListener("click", () => make(true, withEu));
+  plain.addEventListener("click", () => make(false, plain));
   return h("div", { class: "actions" }, withEu, plain);
 }
 
@@ -275,8 +393,10 @@ function renderHome(prefill = ""): void {
       }
       code.removeAttribute("aria-invalid");
       setStatus(status, "Checking…");
+      const at = nav;
       try {
         const res = await api.login(digits, pinRow.hidden ? undefined : pin.value);
+        if (at !== nav) return; // the person went elsewhere meanwhile
         if ("needPin" in res) {
           pinFor = digits;
           pinRow.hidden = false;
@@ -285,7 +405,9 @@ function renderHome(prefill = ""): void {
           return;
         }
         setToken(res.token);
+        sessionEpoch++;
         photoRequests.clear();
+        clearMasterDrafts();
         if (res.role === "master") {
           session = { role: "master" };
           updateHeader();
@@ -296,6 +418,7 @@ function renderHome(prefill = ""): void {
           go("card", () => renderMyCard(res.card));
         }
       } catch (e) {
+        if (at !== nav) return;
         setStatus(status, e instanceof ApiError ? e.message : "Something went wrong.", "error");
         if (!pinRow.hidden) pin.select();
       }
@@ -339,17 +462,40 @@ interface DesignerOptions {
   draft?: { fields: CardFields; sourceImg: HTMLImageElement | null; crop: Crop; eurion: boolean; photoChanged: boolean };
 }
 
-/** Unsaved designer work, kept so Back and Forward don't lose it. */
-const designerDrafts: { public?: DesignerOptions; master?: DesignerOptions } = {};
+/**
+ * Unsaved designer work, kept so Back and Forward don't lose it: one slot for the public designer,
+ * one for the master's new card, and one per card the master is editing (`code:updated`, so a
+ * draft never outlives a change made to the card since).
+ */
+const designerDrafts: { public?: DesignerOptions; masterNew?: DesignerOptions; masterEdit: Map<string, DesignerOptions> } = { masterEdit: new Map() };
+
+const editKey = (c: CardRecord) => `${c.code}:${c.updated}`;
 
 async function renderDesigner(opts: DesignerOptions): Promise<void> {
+  const at = nav;
   const editing = opts.mode === "master-edit" && opts.card;
-  const draftSlot: "public" | "master" = opts.mode === "public" ? "public" : "master";
+  const getDraft = () => (opts.mode === "public" ? designerDrafts.public : opts.mode === "master-new" ? designerDrafts.masterNew : designerDrafts.masterEdit.get(editKey(opts.card!)));
+  const setDraft = (d: DesignerOptions | undefined) => {
+    if (opts.mode === "public") designerDrafts.public = d;
+    else if (opts.mode === "master-new") designerDrafts.masterNew = d;
+    else if (d) designerDrafts.masterEdit.set(editKey(opts.card!), d);
+    else designerDrafts.masterEdit.delete(editKey(opts.card!));
+  };
   const start: CardFields =
     opts.draft?.fields ??
     (editing ? fieldsOf(opts.card!) : { code: randomCode(), full_name: "", rank: "resident", dob: "", registered: todayIso(), renewed: null });
 
-  let sourceImg: HTMLImageElement | null = opts.draft ? opts.draft.sourceImg : await imageFromBase64(opts.photo ?? null);
+  let sourceImg: HTMLImageElement | null = null;
+  let storedPhotoBroken = false;
+  if (opts.draft) sourceImg = opts.draft.sourceImg;
+  else if (opts.photo) {
+    try {
+      sourceImg = await imageFromBase64(opts.photo);
+    } catch {
+      storedPhotoBroken = true; // the card still opens, so a new photo can replace it
+    }
+    if (at !== nav) return;
+  }
   let crop: Crop = opts.draft ? { ...opts.draft.crop } : { ...DEFAULT_CROP };
   let photoChanged = opts.draft?.photoChanged ?? false; // true once the photo was replaced, re-cropped or removed
   let eurion = opts.draft?.eurion ?? false;
@@ -487,14 +633,14 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
     const photo = sourceImg ? cropToCanvas(sourceImg, crop, cropCanvas) : null;
     // The same cleaning as when saving, so the preview is what will print.
     preview.draw({ ...f, full_name: cleanName(f.full_name) }, photo, eurion);
-    designerDrafts[draftSlot] = { ...opts, draft: { fields: f, sourceImg, crop, eurion, photoChanged } };
+    setDraft({ ...opts, draft: { fields: f, sourceImg, crop, eurion, photoChanged } });
   }
   for (const el of [name, rank, dob, registered, renewed, code]) el.addEventListener("input", update);
 
   const save = h("button", { type: "submit", class: "btn primary" }, editing ? "Save changes" : "Save card");
   const cancel = h("button", { type: "button", class: "btn" }, "Cancel");
   cancel.addEventListener("click", () => {
-    designerDrafts[draftSlot] = undefined;
+    setDraft(undefined);
     history.back();
   });
 
@@ -530,22 +676,31 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
       const check = validateFields(current() as unknown as Record<string, unknown>, localToday());
       if (!check.ok) return showErrors(check.errors);
       setStatus(status, "Saving…");
+      const navAt = nav;
+      const epoch = sessionEpoch;
       try {
         let photoB64: string | null | undefined = undefined;
         if (!editing || photoChanged) photoB64 = sourceImg ? await canvasToJpegBase64(cropToCanvas(sourceImg, crop, cropCanvas)) : null;
         if (opts.mode === "public") {
           const res = await api.create(check.fields, photoB64 ?? null);
-          designerDrafts.public = undefined;
+          setDraft(undefined);
+          if (epoch !== sessionEpoch) return; // someone signed in or out meanwhile: leave their session alone
           setToken(res.token);
+          sessionEpoch++;
           session = { role: "member", card: res.card };
           updateHeader();
-          go("card", () => renderMyCard(res.card, photoB64 ?? null, true), true);
+          // If the person went elsewhere meanwhile, they're signed in to the new card but stay put.
+          if (navAt === nav) go("card", () => renderMyCard(res.card, photoB64 ?? null, true), true);
         } else {
           const res = await api.save(editing ? opts.card!.code : null, check.fields, editing ? photoB64 : (photoB64 ?? null));
-          designerDrafts.master = undefined;
-          go("master", () => renderMaster(`Saved ${res.card.full_name}'s card.`), true);
+          setDraft(undefined);
+          if (navAt !== nav || epoch !== sessionEpoch) return;
+          // Back to the list's own history entry (no second "All cards" entry), with the message.
+          pendingMasterMessage = `Saved ${res.card.full_name}'s card.`;
+          history.back();
         }
       } catch (e) {
+        if (navAt !== nav) return;
         if (e instanceof ApiError) {
           if (Object.keys(e.fields).length) showErrors(e.fields);
           setStatus(status, e.message, "error");
@@ -568,7 +723,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
 
   const title = opts.mode === "public" ? "Design a card" : editing ? `Edit ${opts.card!.full_name}'s card` : "New card";
   const onUnload = (e: BeforeUnloadEvent) => {
-    if (designerDrafts[draftSlot]) e.preventDefault();
+    if (getDraft()) e.preventDefault();
   };
   show(
     h(
@@ -599,9 +754,10 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
     preview.dispose();
   };
   syncPhotoControls();
+  if (storedPhotoBroken) setFieldError("photo", "The saved photo can't be opened. Choose a new picture to replace it.");
   preview.draw({ ...start, full_name: cleanName(start.full_name) }, sourceImg ? cropToCanvas(sourceImg, crop, cropCanvas) : null, eurion);
   if (opts.draft) update();
-  else designerDrafts[draftSlot] = undefined;
+  else setDraft(undefined);
   // Only real edits create a draft.
   for (const el of [name, rank, dob, registered, renewed, code, fileInput]) el.addEventListener("change", update);
 }
@@ -701,11 +857,6 @@ async function renderMaster(message = ""): Promise<void> {
       seen.unobserve(en.target);
     }
   });
-  viewCleanup = () => {
-    seen.disconnect();
-    for (const it of items.values()) it.preview.dispose();
-  };
-
   const drawItem = (item: MasterItem) => {
     item.drawn = true;
     const fields = fieldsOf(item.card);
@@ -755,11 +906,15 @@ async function renderMaster(message = ""): Promise<void> {
     const edit = h("button", { type: "button", class: "btn small" }, "Edit");
     edit.addEventListener("click", () =>
       busy(edit, async () => {
+        const at = nav;
+        const k = editKey(c);
         try {
-          const photo = await photoFor(c);
-          go("edit", () => renderDesigner({ mode: "master-edit", card: c, photo }));
+          const draft = designerDrafts.masterEdit.get(k);
+          const photo = draft ? null : await photoFor(c);
+          if (at !== nav) return; // signed out or went elsewhere while the photo loaded
+          go("edit", () => renderDesigner(draft ?? { mode: "master-edit", card: c, photo }), false, k);
         } catch (e) {
-          handleMasterError(e, itemStatus);
+          if (at === nav) handleMasterError(e, itemStatus);
         }
       }),
     );
@@ -768,7 +923,10 @@ async function renderMaster(message = ""): Promise<void> {
       busy(del, async () => {
         if (!confirm(`Delete ${c.full_name}'s card (${c.code})? This can't be undone.`)) return;
         try {
+          loadSeq++; // a list answer already on its way still has this card: drop it
           await api.remove(c.code);
+          if (!listEl.isConnected) return;
+          designerDrafts.masterEdit.delete(key);
           const idx = list.cards.findIndex((x) => x.code === c.code);
           list.cards = list.cards.filter((x) => x.code !== c.code);
           list.matched--;
@@ -781,8 +939,9 @@ async function renderMaster(message = ""): Promise<void> {
           const next = list.cards[Math.min(idx, list.cards.length - 1)];
           const nextBtn = next ? items.get(`${next.code}:${next.updated}`)?.li.querySelector("button") : null;
           (nextBtn ?? listEl).focus();
+          void load(); // bring counts and the list back in line with the server
         } catch (e) {
-          handleMasterError(e, itemStatus);
+          if (listEl.isConnected) handleMasterError(e, itemStatus);
         }
       }),
     );
@@ -806,11 +965,23 @@ async function renderMaster(message = ""): Promise<void> {
   };
 
   const renderList = () => {
-    listEl.replaceChildren(...list.cards.map((c) => itemFor(c).li));
+    const want = list.cards.map((c) => itemFor(c).li);
+    const have = Array.from(listEl.children);
+    if (want.length !== have.length || want.some((li, i) => li !== have[i])) {
+      // Moving list items drops the focus inside them: put it back (or on the list, if its card went).
+      const active = document.activeElement;
+      const hadFocus = active instanceof HTMLElement && active !== listEl && listEl.contains(active);
+      listEl.replaceChildren(...want);
+      if (hadFocus && document.activeElement !== active) (active.isConnected ? active : listEl).focus({ preventScroll: true });
+    }
     const shown = list.cards.length;
     count.textContent = list.truncated
       ? `Showing the first ${shown.toLocaleString()} of ${list.matched.toLocaleString()} matching cards. Search to narrow it down.`
       : `${shown} card${shown === 1 ? "" : "s"}${search.value.trim() || rankFilter.value ? " match" : ""}`;
+    for (const [b, eurion] of [[allWith, true], [allPlain, false]] as const) {
+      const which = list.truncated ? `Download the first ${shown.toLocaleString()}` : "Download all";
+      b.textContent = `${which}, ${eurion ? "with" : "no"} EURion`;
+    }
     syncRanks();
   };
 
@@ -843,31 +1014,35 @@ async function renderMaster(message = ""): Promise<void> {
     b.addEventListener("click", () =>
       busy(b, async () => {
         const shown = list.cards;
+        const missing = list.truncated ? list.matched - shown.length : 0;
         if (!shown.length) return setStatus(status, "No cards to download.", "error");
+        const epoch = sessionEpoch;
         try {
           let done = 0;
           setStatus(status, `Getting photos… 0 of ${shown.length}`);
-          const photos = await Promise.all(
-            shown.map((c) =>
-              photoFor(c).then((p) => {
-                done++;
-                if (done % 5 === 0 || done === shown.length) status.textContent = `Getting photos… ${done} of ${shown.length}`;
-                return p;
-              }),
-            ),
-          );
+          // A few at a time: each photo is fetched, then decoded once to check it prints.
+          const photos = await mapPool(shown, 6, async (c) => {
+            const p = await printablePhoto(await photoFor(c));
+            done++;
+            if (done % 5 === 0 || done === shown.length) setStatus(status, `Getting photos… ${done} of ${shown.length}`);
+            return p;
+          });
+          if (epoch !== sessionEpoch) return;
           setStatus(status, "Making the PDF…");
-          const bad: string[] = [];
+          const bad = new Set(shown.filter((_, i) => photos[i]!.bad).map((c) => c.code));
           const bytes = await sheetPdf(
-            shown.map((c, i) => printCard(fieldsOf(c), photos[i] ?? null)),
-            { eurion, onBadPhoto: (code) => bad.push(shown.find((c) => c.code === code)?.full_name ?? code) },
+            shown.map((c, i) => printCard(fieldsOf(c), photos[i]!.bytes)),
+            { eurion, onBadPhoto: (code) => bad.add(code) },
           );
+          if (epoch !== sessionEpoch) return; // signed out meanwhile: don't hand over the cards
           saveFile(bytes, `CAP-cards-${shown.length}${eurion ? "-eurion" : ""}.pdf`);
+          const badNames = shown.filter((c) => bad.has(c.code)).map((c) => c.full_name);
           setStatus(
             status,
-            `Downloaded ${shown.length} card${shown.length === 1 ? "" : "s"}, 8 per page.` +
-              (bad.length ? ` These photos couldn't be printed, so their frames are empty: ${bad.join(", ")}.` : ""),
-            bad.length ? "error" : "info",
+            `Downloaded ${shown.length.toLocaleString()} card${shown.length === 1 ? "" : "s"}, 8 per page.` +
+              (missing ? ` ${missing.toLocaleString()} more matching card${missing === 1 ? " isn't" : "s aren't"} in it: search or pick a rank to print the rest.` : "") +
+              (badNames.length ? ` These photos couldn't be printed, so their frames are empty: ${badNames.join(", ")}.` : ""),
+            badNames.length || missing ? "error" : "info",
           );
         } catch (e) {
           handleMasterError(e, status);
@@ -876,9 +1051,11 @@ async function renderMaster(message = ""): Promise<void> {
     );
     return b;
   };
+  const allWith = allBtn(true);
+  const allPlain = allBtn(false);
 
   const newBtn = h("button", { type: "button", class: "btn primary" }, "New card");
-  newBtn.addEventListener("click", () => go("edit", () => renderDesigner(designerDrafts.master?.mode === "master-new" ? designerDrafts.master : { mode: "master-new" })));
+  newBtn.addEventListener("click", () => go("edit", () => renderDesigner(designerDrafts.masterNew ?? { mode: "master-new" }), false, "new"));
 
   show(
     h(
@@ -890,7 +1067,7 @@ async function renderMaster(message = ""): Promise<void> {
         { class: "toolbar panel" },
         h("div", { class: "field" }, h("label", { for: "m-search" }, "Search"), search),
         h("div", { class: "field" }, h("label", { for: "m-rank" }, "Rank"), rankFilter),
-        h("div", { class: "actions" }, newBtn, allBtn(true), allBtn(false)),
+        h("div", { class: "actions" }, newBtn, allWith, allPlain),
         count,
         status,
       ),
@@ -899,6 +1076,11 @@ async function renderMaster(message = ""): Promise<void> {
       pinPanel(),
     ),
   );
+  // After show(): it runs the previous view's cleanup, then this view's is set for when it's left.
+  viewCleanup = () => {
+    seen.disconnect();
+    for (const it of items.values()) it.preview.dispose();
+  };
   if (message) setStatus(status, message);
   await load();
 }

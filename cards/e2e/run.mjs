@@ -261,6 +261,119 @@ try {
   await c.getByRole("heading", { name: "CAP member cards" }).waitFor();
   check("deleted card's session ends", true);
 
+  // ---- F. History, drafts, late answers, broken photos (cleans up after itself) ----
+  {
+    const zName = "Zoë Ångström-Review";
+    const zCode = randomCode();
+    await d.getByRole("button", { name: "New card" }).click();
+    await d.getByRole("heading", { name: "New card" }).waitFor();
+    await d.getByLabel("Full name").fill(zName);
+    await d.getByLabel("Date of birth").fill("2011-04-04");
+    await d.getByLabel("Member number (13 digits)").fill(zCode);
+    await d.getByRole("button", { name: "Save card" }).click();
+    await d.getByText(`Saved ${zName}'s card.`).waitFor();
+    await d.goBack();
+    await d.getByRole("heading", { name: "CAP member cards" }).waitFor();
+    check("Back after a save leaves the list (no second list entry)", true);
+    await d.goForward();
+    await d.getByRole("heading", { name: "All cards" }).waitFor();
+
+    await d.getByLabel("Search").fill("ANGSTROM");
+    await cardsList.getByRole("listitem").filter({ hasText: zCode }).waitFor();
+    check("search folds accents and case", true);
+    await d.getByLabel("Search").fill("");
+    await d.waitForTimeout(600);
+
+    // An unsaved New card survives opening (and leaving) another card's editor.
+    await d.getByRole("button", { name: "New card" }).click();
+    await d.getByRole("heading", { name: "New card" }).waitFor();
+    await d.getByLabel("Full name").fill("Draft Keeper");
+    await d.goBack();
+    await d.getByRole("heading", { name: "All cards" }).waitFor();
+    await cardsList.getByRole("listitem").filter({ hasText: zCode }).getByRole("button", { name: "Edit" }).click();
+    await d.getByRole("heading", { name: `Edit ${zName}'s card` }).waitFor();
+    await d.goBack();
+    await d.getByRole("heading", { name: "All cards" }).waitFor();
+    await d.getByRole("button", { name: "New card" }).click();
+    await d.getByRole("heading", { name: "New card" }).waitFor();
+    check("a New card draft survives opening another card", (await d.getByLabel("Full name").inputValue()) === "Draft Keeper");
+    await d.getByRole("button", { name: "Cancel" }).click();
+    await d.getByRole("heading", { name: "All cards" }).waitFor();
+
+    // A stored photo that passes the server's header check but won't decode.
+    const { fakeJpeg, toBase64 } = await import("../test/jpeg-fixture.ts");
+    const bCode = randomCode();
+    const made = await ctxD.request.post(`${BASE}/api/cards`, {
+      data: { code: bCode, full_name: "Broken Photo Test", rank: "citizen", dob: "2011-04-04", registered: "2026-11-11", renewed: null, photo: toBase64(fakeJpeg()) },
+    });
+    check("server stores a photo that only breaks past its header", made.status() === 201, String(made.status()));
+    await d.getByLabel("Search").fill("Broken Photo Test");
+    const bItem = cardsList.getByRole("listitem").filter({ hasText: bCode });
+    await bItem.waitFor();
+    await bItem.getByRole("button", { name: "Edit" }).click();
+    await d.getByRole("heading", { name: "Edit Broken Photo Test's card" }).waitFor();
+    check("Edit opens a card whose photo won't decode, and says so", ((await d.locator("#photo-error").textContent()) ?? "").includes("can't be opened"));
+    await d.getByRole("button", { name: "Cancel" }).click();
+    await d.getByRole("heading", { name: "All cards" }).waitFor();
+    await d.getByLabel("Search").fill("Broken Photo Test");
+    await bItem.waitFor();
+    await Promise.all([d.waitForEvent("download"), bItem.getByRole("button", { name: "Letter PDF, no EURion" }).click()]);
+    await bItem.getByText("couldn't be printed").waitFor();
+    check("a PDF of that card reports the photo", true);
+    await bItem.getByRole("button", { name: "Delete" }).click();
+    await d.getByText("Deleted Broken Photo Test's card.").waitFor();
+    await d.getByLabel("Search").fill("");
+    await d.waitForTimeout(600);
+
+    // A list answer that was on its way during a Delete doesn't bring the card back.
+    let release;
+    const held = new Promise((r) => (release = r));
+    await d.route("**/api/admin/cards", async (route) => {
+      const resp = await route.fetch();
+      await held;
+      await route.fulfill({ response: resp });
+    }, { times: 1 });
+    await d.getByLabel("Search").fill("review");
+    await d.waitForTimeout(700);
+    await cardsList.getByRole("listitem").filter({ hasText: zCode }).getByRole("button", { name: "Delete" }).click();
+    await d.getByText(`Deleted ${zName}'s card.`).waitFor();
+    release();
+    await d.waitForTimeout(1200);
+    check("a late list answer doesn't bring back a deleted card", (await cardsList.getByRole("listitem").filter({ hasText: zCode }).count()) === 0);
+    check("focus stays in the list after a delete", await d.evaluate(() => !!document.activeElement?.closest("ul.card-list")));
+    await d.unroute("**/api/admin/cards");
+    await d.getByLabel("Search").fill("");
+    await d.waitForTimeout(600);
+
+    // Sign out: a slow Edit doesn't open afterwards, and no draft is left for the next person.
+    const ctxF = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const f = await ctxF.newPage();
+    watch(f);
+    await f.route("**/api/admin/photo", async (route) => {
+      await new Promise((r) => setTimeout(r, 2500));
+      await route.continue().catch(() => undefined);
+    });
+    await f.goto(BASE);
+    await f.getByRole("button", { name: "Design a card" }).click();
+    await f.getByLabel("Full name").fill("Private Person Name");
+    await f.goBack();
+    await f.getByLabel("Your 13-digit member number").fill(ADMIN_CODE);
+    await f.getByRole("button", { name: "Open" }).click();
+    await f.getByLabel("Master PIN").fill(PIN);
+    await f.getByRole("button", { name: "Open" }).click();
+    await f.getByRole("heading", { name: "All cards" }).waitFor();
+    await f.getByLabel("Search").fill(ADMIN_CODE);
+    const fItem = f.getByRole("list", { name: "All cards" }).getByRole("listitem").filter({ hasText: ADMIN_CODE });
+    await fItem.waitFor();
+    await fItem.getByRole("button", { name: "Edit" }).click();
+    await f.getByRole("button", { name: "Sign out" }).click();
+    await f.waitForTimeout(3500);
+    check("a slow Edit doesn't open after Sign out", (await f.getByRole("heading", { level: 1 }).textContent()) === "CAP member cards");
+    await f.getByRole("button", { name: "Design a card" }).click();
+    check("Sign out clears the public draft", (await f.getByLabel("Full name").inputValue()) === "");
+    await ctxF.close();
+  }
+
   // ---- E. Change the PIN and back (skipped on the live site: SKIP_PIN_CHANGE=1) ----
   if (process.env.SKIP_PIN_CHANGE !== "1") {
   const temp = `temporary-pin-${Date.now()}`;

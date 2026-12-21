@@ -2,21 +2,13 @@ import { env, exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { hashPin } from "../src/auth";
 import { LIMITS, rateKey } from "../src/worker";
+import { fakeJpeg, toBase64, type FakeJpegOptions } from "./jpeg-fixture";
 
 const MASTER = "5550100200300"; // made-up test master number (matches vitest.config.ts)
 const PIN = "test-master-pin-001";
-/** A JPEG header the Worker accepts: SOI, APP0 "JFIF", then a baseline frame header (the image data isn't checked). */
-function jpegHeader(w = 624, h = 800, opts: { marker?: number; components?: number; exif?: boolean } = {}): string {
-  const bytes = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00];
-  if (opts.exif) bytes.push(0xff, 0xe1, 0x00, 0x08, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00);
-  const comps = opts.components ?? 3;
-  bytes.push(0xff, opts.marker ?? 0xc0, 0x00, 8 + comps * 3, 0x08, h >> 8, h & 255, w >> 8, w & 255, comps);
-  for (let c = 1; c <= comps; c++) bytes.push(c, 0x11, 0x00);
-  bytes.push(0xff, 0xd9, 0x00);
-  while (bytes.length % 3) bytes.push(0);
-  return btoa(String.fromCharCode(...bytes));
-}
-const JPEG_B64 = jpegHeader();
+/** A base64 JPEG the Worker accepts (or not, depending on the options). The image data isn't decoded. */
+const jpeg = (opts: FakeJpegOptions = {}) => toBase64(fakeJpeg(opts));
+const JPEG_B64 = jpeg();
 
 let ipCounter = 0;
 const newIp = () => `203.0.113.${++ipCounter}`;
@@ -104,16 +96,28 @@ describe("making a card (anyone)", () => {
   });
 
   it("only takes the kind of photo the page makes", async () => {
-    const bad = async (photo: string) => (await call("/api/cards", { body: { ...card(newCode()), photo } })).status;
-    expect(await bad(btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0)))).toBe(400); // PNG
-    expect(await bad("not base64!")).toBe(400);
-    expect(await bad(btoa(String.fromCharCode(0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01)))).toBe(400); // no frame header
-    expect(await bad(jpegHeader(640, 480))).toBe(400); // wrong size
-    expect(await bad(jpegHeader(624, 800, { components: 4 }))).toBe(400); // CMYK
-    expect(await bad(jpegHeader(624, 800, { marker: 0xc3 }))).toBe(400); // lossless JPEG
-    expect(await bad(jpegHeader(624, 800, { exif: true }))).toBe(400); // Exif rotation would differ in print
-    expect(await bad(JPEG_B64.slice(0, -4) + "A".repeat(600_000))).toBe(400); // over 400 KB
-    expect(await bad(jpegHeader(624, 800, { marker: 0xc2 }))).toBe(201); // progressive is fine
+    const status = async (photo: string) => (await call("/api/cards", { body: { ...card(newCode()), photo } })).status;
+    expect(await status(btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0)))).toBe(400); // PNG
+    expect(await status("not base64!")).toBe(400);
+    expect(await status(btoa(String.fromCharCode(0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01)))).toBe(400); // no frame header
+    expect(await status(jpeg({ w: 640, h: 480 }))).toBe(400); // wrong size
+    expect(await status(jpeg({ components: 4 }))).toBe(400); // CMYK
+    expect(await status(jpeg({ marker: 0xc3 }))).toBe(400); // lossless JPEG
+    expect(await status(jpeg({ noTables: true }))).toBe(400); // no quantization/Huffman tables
+    expect(await status(jpeg({ headerOnly: true }))).toBe(400); // stops after the frame header
+    expect(await status(jpeg({ noEnd: true }))).toBe(400); // cut off before the end-of-image marker
+    expect(await status(JPEG_B64.slice(0, -4) + "A".repeat(400_000))).toBe(400); // over the size cap
+    expect(await status(jpeg({ marker: 0xc2 }))).toBe(201); // progressive is fine
+  });
+
+  it("refuses Exif rotation anywhere before the image data, and accepts Exif without one (Safari)", async () => {
+    const status = async (photo: string) => (await call("/api/cards", { body: { ...card(newCode()), photo } })).status;
+    expect(await status(jpeg({ exif: {} }))).toBe(201); // Safari: Exif with no Orientation tag
+    expect(await status(jpeg({ exif: { orientation: 1, littleEndian: true } }))).toBe(201); // upright
+    expect(await status(jpeg({ exif: { orientation: 6 } }))).toBe(400);
+    expect(await status(jpeg({ exif: { orientation: 8, littleEndian: true } }))).toBe(400);
+    expect(await status(jpeg({ exif: { orientation: 6, afterFrame: true } }))).toBe(400); // after the frame header
+    expect(await status(jpeg({ exif: { orientation: 1, broken: true } }))).toBe(400); // unreadable Exif
   });
 
   it("limits how many cards one address can make in a day", async () => {
@@ -145,11 +149,38 @@ describe("making a card (anyone)", () => {
 
   it("stops all public cards for the day after the global cap", async () => {
     const now = Date.now();
+    await env.DB.prepare("DELETE FROM made").run();
     await env.DB.batch(Array.from({ length: LIMITS.maxMadeGlobal }, (_, i) => env.DB.prepare("INSERT INTO made (ip, at) VALUES (?, ?)").bind(`198.18.0.${i % 250}`, now)));
     const r = await call("/api/cards", { body: card(newCode()) });
     expect(r.status).toBe(429);
     expect(r.json.error).toContain("all the cards it can today");
     await env.DB.prepare("DELETE FROM made").run();
+  });
+
+  it("stops public photos for the day once their storage budget is used", async () => {
+    await env.DB.prepare("DELETE FROM made").run();
+    await env.DB.prepare("INSERT INTO made (ip, at, bytes) VALUES ('198.18.1.1', ?, ?)").bind(Date.now(), LIMITS.maxMadeBytes - 100).run();
+    const r = await call("/api/cards", { body: { ...card(newCode()), photo: JPEG_B64 } });
+    expect(r.status).toBe(429);
+    expect(r.json.error).toContain("all the cards it can today");
+    expect((await call("/api/cards", { body: card(newCode()) })).status).toBe(201); // a card without a photo still fits
+    await env.DB.prepare("DELETE FROM made").run();
+  });
+
+  it("stops public cards when the database nears the Free plan's size, and keeps sign-ins working", async () => {
+    const saved = LIMITS.publicDbBytes;
+    LIMITS.publicDbBytes = 1;
+    try {
+      const ip = newIp();
+      const r = await call("/api/cards", { body: card(newCode()), ip });
+      expect(r.status).toBe(507);
+      expect(r.json.error).toContain("full");
+      const { n } = (await env.DB.prepare("SELECT COUNT(*) AS n FROM made WHERE ip = ?").bind(ip).first<{ n: number }>())!;
+      expect(n).toBe(0); // nothing counted against the visitor
+      expect((await call("/api/login", { body: { code: MASTER, pin: PIN } })).status).toBe(200);
+    } finally {
+      LIMITS.publicDbBytes = saved;
+    }
   });
 });
 
@@ -174,6 +205,14 @@ describe("signing in", () => {
     for (let i = 0; i < LIMITS.maxFails; i++) expect((await call("/api/login", { body: { code: "9999999999999" }, ip })).status).toBe(404);
     expect((await call("/api/login", { body: { code: MASTER, pin: PIN }, ip })).status).toBe(429);
     expect((await call("/api/login", { body: { code: MASTER, pin: PIN } })).status).toBe(200); // other addresses unaffected
+  });
+
+  it("writes nothing for tries refused while locked out", async () => {
+    const ip = newIp();
+    for (let i = 0; i < LIMITS.maxFails; i++) await call("/api/login", { body: { code: "9999999999999" }, ip });
+    for (let i = 0; i < 25; i++) expect((await call("/api/login", { body: { code: "9999999999999" }, ip })).status).toBe(429);
+    const { n } = (await env.DB.prepare("SELECT COUNT(*) AS n FROM fails WHERE ip = ?").bind(ip).first<{ n: number }>())!;
+    expect(n).toBe(LIMITS.maxFails);
   });
 
   it("checks no more than the limit when wrong PINs arrive all at once", async () => {
@@ -254,6 +293,27 @@ describe("master", () => {
     expect(await find("_")).toEqual([b]);
     expect(await find("", "archivist")).toEqual(expect.arrayContaining([a, b]));
     expect(await find("quill", "founder")).toEqual([]);
+  });
+
+  it("finds accented names however they're typed, and takes long searches", async () => {
+    const token = await masterToken();
+    const a = newCode();
+    const b = newCode();
+    await call("/api/admin/save", { token, body: { ...card(a, { full_name: "Zoë Ångström-Lund" }), original_code: null } });
+    const longName = "Maximiliana Alexandrina Konstantina Wilhelmina Tester";
+    await call("/api/admin/save", { token, body: { ...card(b, { full_name: longName }), original_code: null } });
+    const find = async (q: string) => {
+      const r = await call("/api/admin/cards", { token, body: { q } });
+      expect(r.status).toBe(200);
+      return r.json.cards.map((c: { code: string }) => c.code);
+    };
+    for (const q of ["Ångström", "ÅNGSTRÖM", "angstrom", "zoe angstrom lund", "Zoë", "ZOE"]) expect(await find(q)).toEqual([a]);
+    expect(await find(longName)).toEqual([b]); // over D1's 50-byte LIKE limit
+    expect(await find("é%_\\".repeat(20))).toEqual([]);
+    // Saving re-keys the name.
+    await call("/api/admin/save", { token, body: { ...card(a, { full_name: "Émile Durand" }), original_code: a } });
+    expect(await find("emile")).toEqual([a]);
+    expect(await find("angstrom")).toEqual([]);
   });
 
   it("changes the PIN and signs out older master sessions", async () => {

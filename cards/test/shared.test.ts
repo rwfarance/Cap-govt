@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checkPin, hashPin, signToken, verifyToken } from "../src/auth";
-import { cardFace, validateFields } from "../src/shared/card";
+import { cardFace, searchKey, validateFields } from "../src/shared/card";
 import { encodeDigits } from "../src/shared/code128";
 import { addMonths, ageOn, expiresOn, formatYmd, parseYmd } from "../src/shared/dates";
 import { eurionRings, RING_OUTER_R } from "../src/shared/eurion";
@@ -8,6 +8,7 @@ import { CARD_H, CARD_W, cardOps } from "../src/shared/layout";
 import { isWinAnsi, textWidth } from "../src/shared/metrics";
 import { FOOTER_SINGLE, jpegInfo, pdfString, sheetPdf, singleCardPdf } from "../src/shared/pdf";
 import { RANKS, rankOf } from "../src/shared/ranks";
+import { fakeJpeg } from "./jpeg-fixture";
 
 const ymd = (s: string) => parseYmd(s)!;
 
@@ -118,7 +119,7 @@ describe("EURion", () => {
 });
 
 // A minimal JPEG header: SOI, then a baseline frame header for 624 x 800, 3 components.
-const FAKE_JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x03, 0x20, 0x02, 0x70, 0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9]);
+const FAKE_JPEG = fakeJpeg();
 
 describe("PDF writer", () => {
   it("reads JPEG sizes", () => {
@@ -192,14 +193,39 @@ describe("review fixes", () => {
     expect(r.ok && r.fields.full_name).toBe("José AnnaMaria");
   });
 
-  it("reads JPEG frame headers strictly", async () => {
+  it("reads JPEG headers strictly, up to the first scan", async () => {
     const { readJpegFrame, isPrintableFrame } = await import("../src/shared/jpeg");
+    expect(readJpegFrame(FAKE_JPEG)).toEqual({ marker: 0xc0, precision: 8, width: 624, height: 800, components: 3, orientation: 0, tables: true });
     expect(isPrintableFrame(readJpegFrame(FAKE_JPEG))).toBe(true);
     expect(readJpegFrame(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xd9]))).toBeNull();
     expect(readJpegFrame(new Uint8Array([0xff, 0xd8, 0x00, 0x00]))).toBeNull();
-    const cmyk = FAKE_JPEG.slice();
-    cmyk[17] = 4;
-    expect(isPrintableFrame(readJpegFrame(cmyk))).toBe(false);
+    expect(readJpegFrame(fakeJpeg({ headerOnly: true }))).toBeNull(); // no scan
+    expect(isPrintableFrame(readJpegFrame(fakeJpeg({ components: 4 })))).toBe(false);
+    expect(isPrintableFrame(readJpegFrame(fakeJpeg({ noTables: true })))).toBe(false);
+    expect(readJpegFrame(fakeJpeg({ exif: {} }))?.orientation).toBe(0);
+    expect(readJpegFrame(fakeJpeg({ exif: { orientation: 6 } }))?.orientation).toBe(6);
+    expect(readJpegFrame(fakeJpeg({ exif: { orientation: 3, littleEndian: true, afterFrame: true } }))?.orientation).toBe(3);
+    expect(readJpegFrame(fakeJpeg({ exif: { orientation: 1, broken: true } }))?.orientation).toBe(-1);
+    expect(isPrintableFrame(readJpegFrame(fakeJpeg({ exif: { orientation: 6 } })))).toBe(false);
+    expect(isPrintableFrame(readJpegFrame(fakeJpeg({ exif: { orientation: 1 } })))).toBe(true);
+  });
+
+  it("drops Exif and XMP before upload, and keeps everything else byte for byte", async () => {
+    const { readJpegFrame, stripJpegMetadata } = await import("../src/shared/jpeg");
+    const withExif = fakeJpeg({ exif: { orientation: 1 } });
+    const stripped = stripJpegMetadata(withExif);
+    expect(Array.from(stripped)).toEqual(Array.from(FAKE_JPEG));
+    expect(readJpegFrame(stripped)?.orientation).toBe(0);
+    expect(stripJpegMetadata(FAKE_JPEG)).toBe(FAKE_JPEG); // nothing to drop: the same bytes back
+    const junk = new Uint8Array([0xff, 0xd8, 0x12, 0x34]);
+    expect(stripJpegMetadata(junk)).toBe(junk);
+  });
+
+  it("keys names for search: accents, case, spaces and hyphens folded", () => {
+    expect(searchKey("Zoë Ångström-Lund")).toBe("zoeangstromlund");
+    expect(searchKey("MARY\u2010JANE  o\u0301")).toBe("maryjaneo");
+    expect(searchKey("İstanbul")).toBe("istanbul");
+    expect(searchKey("5550 1002-00300")).toBe("5550100200300");
   });
 
   it("prints a sheet even when one photo can't be embedded, and names that card", async () => {
