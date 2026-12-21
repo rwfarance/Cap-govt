@@ -45,6 +45,9 @@ h1[tabindex="-1"]:focus-visible { outline: none; }
 .top-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 60px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; font-size: .95rem; }
 .top :focus-visible { outline-color: var(--amber); }
+.top-nav { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 4px 16px; }
+.top-link { display: inline-flex; align-items: center; min-height: 44px; color: inherit; font-weight: 700; text-underline-offset: 4px; }
+.top-link:hover { text-decoration-thickness: 2px; }
 .foot { color: var(--muted); font-size: .85rem; padding-top: 8px; padding-bottom: 24px; }
 
 /* Panels and fields */
