@@ -532,6 +532,10 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
   let eurion = opts.draft?.eurion ?? false;
   let photoSeq = 0; // the latest photo pick wins, even if an earlier one finishes loading later
   const cropCanvas = document.createElement("canvas");
+  // A card designed on the public page can only ever be waiting for approval, so its preview is
+  // stamped like one (a screenshot of the designer mustn't pass for a valid card). The master's
+  // editor shows the card's own status; a new master card is approved when saved.
+  const designStamp = opts.mode === "public" ? stampFor("pending") : editing ? stampFor(opts.card!.status) : undefined;
 
   const preview = cardPreview("Card preview");
   const status = statusLine();
@@ -666,7 +670,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
     } else expiresNote.textContent = "";
     const photo = sourceImg ? cropToCanvas(sourceImg, crop, cropCanvas) : null;
     // The same cleaning as when saving, so the preview is what will print.
-    preview.draw({ ...f, full_name: cleanName(f.full_name) }, photo, eurion);
+    preview.draw({ ...f, full_name: cleanName(f.full_name) }, photo, eurion, designStamp);
     setDraft({ ...opts, draft: { fields: f, sourceImg, crop, eurion, photoChanged, photoBroken: storedPhotoBroken } });
   }
   for (const el of [name, rank, dob, registered, renewed, code]) el.addEventListener("input", update);
@@ -791,7 +795,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
   };
   syncPhotoControls();
   if (storedPhotoBroken) setFieldError("photo", "The saved photo can't be opened. Choose a new picture, or press Remove photo.");
-  preview.draw({ ...start, full_name: cleanName(start.full_name) }, sourceImg ? cropToCanvas(sourceImg, crop, cropCanvas) : null, eurion);
+  preview.draw({ ...start, full_name: cleanName(start.full_name) }, sourceImg ? cropToCanvas(sourceImg, crop, cropCanvas) : null, eurion, designStamp);
   if (opts.draft) update();
   else setDraft(undefined);
   // Only real edits create a draft.
@@ -903,7 +907,12 @@ async function renderMaster(message = ""): Promise<void> {
   // "3 waiting for approval": a button that shows just those cards.
   const waiting = h("button", { type: "button", class: "waiting-pill", hidden: true });
   waiting.addEventListener("click", () => {
+    // Every waiting card: the other filters are cleared too.
+    clearTimeout(debounce);
+    search.value = "";
+    rankFilter.value = "";
     statusFilter.value = "pending";
+    statusFilter.focus(); // the button hides itself now; focus goes to the filter it set
     void load();
   });
   let list: CardList = { cards: [], matched: 0, truncated: false, rank_counts: {}, status_counts: { pending: 0, approved: 0, rejected: 0 } };
@@ -967,6 +976,12 @@ async function renderMaster(message = ""): Promise<void> {
           const epoch = sessionEpoch;
           try {
             const res = await api.review(c.code, decision);
+            // Reviewing gives the card a new version: an unsaved edit of it moves along.
+            const draft = designerDrafts.masterEdit.get(editKey(c));
+            if (draft) {
+              designerDrafts.masterEdit.delete(editKey(c));
+              designerDrafts.masterEdit.set(editKey(res.card), { ...draft, card: res.card });
+            }
             if (!listEl.isConnected || epoch !== sessionEpoch) return;
             setStatus(status, `${decision === "approve" ? "Approved" : "Rejected"} ${res.card.full_name}'s card.`);
             await load();

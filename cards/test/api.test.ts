@@ -285,7 +285,7 @@ describe("master", () => {
     expect((await call("/api/admin/delete", { token: member, body: { code } })).status).toBe(403);
 
     const token = await masterToken();
-    const list = await call("/api/admin/cards", { token, body: {} });
+    const list = await call("/api/admin/cards", { token, body: { status: "" } });
     expect(list.json.cards.some((c: { code: string }) => c.code === code)).toBe(true);
     expect(list.text).not.toContain(JPEG_B64); // the list never carries photos
     expect(list.json.cards.find((c: { code: string }) => c.code === code).status).toBe("pending"); // made publicly
@@ -364,7 +364,7 @@ describe("master", () => {
     const b = newCode();
     await call("/api/admin/save", { token, body: { ...card(a, { full_name: "Mary-Jane Quill", rank: "archivist" }), original_code: null } });
     await call("/api/admin/save", { token, body: { ...card(b, { full_name: "Percy 100% Odd_Name", rank: "archivist" }), original_code: null } });
-    const find = async (q: string, rank = "") => (await call("/api/admin/cards", { token, body: { q, rank } })).json.cards.map((c: { code: string }) => c.code);
+    const find = async (q: string, rank = "") => (await call("/api/admin/cards", { token, body: { q, rank, status: "" } })).json.cards.map((c: { code: string }) => c.code);
     expect(await find("mary jane")).toEqual([a]);
     expect(await find("MaryJane")).toEqual([a]);
     expect(await find(a.slice(4, 10))).toContain(a);
@@ -382,7 +382,7 @@ describe("master", () => {
     const longName = "Maximiliana Alexandrina Konstantina Wilhelmina Tester";
     await call("/api/admin/save", { token, body: { ...card(b, { full_name: longName }), original_code: null } });
     const find = async (q: string) => {
-      const r = await call("/api/admin/cards", { token, body: { q } });
+      const r = await call("/api/admin/cards", { token, body: { q, status: "" } });
       expect(r.status).toBe(200);
       return r.json.cards.map((c: { code: string }) => c.code);
     };
@@ -427,7 +427,7 @@ describe("master", () => {
     const approved = await call("/api/admin/review", { token, body: { code: pub, decision: "approve" } });
     expect(approved.json.card.status).toBe("approved");
     expect(approved.json.card.updated).toBeGreaterThanOrEqual(made.json.card.updated);
-    const after = await call("/api/admin/cards", { token, body: {} });
+    const after = await call("/api/admin/cards", { token, body: { status: "" } });
     expect(after.json.rank_counts.registrar).toBe(registrars + 1);
     expect(after.json.status_counts.pending).toBe(before.json.status_counts.pending - 1);
     expect((await call("/api/me", { token: member })).json.card.status).toBe("approved");
@@ -439,6 +439,20 @@ describe("master", () => {
     expect(edited.json.card.status).toBe("rejected");
     expect((await call("/api/admin/review", { token, body: { code: pub, decision: "approve" } })).json.card.status).toBe("approved");
     expect((await call("/api/admin/lookup", { token, body: { codes: [pub] } })).json.cards[0].status).toBe("approved");
+  });
+
+  it("fails closed for writers and pages from before approval", async () => {
+    const token = await masterToken();
+    // A card written without a status (an older Worker during a deploy) waits for approval.
+    const raw = newCode();
+    const now = Date.now();
+    await env.DB.prepare("INSERT INTO cards (code, full_name, name_key, rank, dob, registered, created, updated) VALUES (?, 'Raw Insert', 'rawinsert', 'citizen', '2010-01-01', '2026-01-01', ?, ?)").bind(raw, now, now).run();
+    expect((await call("/api/admin/lookup", { token, body: { codes: [raw] } })).json.cards[0].status).toBe("pending");
+    // A master page from before approval sends no status: it only gets approved cards to print.
+    const old = await call("/api/admin/cards", { token, body: { q: "raw insert" } });
+    expect(old.json.cards).toEqual([]);
+    const now2 = await call("/api/admin/cards", { token, body: { q: "raw insert", status: "" } });
+    expect(now2.json.cards.map((c: { code: string }) => c.code)).toEqual([raw]);
   });
 
   it("looks cards up by number: those that still exist, as they are now", async () => {

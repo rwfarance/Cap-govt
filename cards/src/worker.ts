@@ -394,7 +394,13 @@ async function listCards(env: Env, input: Record<string, unknown>): Promise<Resp
   await keyUnkeyedNames(env);
   const q = typeof input.q === "string" ? searchKey(input.q.slice(0, 120)).slice(0, 60) : "";
   const rank = typeof input.rank === "string" && RANK_KEYS.includes(input.rank) ? input.rank : "";
-  const status = typeof input.status === "string" && (CARD_STATUSES as readonly string[]).includes(input.status) ? input.status : "";
+  // A page from before approval existed sends no `status` and would offer PDFs of every card it
+  // lists: it gets approved cards only. The current page always sends one ("" = all).
+  const status = !("status" in input)
+    ? "approved"
+    : typeof input.status === "string" && (CARD_STATUSES as readonly string[]).includes(input.status)
+      ? input.status
+      : "";
   const where = `(?1 = '' OR rank = ?1) AND (?2 = '' OR instr(name_key, ?2) > 0 OR instr(code, ?2) > 0) AND (?3 = '' OR status = ?3)`;
   const [list, total, ranks, statuses] = await env.DB.batch([
     env.DB.prepare(`SELECT ${CARD_COLUMNS} FROM cards WHERE ${where} ORDER BY full_name COLLATE NOCASE, code LIMIT ?4`).bind(rank, q, status, LIMITS.listLimit),

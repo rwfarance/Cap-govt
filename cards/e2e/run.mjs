@@ -129,6 +129,7 @@ try {
   await a.getByLabel("Show the EURion pattern").check();
   await a.waitForTimeout(400);
   await a.screenshot({ path: join(OUT, "designer.png"), fullPage: true });
+  check("the public designer's preview is stamped NOT APPROVED YET", ((await a.locator("canvas.card-canvas").first().getAttribute("aria-label")) ?? "").includes("not approved yet"));
   await a.getByRole("button", { name: "Save card" }).click();
   await a.getByRole("heading", { name: `${name}'s card` }).waitFor();
   check("saved card opens", true);
@@ -201,9 +202,12 @@ try {
   await d.waitForTimeout(600);
   await d.screenshot({ path: join(OUT, "master.png"), fullPage: true });
 
-  // The new card waits for approval: the status filter finds it, and it has no PDF buttons yet.
-  await d.getByLabel("Status").selectOption("pending");
+  // The new card waits for approval: the "waiting" button shows every waiting card (clearing other
+  // filters), and the card has no PDF buttons yet.
+  await d.getByLabel("Rank", { exact: true }).selectOption("founder");
+  await d.getByRole("button", { name: /waiting for approval/ }).click();
   await d.getByText(/^\d+ cards? match$/).waitFor(); // the filtered list has arrived
+  check("the waiting button clears the other filters", (await d.getByLabel("Rank", { exact: true }).inputValue()) === "" && (await d.getByLabel("Status").inputValue()) === "pending");
   await cardsList.getByRole("listitem").filter({ hasText: code }).waitFor();
   check("the master's Waiting filter shows the new card", (await cardsList.getByText("Waiting for approval").count()) === (await cardsList.getByRole("listitem").count()));
   check("a waiting card has no PDF buttons", (await cardsList.getByRole("listitem").filter({ hasText: code }).getByRole("button", { name: /Letter PDF/ }).count()) === 0);
