@@ -70,6 +70,7 @@ export const api = {
   create: (fields: CardFields, photo: string | null) =>
     call<{ role: "member"; token: string; card: CardRecord }>("POST", "/api/cards", { ...fields, photo }),
   allCards: (q = "", rank = "") => call<CardList>("POST", "/api/admin/cards", { q, rank }),
+  lookup: (codes: string[]) => call<{ cards: CardRecord[] }>("POST", "/api/admin/lookup", { codes }),
   photoOf: (code: string) => call<{ photo: string | null }>("POST", "/api/admin/photo", { code }),
   save: (originalCode: string | null, fields: CardFields, photo: string | null | undefined) =>
     call<{ card: CardRecord }>("POST", "/api/admin/save", { ...fields, original_code: originalCode, photo }),

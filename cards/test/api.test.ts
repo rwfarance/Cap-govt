@@ -1,5 +1,5 @@
 import { env, exports } from "cloudflare:workers";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { hashPin } from "../src/auth";
 import { LIMITS, rateKey } from "../src/worker";
 import { fakeJpeg, toBase64, type FakeJpegOptions } from "./jpeg-fixture";
@@ -337,6 +337,19 @@ describe("master", () => {
     const twice = await Promise.all([1, 2].map(() => call("/api/admin/save", { token, body: { ...card(d2), original_code: d1 } })));
     expect(twice.map((r) => r.status).sort()).toEqual([200, 404]);
     expect(await photoOf(d2)).toBe(other);
+    // The same rename sent twice within one millisecond: the guard doesn't rely on the clock.
+    const e1 = newCode();
+    const e2 = newCode();
+    await call("/api/admin/save", { token, body: { ...card(e1), photo: other, original_code: null } });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      const both = await Promise.all([1, 2].map(() => call("/api/admin/save", { token, body: { ...card(e2), original_code: e1 } })));
+      expect(both.map((r) => r.status).sort()).toEqual([200, 404]);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(await photoOf(e2)).toBe(other);
+    expect(await env.DB.prepare("SELECT 1 FROM meta WHERE k LIKE 'save:%'").first()).toBeNull(); // markers removed
     // Renaming onto a taken number changes nothing.
     const c = newCode();
     await call("/api/admin/save", { token, body: { ...card(c), photo: JPEG_B64, original_code: null } });
@@ -384,6 +397,20 @@ describe("master", () => {
     await call("/api/admin/save", { token, body: { ...card(a, { full_name: "Émile Durand" }), original_code: a } });
     expect(await find("emile")).toEqual([a]);
     expect(await find("angstrom")).toEqual([]);
+  });
+
+  it("looks cards up by number: those that still exist, as they are now", async () => {
+    const token = await masterToken();
+    const a = newCode();
+    const gone = newCode();
+    await call("/api/admin/save", { token, body: { ...card(a), original_code: null } });
+    const r = await call("/api/admin/lookup", { token, body: { codes: [a, gone] } });
+    expect(r.status).toBe(200);
+    expect(r.json.cards.map((c: { code: string }) => c.code)).toEqual([a]);
+    expect((await call("/api/admin/lookup", { token, body: { codes: ["12"] } })).status).toBe(400);
+    expect((await call("/api/admin/lookup", { token, body: { codes: Array(LIMITS.listLimit + 1).fill(a) } })).status).toBe(400);
+    const member = (await call("/api/login", { body: { code: a } })).json.token;
+    expect((await call("/api/admin/lookup", { token: member, body: { codes: [a] } })).status).toBe(403);
   });
 
   it("changes the PIN and signs out older master sessions", async () => {

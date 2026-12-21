@@ -1020,17 +1020,13 @@ async function renderMaster(message = ""): Promise<void> {
   };
 
   let loadSeq = 0;
-  /** The search and rank that `list` answers. */
-  let listQuery = { q: "", rank: "" };
   const load = async () => {
     const seq = ++loadSeq;
     const epoch = sessionEpoch;
-    const query = { q: search.value.trim(), rank: rankFilter.value };
     try {
-      const res = await api.allCards(query.q, query.rank);
+      const res = await api.allCards(search.value.trim(), rankFilter.value);
       if (seq !== loadSeq || epoch !== sessionEpoch) return; // a newer search answered first, or signed out
       list = res;
-      listQuery = query;
       renderList();
     } catch (e) {
       if (seq === loadSeq) handleMasterError(e, status, epoch);
@@ -1055,7 +1051,6 @@ async function renderMaster(message = ""): Promise<void> {
     b.addEventListener("click", () =>
       busy(b, async () => {
         const shown = list.cards;
-        const query = listQuery;
         const missing = list.truncated ? list.matched - shown.length : 0;
         if (!shown.length) return setStatus(status, "No cards to download.", "error");
         const epoch = sessionEpoch;
@@ -1087,15 +1082,15 @@ async function renderMaster(message = ""): Promise<void> {
             left,
           );
           if (left()) return;
-          // Cards deleted or given a new number meanwhile (here or elsewhere) are left out; cards
-          // changed meanwhile print as they are now.
-          const now = await api.allCards(query.q, query.rank);
+          // Asked by number, the server says which of these cards still exist: those deleted or given
+          // a new number meanwhile (here or elsewhere) are left out; those changed print as they are now.
+          const now = await api.lookup(shown.map((c) => c.code));
           if (left()) return;
           const current = new Map(now.cards.map((c) => [c.code, c]));
           const print: Array<{ card: CardRecord; photo: Photo }> = [];
           const gone: CardRecord[] = [];
           for (const [i, c] of shown.entries()) {
-            const cur = current.get(c.code) ?? (now.truncated ? c : undefined); // past the list's limit: can't tell
+            const cur = current.get(c.code);
             let photo = photos[i] ?? null;
             if (cur && photo && cur.updated !== c.updated) photo = await photoOrGone(cur);
             if (!cur || !photo) gone.push(c);
