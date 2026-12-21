@@ -67,6 +67,8 @@ export const api = {
   login: (code: string, pin?: string) => call<LoginResult>("POST", "/api/login", pin ? { code, pin } : { code }),
   /** Signs in to a card that has no PIN yet, choosing one. */
   loginNewPin: (code: string, newPin: string) => call<LoginResult>("POST", "/api/login", { code, newPin }),
+  sso: (pass: string, verifier: string) => call<{ role: "member"; token: string; card: CardRecord }>("POST", "/api/sso", { pass, verifier }),
+  logout: () => call<{ ok: true }>("POST", "/api/logout", {}),
   me: () => call<{ role: "master" } | { role: "member"; card: CardRecord }>("GET", "/api/me"),
   myPhoto: () => call<{ photo: string | null }>("GET", "/api/me/photo"),
   create: (fields: CardFields, photo: string | null, pin: string) =>

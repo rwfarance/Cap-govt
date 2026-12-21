@@ -4,6 +4,8 @@
 //   POST /api/login          {code, pin?, newPin?}   -> member or master token; needPin / needNewPin first
 //   POST /api/me/pin         {current, next}         -> change your own PIN
 //   POST /api/cards          card fields, photo, pin -> anyone can create a card with an unused number
+//   POST /api/sso            {pass, verifier}        -> signed in with a pass from Home ("Sign in with CAP")
+//   POST /api/logout                                 -> ends a sign-in carried over from Home, on every site
 //   GET  /api/me                                     -> the signed-in card (member) or {role: master}
 //   GET  /api/me/photo                               -> the signed-in card's photo
 //   POST /api/admin/cards    {q?, rank?}             -> search every card (master)
@@ -28,7 +30,16 @@ export interface Env {
   ADMIN_CODE: string;
   /** Random key that signs sign-in tokens (secret). */
   SESSION_KEY: string;
+  /** Home's Sso entrypoint (home/src/worker.js), where members sign in once for every CAP site. */
+  HOME?: {
+    redeem(site: string, pass: string, verifier: string): Promise<{ ref: string; card_id: string } | null>;
+    check(site: string, ref: string): Promise<{ card_id: string } | null>;
+    end(site: string, ref: string): Promise<void>;
+  };
 }
+
+/** Who is signed in. `tag` is null for a sign-in carried over from Home, which checks the PIN itself. */
+type Who = { role: "member"; id: string; tag: string | null } | { role: "master"; pinVer: number };
 
 export const LIMITS = {
   /** Wrong member numbers / PINs per address per window. */
@@ -134,6 +145,10 @@ async function route(request: Request, env: Env): Promise<Response> {
       return login(env, key, await body(request));
     case "POST /api/cards":
       return createCard(env, key, await body(request));
+    case "POST /api/sso":
+      return capSignIn(env, key, await body(request));
+    case "POST /api/logout":
+      return logout(request, env);
     case "GET /api/me":
       return me(env, await session(request, env));
     case "POST /api/me/pin":
@@ -352,7 +367,7 @@ function checkNewPin(v: unknown, code: string, field: string): string {
   return pin;
 }
 
-async function changeMyPin(env: Env, key: string, s: Session, input: Record<string, unknown>): Promise<Response> {
+async function changeMyPin(env: Env, key: string, s: Who, input: Record<string, unknown>): Promise<Response> {
   if (s.role !== "member") throw new HttpError(400, "Change the master PIN from the master view.");
   const card = await sessionCard(env, s);
   const next = checkNewPin(input.next, card.code, "next");
@@ -388,20 +403,45 @@ function randomId(): string {
 }
 
 /** The signed-in member's card, while the card exists and its PIN is still the one they signed in with. */
-async function sessionCard(env: Env, s: { id: string; tag: string }): Promise<CardRecord> {
+async function sessionCard(env: Env, s: { id: string; tag: string | null }): Promise<CardRecord> {
   const cols = CARD_COLUMNS.split(", ").map((c) => `c.${c}`).join(", ");
-  const row = await env.DB.prepare(`SELECT ${cols} FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.card_id = ? AND p.tag = ?`)
+  const row = await env.DB.prepare(`SELECT ${cols} FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.card_id = ?1 AND (?2 IS NULL OR p.tag = ?2)`)
     .bind(s.id, s.tag)
     .first<CardRow>();
   if (!row) throw new HttpError(401, "Your sign-in has ended. Please enter your member number again.");
   return toRecord(row);
 }
 
-async function session(request: Request, env: Env): Promise<Session> {
+/** Signs in with the single-use pass Home sent this browser back with. */
+async function capSignIn(env: Env, key: string, input: Record<string, unknown>): Promise<Response> {
+  if (!env.HOME) throw new HttpError(503, "Sign in with CAP isn't set up yet.");
+  const attempt = await guardedTry(env, key);
+  const got = await env.HOME.redeem("cards", String(input.pass ?? ""), String(input.verifier ?? ""));
+  if (!got) throw new HttpError(401, "That sign-in link has run out. Press Sign in with CAP again.");
+  await attempt.release();
+  const card = await sessionCard(env, { id: got.card_id, tag: null });
+  return json({ role: "member", token: await signToken({ role: "cap", ref: got.ref }, env.SESSION_KEY), card });
+}
+
+async function logout(request: Request, env: Env): Promise<Response> {
+  const s = await tokenOf(request, env);
+  if (s?.role === "cap") await env.HOME?.end("cards", s.ref);
+  return json({ ok: true });
+}
+
+async function tokenOf(request: Request, env: Env): Promise<Session | null> {
   const auth = request.headers.get("Authorization") ?? "";
-  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-  const s = token ? await verifyToken(token, env.SESSION_KEY) : null;
+  return auth.startsWith("Bearer ") ? verifyToken(auth.slice(7), env.SESSION_KEY) : null;
+}
+
+async function session(request: Request, env: Env): Promise<Who> {
+  const s = await tokenOf(request, env);
   if (!s) throw new HttpError(401, "Please enter your member number again.");
+  if (s.role === "cap") {
+    const who = await env.HOME?.check("cards", s.ref);
+    if (!who) throw new HttpError(401, "Your CAP sign-in has ended. Please sign in again.");
+    return { role: "member", id: who.card_id, tag: null };
+  }
   if (s.role === "master" && s.pinVer !== (await getPinVer(env))) {
     throw new HttpError(401, "The master PIN was changed. Please sign in again.");
   }
@@ -413,12 +453,12 @@ async function master(request: Request, env: Env): Promise<void> {
   if (s.role !== "master") throw new HttpError(403, "Only the master login can do that.");
 }
 
-async function me(env: Env, s: Session): Promise<Response> {
+async function me(env: Env, s: Who): Promise<Response> {
   if (s.role === "master") return json({ role: "master" });
   return json({ role: "member", card: await sessionCard(env, s) });
 }
 
-async function myPhoto(env: Env, s: Session): Promise<Response> {
+async function myPhoto(env: Env, s: Who): Promise<Response> {
   if (s.role !== "member") throw new HttpError(400, "Use the card list to see photos.");
   return json({ photo: await getPhoto(env, (await sessionCard(env, s)).code) });
 }

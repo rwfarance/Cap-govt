@@ -2,16 +2,33 @@
 
 The portal members sign in to. A Cloudflare Worker with its own D1 database (`cap-home`) that also reads the Cards database.
 
-- `src/`: the modules as deployed. The original source was lost, so `worker.js`, the script and the styles are minified copies recovered from Cloudflare.
-- `schema.sql`: the tables in `cap-home`.
-- `test/`: API tests that use the real Cards schema from `../cards/migrations`, so a Cards change that Home can't read fails here.
+Everyone signs in here once, with their CAP code and PIN. Other CAP sites send people to Home, which sends them back with a pass.
 
-Bindings: `DB` (cap-home), `CARDS_DB` (cap-cards), `CARDS` (the `cards` Worker) and the secret `SESSION_KEY`.
+- `src/worker.js`: the server, and the `Sso` entrypoint other CAP Workers use through a service binding. It isn't reachable from the web.
+- `src/app.js`, `src/app.css`: the page. Recovered from the live site after the original source was lost, so most names in them are still minified.
+- `migrations/`: the tables in `cap-home`.
+- `build.mjs`: puts the modules to deploy in `dist/`.
+- `test/`: Home and the real Cards Worker run together.
 
-```bash
-npm ci
-```
+## How a sign-in is carried to another site
+
+1. The site makes a random `verifier`, keeps it in the tab, and opens `home…/#to=<site>&c=<sha256 of the verifier>`.
+2. Once the member is signed in, Home sends the browser to `<site>/#pass=<pass>`. The pass works once, for 60 seconds. It travels in the fragment, so it reaches no server log.
+3. The site's Worker calls `HOME.redeem(site, pass, verifier)` and keeps the `ref` it gets.
+4. On every request the site calls `HOME.check(site, ref)`. Signing out anywhere, changing or resetting the PIN, or deleting the card ends it at once.
+
+Never give powers for a card's `rank`: anyone can choose any rank when they make a card. Tie them to `card_id`, not to the code, which can be changed or reused.
+
+Bindings: `DB` (cap-home), `CARDS_DB` (cap-cards) and `CARDS` (the `cards` Worker). Cards must be deployed, with its migration 0003, before Home.
+
+## Test
+
+Run `npm ci` in `../cards` and here first.
 
 ```bash
 npm test
+```
+
+```bash
+npm run test:browser
 ```

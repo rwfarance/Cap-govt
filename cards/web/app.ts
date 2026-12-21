@@ -199,6 +199,8 @@ function clearMasterDrafts(): void {
 }
 
 function signOut(): void {
+  // Ends a sign-in carried over from Home everywhere. The page doesn't wait for it.
+  if (getToken()) void api.logout().catch(() => undefined);
   setToken(null);
   session = null;
   sessionEpoch++;
@@ -207,7 +209,7 @@ function signOut(): void {
   designerDrafts.public = undefined;
   clearMasterDrafts();
   updateHeader();
-  go("home", renderHome, true);
+  go("home", () => renderHome(), true);
 }
 signOutBtn.addEventListener("click", signOut);
 
@@ -365,8 +367,11 @@ function downloadButtons(getFields: () => CardFields, getPhoto: () => Promise<st
 
 // ---------- home ----------
 
-function renderHome(prefill = ""): void {
+function renderHome(prefill = "", problem = ""): void {
   const status = statusLine();
+  if (problem) setStatus(status, problem, "error");
+  const cap = h("button", { type: "button", class: "btn primary" }, "Sign in with CAP");
+  cap.addEventListener("click", () => busy(cap, signInWithCap));
   const code = h("input", {
     id: "open-code",
     name: "code",
@@ -403,11 +408,14 @@ function renderHome(prefill = ""): void {
       pin.value = newPin.value = newPinAgain.value = "";
     }
   });
-  const submit = h("button", { type: "submit", class: "btn primary" }, "Open");
+  const submit = h("button", { type: "submit", class: "btn" }, "Open");
   const form = h(
     "form",
     { class: "panel", novalidate: true },
     h("h2", {}, "Open my card"),
+    h("p", {}, "Sign in once and use every CAP site."),
+    h("div", { class: "actions" }, cap),
+    h("p", { class: "hint" }, "Or open only this site with your member number:"),
     h("div", { class: "field" }, h("label", { for: "open-code" }, "Your 13-digit member number"), code, h("p", { id: "open-code-hint", class: "hint" }, "It's printed under the barcode on your card.")),
     pinRow,
     newPinRow,
@@ -1263,6 +1271,44 @@ function changePinPanel(o: { summary: string; min: number; hint: string; change:
   return h("details", { class: "panel pin-panel" }, h("summary", {}, o.summary), form);
 }
 
+// ---------- Sign in with CAP ----------
+// Home signs the member in and sends them back with a single-use pass in the fragment. The pass only
+// works together with the verifier kept in this tab, so one that leaks, or was made for another
+// browser, is useless.
+
+const HOME_URL = "https://home.capgov.workers.dev/";
+const VERIFIER_KEY = "cap-cards-verifier";
+
+async function signInWithCap(): Promise<void> {
+  const verifier = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  const challenge = [...hash].map((b) => b.toString(16).padStart(2, "0")).join("");
+  sessionStorage.setItem(VERIFIER_KEY, verifier);
+  location.assign(`${HOME_URL}#to=cards&c=${challenge}`);
+}
+
+/** Handles #pass=… (back from Home) and #cap (opened from Home). Returns a message to show, if it failed. */
+async function arriveFromHome(): Promise<string> {
+  const q = new URLSearchParams(location.hash.slice(1));
+  const pass = q.get("pass");
+  if (!pass && !q.has("cap")) return "";
+  history.replaceState(history.state, "", "/");
+  if (!pass) {
+    if (!getToken()) await signInWithCap();
+    return "";
+  }
+  try {
+    const verifier = sessionStorage.getItem(VERIFIER_KEY) ?? "";
+    sessionStorage.removeItem(VERIFIER_KEY);
+    const res = await api.sso(pass, verifier);
+    setToken(res.token);
+    sessionEpoch++;
+    return "";
+  } catch (e) {
+    return e instanceof Error ? e.message : "Couldn't sign you in. Please try again.";
+  }
+}
+
 // ---------- start ----------
 
 let starting: Promise<void> | null = null;
@@ -1275,6 +1321,7 @@ function start(): Promise<void> {
 
 async function startOnce(): Promise<void> {
   loadCardFonts();
+  const problem = await arriveFromHome();
   if (getToken()) {
     const epoch = sessionEpoch;
     const at = nav;
@@ -1310,7 +1357,7 @@ async function startOnce(): Promise<void> {
     }
   }
   updateHeader();
-  go("home", renderHome, true);
+  go("home", () => renderHome("", problem), true);
 }
 
 void start();

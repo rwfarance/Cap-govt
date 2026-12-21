@@ -28,11 +28,12 @@ async function hmacKey(secret: string): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
 }
 
-/** Who a token signs in: the holder of one card (with the PIN `tag` names), or the master. */
-export type Session = { role: "member"; id: string; tag: string } | { role: "master"; pinVer: number };
+/** Who a token signs in: the holder of one card (with the PIN `tag` names), or the master, or a sign-in carried over from Home. */
+export type Session = { role: "member"; id: string; tag: string } | { role: "master"; pinVer: number } | { role: "cap"; ref: string };
 
 interface TokenBody {
-  r: "m" | "a";
+  r: "m" | "a" | "h";
+  h?: string;
   i?: string;
   t?: string;
   v?: number;
@@ -47,7 +48,9 @@ export async function signToken(session: Session, secret: string, nowMs = Date.n
   const body: TokenBody =
     session.role === "master"
       ? { r: "a", v: session.pinVer, exp: Math.floor(nowMs / 1000) + ttl }
-      : { r: "m", i: session.id, t: session.tag, exp: Math.floor(nowMs / 1000) + ttl };
+      : session.role === "cap"
+        ? { r: "h", h: session.ref, exp: Math.floor(nowMs / 1000) + ttl }
+        : { r: "m", i: session.id, t: session.tag, exp: Math.floor(nowMs / 1000) + ttl };
   const payload = b64url(enc.encode(JSON.stringify(body)));
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(secret), enc.encode(`v1.${payload}`)));
   return `v1.${payload}.${b64url(sig)}`;
@@ -73,6 +76,7 @@ export async function verifyToken(token: string, secret: string, nowMs = Date.no
   }
   if (typeof body.exp !== "number" || body.exp * 1000 <= nowMs) return null;
   if (body.r === "a" && typeof body.v === "number") return { role: "master", pinVer: body.v };
+  if (body.r === "h" && typeof body.h === "string" && body.h) return { role: "cap", ref: body.h };
   if (body.r === "m" && typeof body.i === "string" && body.i && typeof body.t === "string" && body.t) return { role: "member", id: body.i, tag: body.t };
   return null;
 }
