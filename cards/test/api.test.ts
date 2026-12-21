@@ -288,7 +288,8 @@ describe("master", () => {
     const list = await call("/api/admin/cards", { token, body: {} });
     expect(list.json.cards.some((c: { code: string }) => c.code === code)).toBe(true);
     expect(list.text).not.toContain(JPEG_B64); // the list never carries photos
-    expect(list.json.rank_counts.citizen).toBeGreaterThan(0);
+    expect(list.json.cards.find((c: { code: string }) => c.code === code).status).toBe("pending"); // made publicly
+    expect(list.json.status_counts.pending).toBeGreaterThan(0);
     expect((await call("/api/admin/photo", { token, body: { code } })).json.photo).toBe(JPEG_B64);
 
     // Change rank, renewal and number; keep the photo.
@@ -397,6 +398,47 @@ describe("master", () => {
     await call("/api/admin/save", { token, body: { ...card(a, { full_name: "Émile Durand" }), original_code: a } });
     expect(await find("emile")).toEqual([a]);
     expect(await find("angstrom")).toEqual([]);
+  });
+
+  it("makes public cards wait for approval, and lets only the master approve or reject them", async () => {
+    const token = await masterToken();
+    const pub = newCode();
+    const made = await call("/api/cards", { body: card(pub, { rank: "registrar" }) });
+    expect(made.json.card.status).toBe("pending");
+    const member = made.json.token;
+    expect((await call("/api/me", { token: member })).json.card.status).toBe("pending");
+    expect((await call("/api/login", { body: { code: pub } })).json.card.status).toBe("pending"); // still opens
+    const own = newCode();
+    expect((await call("/api/admin/save", { token, body: { ...card(own), original_code: null } })).json.card.status).toBe("approved");
+
+    // Only the master reviews; bad input and unknown numbers are refused.
+    expect((await call("/api/admin/review", { token: member, body: { code: pub, decision: "approve" } })).status).toBe(403);
+    expect((await call("/api/admin/review", { token, body: { code: pub, decision: "maybe" } })).status).toBe(400);
+    expect((await call("/api/admin/review", { token, body: { code: "12", decision: "approve" } })).status).toBe(400);
+    expect((await call("/api/admin/review", { token, body: { code: newCode(), decision: "approve" } })).status).toBe(404);
+
+    // Waiting cards: filter, counts; rank counts include approved cards only.
+    const before = await call("/api/admin/cards", { token, body: { status: "pending" } });
+    expect(before.json.cards.every((c: { status: string }) => c.status === "pending")).toBe(true);
+    expect(before.json.cards.some((c: { code: string }) => c.code === pub)).toBe(true);
+    expect(before.json.status_counts.pending).toBeGreaterThan(0);
+    const registrars = before.json.rank_counts.registrar ?? 0;
+
+    const approved = await call("/api/admin/review", { token, body: { code: pub, decision: "approve" } });
+    expect(approved.json.card.status).toBe("approved");
+    expect(approved.json.card.updated).toBeGreaterThanOrEqual(made.json.card.updated);
+    const after = await call("/api/admin/cards", { token, body: {} });
+    expect(after.json.rank_counts.registrar).toBe(registrars + 1);
+    expect(after.json.status_counts.pending).toBe(before.json.status_counts.pending - 1);
+    expect((await call("/api/me", { token: member })).json.card.status).toBe("approved");
+
+    // Reject, then change your mind; editing keeps the status.
+    expect((await call("/api/admin/review", { token, body: { code: pub, decision: "reject" } })).json.card.status).toBe("rejected");
+    expect((await call("/api/admin/cards", { token, body: { status: "rejected" } })).json.cards.map((c: { code: string }) => c.code)).toContain(pub);
+    const edited = await call("/api/admin/save", { token, body: { ...card(pub, { full_name: "Renamed Member" }), original_code: pub } });
+    expect(edited.json.card.status).toBe("rejected");
+    expect((await call("/api/admin/review", { token, body: { code: pub, decision: "approve" } })).json.card.status).toBe("approved");
+    expect((await call("/api/admin/lookup", { token, body: { codes: [pub] } })).json.cards[0].status).toBe("approved");
   });
 
   it("looks cards up by number: those that still exist, as they are now", async () => {

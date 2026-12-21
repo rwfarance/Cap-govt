@@ -5,7 +5,8 @@
 //   POST /api/cards          card fields + photo     -> anyone can create a card with an unused number
 //   GET  /api/me                                     -> the signed-in card (member) or {role: master}
 //   GET  /api/me/photo                               -> the signed-in card's photo
-//   POST /api/admin/cards    {q?, rank?}             -> search every card (master)
+//   POST /api/admin/cards    {q?, rank?, status?}    -> search every card (master)
+//   POST /api/admin/review   {code, decision}        -> approve or reject a card (master)
 //   POST /api/admin/lookup   {codes}                 -> these cards, those that still exist (master)
 //   POST /api/admin/photo    {code}                  -> one card's photo (master)
 //   POST /api/admin/save     {original_code?, ...}   -> create or change a card (master)
@@ -15,7 +16,7 @@
 // few KB and then passed through untouched, so the Worker stays inside the Free plan's 10 ms of CPU.
 
 import { checkPin, hashPin, PIN_MAX_LENGTH, PIN_MIN_LENGTH, safeEqual, signToken, verifyToken, type Session } from "./auth";
-import { nameKey, PHOTO_MAX_BYTES, photoHeadProblem, searchKey, validateFields, type CardFields, type CardRecord } from "./shared/card";
+import { CARD_STATUSES, nameKey, PHOTO_MAX_BYTES, photoHeadProblem, searchKey, validateFields, type CardFields, type CardRecord, type CardStatus } from "./shared/card";
 import { utcToday } from "./shared/dates";
 import { RANK_KEYS } from "./shared/ranks";
 import { APP_CSS, APP_JS, ASSET_HASH, FAVICON_SVG, INDEX_HTML } from "./generated/assets";
@@ -137,6 +138,9 @@ async function route(request: Request, env: Env): Promise<Response> {
     case "POST /api/admin/cards":
       await master(request, env);
       return listCards(env, await body(request));
+    case "POST /api/admin/review":
+      await master(request, env);
+      return reviewCard(env, await body(request));
     case "POST /api/admin/lookup":
       await master(request, env);
       return lookupCards(env, await body(request));
@@ -329,7 +333,7 @@ async function createCard(env: Env, key: string, input: Record<string, unknown>)
   }
   let created: boolean;
   try {
-    created = await insertCard(env, fields, photo);
+    created = await insertCard(env, fields, photo, "pending"); // waits for the master's approval
   } catch (err) {
     // Not the visitor's fault (database full, quota): don't count it against them.
     await Promise.allSettled([giveBack(), fail.release()]);
@@ -350,13 +354,13 @@ async function createCard(env: Env, key: string, input: Record<string, unknown>)
  * it says it has (even if the visitor disconnects mid-request). Returns false if the number is
  * taken; then nothing is written. changes() is the card INSERT's row count: 0 when it was taken.
  */
-async function insertCard(env: Env, fields: CardFields, photo: string | null): Promise<boolean> {
+async function insertCard(env: Env, fields: CardFields, photo: string | null, status: CardStatus): Promise<boolean> {
   const now = Date.now();
   const statements = [
     env.DB.prepare(
-      `INSERT INTO cards (code, full_name, name_key, rank, dob, registered, renewed, has_photo, created, updated)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (code) DO NOTHING RETURNING code`,
-    ).bind(fields.code, fields.full_name, nameKey(fields.full_name), fields.rank, fields.dob, fields.registered, fields.renewed, photo ? 1 : 0, now, now),
+      `INSERT INTO cards (code, full_name, name_key, rank, dob, registered, renewed, has_photo, status, created, updated)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (code) DO NOTHING RETURNING code`,
+    ).bind(fields.code, fields.full_name, nameKey(fields.full_name), fields.rank, fields.dob, fields.registered, fields.renewed, photo ? 1 : 0, status, now, now),
   ];
   if (photo) {
     // A photo row left by a card deleted outside the Worker is replaced.
@@ -379,7 +383,7 @@ function takenError(): HttpError {
 
 // ---------- master ----------
 
-const CARD_COLUMNS = "code, full_name, rank, dob, registered, renewed, has_photo, created, updated";
+const CARD_COLUMNS = "code, full_name, rank, dob, registered, renewed, status, has_photo, created, updated";
 
 /**
  * Search by name (accents, case, spaces and hyphens ignored) or number, optionally one rank; plus
@@ -390,17 +394,21 @@ async function listCards(env: Env, input: Record<string, unknown>): Promise<Resp
   await keyUnkeyedNames(env);
   const q = typeof input.q === "string" ? searchKey(input.q.slice(0, 120)).slice(0, 60) : "";
   const rank = typeof input.rank === "string" && RANK_KEYS.includes(input.rank) ? input.rank : "";
-  const where = `(?1 = '' OR rank = ?1) AND (?2 = '' OR instr(name_key, ?2) > 0 OR instr(code, ?2) > 0)`;
-  const [list, total, ranks] = await env.DB.batch([
-    env.DB.prepare(`SELECT ${CARD_COLUMNS} FROM cards WHERE ${where} ORDER BY full_name COLLATE NOCASE, code LIMIT ?3`).bind(rank, q, LIMITS.listLimit),
-    env.DB.prepare(`SELECT COUNT(*) AS n FROM cards WHERE ${where}`).bind(rank, q),
-    env.DB.prepare("SELECT rank, COUNT(*) AS n FROM cards GROUP BY rank"),
+  const status = typeof input.status === "string" && (CARD_STATUSES as readonly string[]).includes(input.status) ? input.status : "";
+  const where = `(?1 = '' OR rank = ?1) AND (?2 = '' OR instr(name_key, ?2) > 0 OR instr(code, ?2) > 0) AND (?3 = '' OR status = ?3)`;
+  const [list, total, ranks, statuses] = await env.DB.batch([
+    env.DB.prepare(`SELECT ${CARD_COLUMNS} FROM cards WHERE ${where} ORDER BY full_name COLLATE NOCASE, code LIMIT ?4`).bind(rank, q, status, LIMITS.listLimit),
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM cards WHERE ${where}`).bind(rank, q, status),
+    env.DB.prepare("SELECT rank, COUNT(*) AS n FROM cards WHERE status = 'approved' GROUP BY rank"),
+    env.DB.prepare("SELECT status, COUNT(*) AS n FROM cards GROUP BY status"),
   ]);
   const cards = (list!.results as unknown as CardRow[]).map(toRecord);
   const matched = (total!.results[0] as { n: number }).n;
   const rankCounts: Record<string, number> = {};
   for (const r of ranks!.results as Array<{ rank: string; n: number }>) rankCounts[r.rank] = r.n;
-  return json({ cards, matched, truncated: matched > cards.length, rank_counts: rankCounts });
+  const statusCounts: Record<CardStatus, number> = { pending: 0, approved: 0, rejected: 0 };
+  for (const r of statuses!.results as Array<{ status: CardStatus; n: number }>) statusCounts[r.status] = r.n;
+  return json({ cards, matched, truncated: matched > cards.length, rank_counts: rankCounts, status_counts: statusCounts });
 }
 
 /**
@@ -411,6 +419,17 @@ async function keyUnkeyedNames(env: Env): Promise<void> {
   const { results } = await env.DB.prepare("SELECT code, full_name FROM cards WHERE name_key = '' LIMIT 200").all<{ code: string; full_name: string }>();
   if (!results.length) return;
   await env.DB.batch(results.map((r) => env.DB.prepare("UPDATE cards SET name_key = ? WHERE code = ? AND name_key = ''").bind(nameKey(r.full_name), r.code)));
+}
+
+/** Approves or rejects a card (either way round: a rejected card can still be approved later). */
+async function reviewCard(env: Env, input: Record<string, unknown>): Promise<Response> {
+  const code = digitsOnly(input.code);
+  const decision = input.decision;
+  if (!/^\d{13}$/.test(code) || (decision !== "approve" && decision !== "reject")) throw new HttpError(400, "Bad request.");
+  const status: CardStatus = decision === "approve" ? "approved" : "rejected";
+  const res = await env.DB.prepare("UPDATE cards SET status = ?, updated = ? WHERE code = ? RETURNING code").bind(status, Date.now(), code).all();
+  if (!res.results.length) throw new HttpError(404, "That card no longer exists.");
+  return json({ card: await getCard(env, code) });
 }
 
 /** The cards with these numbers, as they are now; numbers no longer in use are simply absent. */
@@ -438,7 +457,7 @@ async function adminSave(env: Env, input: Record<string, unknown>): Promise<Resp
   const now = Date.now();
 
   if (original === null) {
-    if (!(await insertCard(env, fields, photo ?? null))) throw takenError();
+    if (!(await insertCard(env, fields, photo ?? null, "approved"))) throw takenError(); // the master's own cards need no approval
     return json({ card: await getCard(env, fields.code) }, 201);
   }
 
@@ -530,6 +549,7 @@ async function changePin(env: Env, key: string, input: Record<string, unknown>):
 
 interface CardRow {
   code: string;
+  status: CardStatus;
   full_name: string;
   rank: string;
   dob: string;
@@ -548,6 +568,7 @@ function toRecord(r: CardRow): CardRecord {
     dob: r.dob,
     registered: r.registered,
     renewed: r.renewed,
+    status: r.status,
     has_photo: !!r.has_photo,
     created: r.created,
     updated: r.updated,

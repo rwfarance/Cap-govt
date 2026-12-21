@@ -31,7 +31,11 @@ export function loadCardFonts(): Promise<void> {
 export type PhotoSource = HTMLImageElement | HTMLCanvasElement | ImageBitmap | null;
 
 /** Draws the card filling the canvas (which should have the card's 243:153 shape). */
-export function drawCard(canvas: HTMLCanvasElement, face: CardFace, photo: PhotoSource, eurion: boolean): void {
+/**
+ * Draws the card. `stamp` (for a card that isn't approved) is written across the face on a band,
+ * so a screenshot can't pass as a valid card; the printed PDF never has it (only approved cards print).
+ */
+export function drawCard(canvas: HTMLCanvasElement, face: CardFace, photo: PhotoSource, eurion: boolean, stamp?: string): void {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   const s = canvas.width / CARD_W;
@@ -100,6 +104,22 @@ export function drawCard(canvas: HTMLCanvasElement, face: CardFace, photo: Photo
       }
     }
   }
+  if (stamp) drawStamp(ctx, stamp);
+  ctx.restore();
+}
+
+/** A diagonal band across the card's middle, in card units (243 x 153), inside the card's clip. */
+function drawStamp(ctx: CanvasRenderingContext2D, text: string): void {
+  ctx.save();
+  ctx.translate(CARD_W / 2, CARD_H / 2);
+  ctx.rotate(-0.32);
+  ctx.fillStyle = "rgba(164, 39, 28, 0.88)";
+  ctx.fillRect(-CARD_W, -13, CARD_W * 2, 26);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = FAMILY.HB.replace("SIZE", "13");
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, 0, 1);
   ctx.restore();
 }
 
