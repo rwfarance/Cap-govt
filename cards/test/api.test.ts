@@ -323,6 +323,20 @@ describe("master", () => {
     expect((await call("/api/admin/save", { token, body: { ...card(b), photo: null, original_code: b } })).json.card.has_photo).toBe(false);
     expect(await photoOf(b)).toBeNull();
     expect(await env.DB.prepare("SELECT 1 FROM photos WHERE code IN (?, ?)").bind(a, b).first()).toBeNull();
+    // A taken number never touches the existing card's photo (the card and photo go in one transaction).
+    const t = newCode();
+    expect((await call("/api/admin/save", { token, body: { ...card(t), photo: JPEG_B64, original_code: null } })).status).toBe(201);
+    expect((await call("/api/cards", { body: { ...card(t), photo: other } })).status).toBe(409);
+    expect((await call("/api/admin/save", { token, body: { ...card(t), photo: other, original_code: null } })).status).toBe(409);
+    expect(await photoOf(t)).toBe(JPEG_B64);
+    await call("/api/admin/delete", { token, body: { code: t } });
+    // The same rename sent twice: the second finds its card gone and leaves the renamed card's photo alone.
+    const d1 = newCode();
+    const d2 = newCode();
+    await call("/api/admin/save", { token, body: { ...card(d1), photo: other, original_code: null } });
+    const twice = await Promise.all([1, 2].map(() => call("/api/admin/save", { token, body: { ...card(d2), original_code: d1 } })));
+    expect(twice.map((r) => r.status).sort()).toEqual([200, 404]);
+    expect(await photoOf(d2)).toBe(other);
     // Renaming onto a taken number changes nothing.
     const c = newCode();
     await call("/api/admin/save", { token, body: { ...card(c), photo: JPEG_B64, original_code: null } });

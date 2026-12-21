@@ -165,20 +165,32 @@ function routeTo(state: NavState | null): void {
 }
 
 window.addEventListener("popstate", (e) => {
+  // A fragment link (#…) makes an entry with no state of ours: not a view change.
+  if (e.state === null && location.hash) return;
   nav++;
   routeTo(e.state as NavState | null);
 });
 
+// "Skip to content" moves focus without adding a history entry.
+document.querySelector<HTMLAnchorElement>("a.skip")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  app.focus();
+});
+
 /**
  * Signs out shortly after a "please sign in again" answer, so the message can be read first; but
- * only if nobody signed in or out meanwhile (a late answer must never sign out the next person).
+ * only if the request was made in the current sign-in (`epoch`, noted before it was sent) and
+ * nobody signed in or out since: a late answer must never sign out the next person.
  */
-function signOutSoon(): void {
-  const epoch = sessionEpoch;
+function signOutSoon(epoch: number): void {
+  if (epoch !== sessionEpoch) return;
   setTimeout(() => {
     if (epoch === sessionEpoch) signOut();
   }, 1500);
 }
+
+/** The master list on screen, if any: a save that finishes late tells it instead of rebuilding it. */
+let currentMaster: { notify(message: string): void } | null = null;
 
 function clearMasterDrafts(): void {
   designerDrafts.masterNew = undefined;
@@ -341,7 +353,7 @@ function downloadButtons(getFields: () => CardFields, getPhoto: () => Promise<st
           bad ? "error" : "info",
         );
       } catch (e) {
-        setStatus(status, e instanceof Error ? e.message : "Couldn't make the PDF.", "error");
+        if (epoch === sessionEpoch) setStatus(status, e instanceof Error ? e.message : "Couldn't make the PDF.", "error");
       }
     });
   const withEu = h("button", { type: "button", class: "btn primary small" }, "Letter PDF, with EURion");
@@ -709,19 +721,18 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
           const res = await api.save(editing ? opts.card!.code : null, check.fields, editing ? photoB64 : (photoB64 ?? null));
           setDraft(undefined);
           if (epoch !== sessionEpoch) return;
-          pendingMasterMessage = `Saved ${res.card.full_name}'s card.`;
-          if (navAt === nav) history.back(); // to the list's own history entry: no second "All cards" entry
-          else if ((history.state as NavState | null)?.v === "master") {
-            nav++; // the person went back to the list meanwhile: reload it, with the message
-            routeTo(history.state as NavState);
-          } else pendingMasterMessage = "";
+          const message = `Saved ${res.card.full_name}'s card.`;
+          if (navAt === nav) {
+            pendingMasterMessage = message;
+            history.back(); // to the list's own history entry: no second "All cards" entry
+          } else currentMaster?.notify(message); // went back to the list meanwhile: refresh it in place
         }
       } catch (e) {
-        if (navAt !== nav) return;
+        if (navAt !== nav || epoch !== sessionEpoch) return;
         if (e instanceof ApiError) {
           if (Object.keys(e.fields).length) showErrors(e.fields);
           setStatus(status, e.message, "error");
-          if (e.status === 401) signOutSoon();
+          if (e.status === 401) signOutSoon(epoch);
         } else setStatus(status, e instanceof Error ? e.message : "Couldn't save the card.", "error");
       }
     });
@@ -837,13 +848,15 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
   );
   viewCleanup = preview.dispose;
   redraw();
+  const epoch = sessionEpoch;
   try {
     const b64 = photoB64 !== undefined ? photoB64 : card.has_photo ? (await api.myPhoto()).photo : null;
     img = await imageFromBase64(b64);
     redraw();
   } catch (e) {
+    if (epoch !== sessionEpoch) return;
     setStatus(status, e instanceof ApiError ? e.message : "Couldn't load the photo.", "error");
-    if (e instanceof ApiError && e.status === 401) signOutSoon();
+    if (e instanceof ApiError && e.status === 401) signOutSoon(epoch);
   }
 }
 
@@ -924,6 +937,7 @@ async function renderMaster(message = ""): Promise<void> {
     edit.addEventListener("click", () =>
       busy(edit, async () => {
         const at = nav;
+        const epoch = sessionEpoch;
         const k = editKey(c);
         try {
           const draft = designerDrafts.masterEdit.get(k);
@@ -931,7 +945,7 @@ async function renderMaster(message = ""): Promise<void> {
           if (at !== nav) return; // signed out or went elsewhere while the photo loaded
           go("edit", () => renderDesigner(draft ?? { mode: "master-edit", card: c, photo }), false, k);
         } catch (e) {
-          if (at === nav) handleMasterError(e, itemStatus);
+          if (at === nav) handleMasterError(e, itemStatus, epoch);
         }
       }),
     );
@@ -939,6 +953,7 @@ async function renderMaster(message = ""): Promise<void> {
     del.addEventListener("click", () =>
       busy(del, async () => {
         if (!confirm(`Delete ${c.full_name}'s card (${c.code})? This can't be undone.`)) return;
+        const epoch = sessionEpoch;
         try {
           loadSeq++; // a list answer already on its way still has this card: drop it
           await api.remove(c.code);
@@ -959,7 +974,7 @@ async function renderMaster(message = ""): Promise<void> {
           void load(); // bring counts and the list back in line with the server
         } catch (e) {
           if (!listEl.isConnected) return;
-          handleMasterError(e, itemStatus);
+          handleMasterError(e, itemStatus, epoch);
           void load(); // the search answer dropped above is fetched again
         }
       }),
@@ -1005,15 +1020,20 @@ async function renderMaster(message = ""): Promise<void> {
   };
 
   let loadSeq = 0;
+  /** The search and rank that `list` answers. */
+  let listQuery = { q: "", rank: "" };
   const load = async () => {
     const seq = ++loadSeq;
+    const epoch = sessionEpoch;
+    const query = { q: search.value.trim(), rank: rankFilter.value };
     try {
-      const res = await api.allCards(search.value.trim(), rankFilter.value);
-      if (seq !== loadSeq) return; // a newer search answered first
+      const res = await api.allCards(query.q, query.rank);
+      if (seq !== loadSeq || epoch !== sessionEpoch) return; // a newer search answered first, or signed out
       list = res;
+      listQuery = query;
       renderList();
     } catch (e) {
-      if (seq === loadSeq) handleMasterError(e, status);
+      if (seq === loadSeq) handleMasterError(e, status, epoch);
     }
   };
   let debounce = 0;
@@ -1023,9 +1043,11 @@ async function renderMaster(message = ""): Promise<void> {
   });
   rankFilter.addEventListener("change", () => void load());
 
-  const handleMasterError = (e: unknown, where: HTMLElement) => {
+  /** Shows a request's error, unless it was made in an earlier sign-in (`epoch`, noted before it was sent). */
+  const handleMasterError = (e: unknown, where: HTMLElement, epoch: number) => {
+    if (epoch !== sessionEpoch) return;
     setStatus(where, e instanceof Error ? e.message : "Something went wrong.", "error");
-    if (e instanceof ApiError && e.status === 401) signOutSoon();
+    if (e instanceof ApiError && e.status === 401) signOutSoon(epoch);
   };
 
   const allBtn = (eurion: boolean) => {
@@ -1033,28 +1055,31 @@ async function renderMaster(message = ""): Promise<void> {
     b.addEventListener("click", () =>
       busy(b, async () => {
         const shown = list.cards;
+        const query = listQuery;
         const missing = list.truncated ? list.matched - shown.length : 0;
         if (!shown.length) return setStatus(status, "No cards to download.", "error");
         const epoch = sessionEpoch;
         const left = () => epoch !== sessionEpoch || !status.isConnected; // signed out, or left the list
+        type Photo = Awaited<ReturnType<typeof printablePhoto>>;
+        /** A card's photo for the PDF; null if the card no longer exists under that number. */
+        const photoOrGone = async (c: CardRecord): Promise<Photo | null> => {
+          try {
+            return await printablePhoto(await photoFor(c));
+          } catch (e) {
+            if (e instanceof ApiError && e.status === 404) return null;
+            throw e;
+          }
+        };
         try {
           let done = 0;
           setStatus(status, `Getting photos… 0 of ${shown.length}`);
-          // A few at a time: each photo is fetched, then decoded once to check it prints. A card
-          // deleted meanwhile is left out; any other error stops the whole download.
-          const gone = new Set<string>();
+          // A few at a time: each photo is fetched, then decoded once to check it prints. Any error
+          // other than a card that's gone stops the whole download.
           const photos = await mapPool(
             shown,
             6,
             async (c) => {
-              let b64: string | null = null;
-              try {
-                b64 = await photoFor(c);
-              } catch (e) {
-                if (!(e instanceof ApiError && e.status === 404)) throw e;
-                gone.add(c.code);
-              }
-              const p = await printablePhoto(b64);
+              const p = await photoOrGone(c);
               done++;
               if (!left() && (done % 5 === 0 || done === shown.length)) setStatus(status, `Getting photos… ${done} of ${shown.length}`);
               return p;
@@ -1062,27 +1087,42 @@ async function renderMaster(message = ""): Promise<void> {
             left,
           );
           if (left()) return;
+          // Cards deleted or given a new number meanwhile (here or elsewhere) are left out; cards
+          // changed meanwhile print as they are now.
+          const now = await api.allCards(query.q, query.rank);
+          if (left()) return;
+          const current = new Map(now.cards.map((c) => [c.code, c]));
+          const print: Array<{ card: CardRecord; photo: Photo }> = [];
+          const gone: CardRecord[] = [];
+          for (const [i, c] of shown.entries()) {
+            const cur = current.get(c.code) ?? (now.truncated ? c : undefined); // past the list's limit: can't tell
+            let photo = photos[i] ?? null;
+            if (cur && photo && cur.updated !== c.updated) photo = await photoOrGone(cur);
+            if (!cur || !photo) gone.push(c);
+            else print.push({ card: cur, photo });
+          }
+          if (left()) return;
+          const goneNames = gone.map((c) => c.full_name).join(", ");
+          if (!print.length) return setStatus(status, `No cards to download: ${goneNames} no longer found (deleted, or given a new number).`, "error");
           setStatus(status, "Making the PDF…");
-          const cards = shown.filter((c) => !gone.has(c.code));
-          const bad = new Set(shown.filter((c, i) => !gone.has(c.code) && photos[i]!.bad).map((c) => c.code));
+          const bad = new Set(print.filter((p) => p.photo.bad).map((p) => p.card.code));
           const bytes = await sheetPdf(
-            shown.flatMap((c, i) => (gone.has(c.code) ? [] : [printCard(fieldsOf(c), photos[i]!.bytes)])),
+            print.map((p) => printCard(fieldsOf(p.card), p.photo.bytes)),
             { eurion, onBadPhoto: (code) => bad.add(code) },
           );
           if (left()) return; // signed out meanwhile: don't hand over the cards
-          saveFile(bytes, `CAP-cards-${cards.length}${eurion ? "-eurion" : ""}.pdf`);
-          const badNames = cards.filter((c) => bad.has(c.code)).map((c) => c.full_name);
-          const goneNames = shown.filter((c) => gone.has(c.code)).map((c) => c.full_name);
+          saveFile(bytes, `CAP-cards-${print.length}${eurion ? "-eurion" : ""}.pdf`);
+          const badNames = print.filter((p) => bad.has(p.card.code)).map((p) => p.card.full_name);
           setStatus(
             status,
-            `Downloaded ${cards.length.toLocaleString()} card${cards.length === 1 ? "" : "s"}, 8 per page.` +
+            `Downloaded ${print.length.toLocaleString()} card${print.length === 1 ? "" : "s"}, 8 per page.` +
               (missing ? ` ${missing.toLocaleString()} more matching card${missing === 1 ? " isn't" : "s aren't"} in it: search or pick a rank to print the rest.` : "") +
-              (goneNames.length ? ` Deleted meanwhile, so left out: ${goneNames.join(", ")}.` : "") +
+              (gone.length ? ` No longer found (deleted, or given a new number), so left out: ${goneNames}.` : "") +
               (badNames.length ? ` These photos couldn't be printed, so their frames are empty: ${badNames.join(", ")}.` : ""),
-            badNames.length || goneNames.length || missing ? "error" : "info",
+            badNames.length || gone.length || missing ? "error" : "info",
           );
         } catch (e) {
-          if (!left()) handleMasterError(e, status);
+          if (!left()) handleMasterError(e, status, epoch);
         }
       }),
     );
@@ -1114,7 +1154,16 @@ async function renderMaster(message = ""): Promise<void> {
     ),
   );
   // After show(): it runs the previous view's cleanup, then this view's is set for when it's left.
+  const me = {
+    notify(msg: string) {
+      setStatus(status, msg);
+      void load();
+    },
+  };
+  currentMaster = me;
   viewCleanup = () => {
+    if (currentMaster === me) currentMaster = null;
+    clearTimeout(debounce);
     seen.disconnect();
     for (const it of items.values()) it.preview.dispose();
   };
@@ -1142,14 +1191,18 @@ function pinPanel(): HTMLElement {
     void busy(submit, async () => {
       if (next.value.length < 12) return setStatus(status, "The new PIN needs at least 12 characters.", "error");
       if (next.value !== again.value) return setStatus(status, "The two new PINs don't match.", "error");
+      const epoch = sessionEpoch;
       try {
         const { token } = await api.changePin(current.value, next.value);
+        // Signed out meanwhile: never hand a master token to whoever is at the device now.
+        if (epoch !== sessionEpoch) return;
         setToken(token);
         form.reset();
         setStatus(status, "PIN changed. Use the new PIN next time.");
       } catch (e) {
+        if (epoch !== sessionEpoch) return;
         setStatus(status, e instanceof Error ? e.message : "Couldn't change the PIN.", "error");
-        if (e instanceof ApiError && e.status === 401 && !(e.fields as Record<string, string>).current) signOutSoon();
+        if (e instanceof ApiError && e.status === 401 && !(e.fields as Record<string, string>).current) signOutSoon(epoch);
       }
     });
   });
@@ -1173,14 +1226,16 @@ async function startOnce(): Promise<void> {
     const at = nav;
     try {
       const res = await api.me();
-      // Signed out ("Use a different number") or went elsewhere meanwhile: this answer is stale.
-      if (epoch !== sessionEpoch || at !== nav) return;
+      // Signed out ("Use a different number") meanwhile: this answer is stale.
+      if (epoch !== sessionEpoch) return;
       session = res.role === "master" ? { role: "master" } : { role: "member", card: res.card };
       updateHeader();
+      // Back/Forward meanwhile: show the entry the person is on now, signed in.
+      if (at !== nav) return routeTo(history.state as NavState | null);
       if (res.role === "master") return go("master", () => renderMaster(), true);
       return go("card", () => renderMyCard(res.card), true);
     } catch (e) {
-      if (epoch !== sessionEpoch || at !== nav) return;
+      if (epoch !== sessionEpoch) return;
       if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
         setToken(null);
       } else {

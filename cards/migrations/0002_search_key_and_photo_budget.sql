@@ -1,3 +1,6 @@
+-- Not backwards compatible: a Worker from before this migration can't read cards without the photo
+-- column. Put the site in maintenance (or deploy the new Worker) at the same time as applying it.
+--
 -- 1. Photos move to their own table, so a card row is a few hundred bytes: listing, counting and
 --    searching cards never walk a photo's overflow pages.
 -- 2. A name search key, folded in the Worker (accents, case, spaces, hyphens): SQLite's lower()
@@ -15,8 +18,7 @@ UPDATE cards SET has_photo = 1 WHERE photo IS NOT NULL;
 ALTER TABLE cards DROP COLUMN photo;
 
 -- '' = not keyed yet. Plain-ASCII names are keyed here exactly as the Worker's searchKey() would;
--- the Worker keys the rest (accented names, and any card an older Worker saves during a deploy)
--- the next time the master's list is opened.
+-- the Worker keys the rest (accented names) the next time the master's list is opened.
 ALTER TABLE cards ADD COLUMN name_key TEXT NOT NULL DEFAULT '';
 UPDATE cards SET name_key = CASE
   WHEN full_name GLOB '*[^ -~]*' THEN ''

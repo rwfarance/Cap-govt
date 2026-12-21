@@ -263,6 +263,17 @@ try {
 
   // ---- F. History, drafts, late answers, broken photos (cleans up after itself) ----
   {
+    // "Skip to content" pressed while a reload is still signing in doesn't leave the page blank.
+    await d.route("**/api/me", async (route) => {
+      await new Promise((r) => setTimeout(r, 1500));
+      await route.continue().catch(() => undefined);
+    }, { times: 1 });
+    await d.reload();
+    await d.locator("a.skip").focus();
+    await d.keyboard.press("Enter");
+    await d.getByRole("heading", { name: "All cards" }).waitFor({ timeout: 10_000 });
+    check("the skip link during a reload doesn't blank the page", true);
+
     const zName = "Zoë Ångström-Review";
     const zCode = randomCode();
     await d.getByRole("button", { name: "New card" }).click();
@@ -336,7 +347,7 @@ try {
     await d.getByRole("button", { name: "New card" }).click();
     await d.getByRole("heading", { name: "New card" }).waitFor();
     await d.getByLabel("Photo").setInputFiles({ name: "broken.jpg", mimeType: "image/jpeg", buffer: Buffer.from(fakeJpeg()) });
-    await d.locator("#photo-error").getByText("isn't a picture this browser can open").waitFor();
+    await d.locator("#photo-error").getByText("can't be opened").waitFor();
     check("a broken picture file is refused when picked", true);
     await d.getByRole("button", { name: "Cancel" }).click();
     await d.getByRole("heading", { name: "All cards" }).waitFor();
@@ -455,6 +466,42 @@ try {
   await d.reload();
   await d.getByRole("heading", { name: "CAP member cards" }).waitFor();
   check("PIN change signs out older master sessions", true);
+
+  // A Change PIN answer that arrives after Sign out never hands the master login to the next person.
+  {
+    const temp2 = `temporary-pin-b-${Date.now()}`;
+    const mCode = randomCode();
+    const madeCard = await ctxE.request.post(`${BASE}/api/cards`, { data: { code: mCode, full_name: "Next Person Test", rank: "citizen", dob: "2011-04-04", registered: "2026-11-11", renewed: null } });
+    if (madeCard.status() !== 201) throw new Error(`couldn't make the member card: ${madeCard.status()}`);
+    let releasePin;
+    const heldPin = new Promise((r) => (releasePin = r));
+    await e.route("**/api/admin/pin", async (route) => {
+      const resp = await route.fetch();
+      await heldPin;
+      await route.fulfill({ response: resp });
+    }, { times: 1 });
+    await e.getByLabel("Current PIN").fill(PIN);
+    await e.getByLabel("New PIN", { exact: true }).fill(temp2);
+    await e.getByLabel("New PIN again").fill(temp2);
+    await e.getByRole("button", { name: "Change PIN" }).click();
+    await e.waitForTimeout(1500); // the server has changed the PIN; the answer is held
+    await e.getByRole("button", { name: "Sign out" }).click();
+    await e.getByLabel("Your 13-digit member number").fill(mCode);
+    await e.getByRole("button", { name: "Open" }).click();
+    await e.getByRole("heading", { name: "Next Person Test's card" }).waitFor();
+    releasePin();
+    await e.waitForTimeout(1000);
+    await e.reload();
+    await e.getByRole("heading", { name: "Next Person Test's card" }).waitFor();
+    check("a late Change PIN answer doesn't sign the next person in as master", (await e.getByRole("heading", { name: "All cards" }).count()) === 0);
+    // Put the PIN back and remove the member card.
+    const back = await ctxE.request.post(`${BASE}/api/login`, { data: { code: ADMIN_CODE, pin: temp2 } });
+    const masterTok = (await back.json()).token;
+    const restored = await ctxE.request.post(`${BASE}/api/admin/pin`, { headers: { Authorization: `Bearer ${masterTok}` }, data: { current: temp2, next: PIN } });
+    const t2 = (await restored.json()).token;
+    await ctxE.request.post(`${BASE}/api/admin/delete`, { headers: { Authorization: `Bearer ${t2}` }, data: { code: mCode } });
+    check("PIN restored after the late-answer check", restored.status() === 200, String(restored.status()));
+  }
   await ctxE.close();
   }
 

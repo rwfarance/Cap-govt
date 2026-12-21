@@ -341,26 +341,30 @@ async function createCard(env: Env, key: string, input: Record<string, unknown>)
   return json({ role: "member", token, card }, 201);
 }
 
-/** Inserts a new card (and its photo). Returns false if the number is taken. */
+/**
+ * Inserts a new card and its photo in one transaction, so a card never exists without the photo
+ * it says it has (even if the visitor disconnects mid-request). Returns false if the number is
+ * taken; then nothing is written. changes() is the card INSERT's row count: 0 when it was taken.
+ */
 async function insertCard(env: Env, fields: CardFields, photo: string | null): Promise<boolean> {
   const now = Date.now();
-  const res = await env.DB.prepare(
-    `INSERT INTO cards (code, full_name, name_key, rank, dob, registered, renewed, has_photo, created, updated)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (code) DO NOTHING RETURNING code`,
-  )
-    .bind(fields.code, fields.full_name, nameKey(fields.full_name), fields.rank, fields.dob, fields.registered, fields.renewed, photo ? 1 : 0, now, now)
-    .all();
-  if (!res.results.length) return false;
+  const statements = [
+    env.DB.prepare(
+      `INSERT INTO cards (code, full_name, name_key, rank, dob, registered, renewed, has_photo, created, updated)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (code) DO NOTHING RETURNING code`,
+    ).bind(fields.code, fields.full_name, nameKey(fields.full_name), fields.rank, fields.dob, fields.registered, fields.renewed, photo ? 1 : 0, now, now),
+  ];
   if (photo) {
-    try {
-      // A photo row left by a card deleted outside the Worker would be replaced.
-      await env.DB.prepare("INSERT INTO photos (code, photo) VALUES (?, ?) ON CONFLICT (code) DO UPDATE SET photo = excluded.photo").bind(fields.code, photo).run();
-    } catch (err) {
-      await env.DB.prepare("DELETE FROM cards WHERE code = ? AND created = ?").bind(fields.code, now).run();
-      throw err;
-    }
+    // A photo row left by a card deleted outside the Worker is replaced.
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO photos (code, photo) SELECT ?1, ?2 WHERE changes() = 1
+         ON CONFLICT (code) DO UPDATE SET photo = excluded.photo`,
+      ).bind(fields.code, photo),
+    );
   }
-  return true;
+  const [card] = await env.DB.batch(statements);
+  return card!.results.length > 0;
 }
 
 function takenError(): HttpError {
@@ -396,8 +400,8 @@ async function listCards(env: Env, input: Record<string, unknown>): Promise<Resp
 }
 
 /**
- * Keys cards whose name_key is still '' (accented names from before migration 0002, or a card an
- * older Worker saved during a deploy). Found through a partial index, so this is nearly free.
+ * Keys cards whose name_key is still '' (accented names from before migration 0002). Found through
+ * a partial index, so this is nearly free.
  */
 async function keyUnkeyedNames(env: Env): Promise<void> {
   const { results } = await env.DB.prepare("SELECT code, full_name FROM cards WHERE name_key = '' LIMIT 200").all<{ code: string; full_name: string }>();
@@ -430,20 +434,23 @@ async function adminSave(env: Env, input: Record<string, unknown>): Promise<Resp
     sets.push("has_photo = ?");
     args.push(photo ? 1 : 0);
   }
-  // One transaction: the card and its photo row move and change together.
+  // One transaction: the card and its photo row move and change together. Each photo statement
+  // runs only if this save's UPDATE took effect (the card now has the new number and this save's
+  // timestamp), so a save that finds its card gone never touches another card's photo.
   const statements = [env.DB.prepare(`UPDATE cards SET ${sets.join(", ")} WHERE code = ? RETURNING code`).bind(...args, original)];
-  if (photo === null) statements.push(env.DB.prepare("DELETE FROM photos WHERE code IN (?, ?)").bind(original, fields.code));
+  const ours = "EXISTS (SELECT 1 FROM cards WHERE code = ?1 AND updated = ?2)"; // ?1 new number, ?2 now
+  if (photo === null) statements.push(env.DB.prepare(`DELETE FROM photos WHERE code IN (?1, ?3) AND ${ours}`).bind(fields.code, now, original));
   else {
     if (fields.code !== original) {
-      statements.push(env.DB.prepare("DELETE FROM photos WHERE code = ?").bind(fields.code)); // a leftover row
-      statements.push(env.DB.prepare("UPDATE photos SET code = ? WHERE code = ?").bind(fields.code, original));
+      statements.push(env.DB.prepare(`DELETE FROM photos WHERE code = ?1 AND ${ours}`).bind(fields.code, now)); // a leftover row
+      statements.push(env.DB.prepare(`UPDATE photos SET code = ?1 WHERE code = ?3 AND ${ours}`).bind(fields.code, now, original));
     }
     if (photo) {
       statements.push(
         env.DB.prepare(
-          `INSERT INTO photos (code, photo) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM cards WHERE code = ?1)
+          `INSERT INTO photos (code, photo) SELECT ?1, ?3 WHERE ${ours}
            ON CONFLICT (code) DO UPDATE SET photo = excluded.photo`,
-        ).bind(fields.code, photo),
+        ).bind(fields.code, now, photo),
       );
     }
   }

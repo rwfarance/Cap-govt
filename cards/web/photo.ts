@@ -23,7 +23,7 @@ export async function loadImage(src: Blob): Promise<HTMLImageElement> {
     try {
       (await createImageBitmap(src)).close();
     } catch {
-      throw new Error("That file isn't a picture this browser can open.");
+      throw new Error("That picture can't be opened, or the file is incomplete. Choose another.");
     }
   }
   return new Promise((resolve, reject) => {
