@@ -1,0 +1,251 @@
+// Gives the records page the same `window.claude.use()` interface it has inside Claude,
+// backed by this site's own Worker API. Also adds the official sign-in button and the officials API.
+(() => {
+  // One token per browser tab (kept across reloads of that tab): an editing lock belongs to the tab that took it.
+  // A copied tab (Duplicate, or a window opened from this one) starts with a copy of this tab's sessionStorage,
+  // so the token is kept only when the page that last held it left this tab (it marks that on the way out);
+  // a copy of a page that is still open makes its own. Pages that are open also answer, over a
+  // BroadcastChannel, any new page that shows up with their token, and that page then makes its own.
+  const newTab = () => [...crypto.getRandomValues(new Uint8Array(12))].map(b => (b % 36).toString(36)).join('');
+  let TAB = '';
+  try {
+    TAB = sessionStorage.getItem('cg-tab') || '';
+    if (sessionStorage.getItem('cg-tab-left') !== TAB) TAB = '';
+    sessionStorage.removeItem('cg-tab-left');
+  } catch {}
+  if (!/^[a-z0-9]{8,40}$/.test(TAB)) TAB = newTab();
+  try { sessionStorage.setItem('cg-tab', TAB); } catch {}
+  const H = { 'x-cg': '1', 'x-cg-tab': TAB };
+  const setTab = t => { TAB = t; H['x-cg-tab'] = t; try { sessionStorage.setItem('cg-tab', t); } catch {} };
+  addEventListener('pagehide', () => { try { sessionStorage.setItem('cg-tab-left', TAB); } catch {} });
+  addEventListener('pageshow', e => { if (e.persisted) try { sessionStorage.removeItem('cg-tab-left'); } catch {} });
+  let settled = false;
+  const tabReady = new Promise(res => {
+    let bc = null;
+    try { bc = new BroadcastChannel('cg-tab'); } catch {}
+    if (!bc) { settled = true; return res(); }
+    bc.onmessage = e => {
+      const m = e.data || {};
+      if (m.hello === TAB && settled) bc.postMessage({ taken: TAB });
+      else if (m.taken === TAB && !settled) setTab(newTab());
+    };
+    bc.postMessage({ hello: TAB });
+    setTimeout(() => { settled = true; res(); }, 250);
+  });
+  async function api(method, path, body, headers = {}) {
+    const isBlob = body instanceof Blob;
+    const r = await fetch(path, {
+      method, credentials: 'same-origin',
+      headers: { ...H, ...(body !== undefined && !isBlob ? { 'content-type': 'application/json' } : {}), ...headers },
+      body: body === undefined ? undefined : isBlob ? body : JSON.stringify(body),
+    });
+    let j = null;
+    try { j = await r.json(); } catch {}
+    if (!r.ok) {
+      const e = new Error(j?.error || 'Request failed (' + r.status + ')');
+      e.code = { 401: 'not_granted', 403: 'forbidden', 409: 'conflict', 413: 'too_large', 415: 'unsupported_type', 429: 'rate_limited' }[r.status] || (r.status >= 500 ? 'unavailable' : 'invalid');
+      throw e;
+    }
+    return j;
+  }
+  // A sign-in link (/<official code>): the code is taken out of the address bar at once (the browser's history
+  // still has it), and the sign-in box opens with it filled in. Signing in takes a click on this page, so a
+  // page elsewhere that opens a link cannot sign anyone in or out without them.
+  const LINK = /^\/([A-Za-z0-9]{4}(?:-?[A-Za-z0-9]{4}){3})\/?$/.exec(location.pathname);
+  // A one-time link (/l/<token>) is opened the same way; its token works once, so the copy history keeps is useless.
+  const ONCE = /^\/l\/([a-f0-9]{32})\/?$/.exec(location.pathname);
+  if (LINK || ONCE) try { history.replaceState(null, '', '/' + location.search + location.hash); } catch {}
+  const sess = fetch('/api/session', { credentials: 'same-origin' }).then(r => r.json()).then(j => ({ me: j.official || null })).catch(() => ({ me: null }));
+  // Every write names the official this page was opened for, so it is refused if the browser has since been
+  // signed in as someone else; the page then asks to be reloaded.
+  sess.then(s => { H['x-cg-me'] = s.me?.id || 'none'; });
+  let shownSwitch = false;
+  const checkWho = async () => {
+    if (shownSwitch || document.visibilityState !== 'visible') return;
+    const s = await sess;
+    let now = null;
+    try { now = (await (await fetch('/api/session', { credentials: 'same-origin', cache: 'no-store' })).json()).official || null; } catch { return; }
+    if ((now?.id || 'none') === (s.me?.id || 'none')) return;
+    shownSwitch = true;
+    const bar = document.createElement('div');
+    bar.id = 'cgswitch'; bar.setAttribute('role', 'alert');
+    bar.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:99;background:#7a1d1d;color:#fff;padding:10px 16px;font:15px/1.4 system-ui,sans-serif;display:flex;gap:12px;align-items:center;flex-wrap:wrap';
+    bar.append(Object.assign(document.createElement('span'), { textContent: now ? `This browser is now signed in as ${now.name} (from another tab or window). Reload this page before changing anything.` : 'This browser has been signed out in another tab or window. Reload this page.' }));
+    const rb = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Reload' });
+    rb.addEventListener('click', () => location.reload());
+    bar.append(rb); document.body.append(bar);
+  };
+  document.addEventListener('visibilitychange', checkWho);
+  addEventListener('focus', checkWho);
+
+  /* ---- records, with a local copy kept fresh by polling ---- */
+  const md = { fromCache: false, hasPendingWrites: false };
+  const clone = x => x === undefined ? undefined : JSON.parse(JSON.stringify(x));
+  const cols = new Map();
+  // gen counts this page's own writes: a poll answer that was asked for before the latest write is stale
+  // (the server may have answered it before the write landed), so it is dropped and asked again.
+  const C = col => { if (!cols.has(col)) cols.set(col, { docs: new Map(), subs: new Set(), loaded: false, loading: null, sig: '', gen: 0, etag: '' }); return cols.get(col); };
+  const emit = col => { for (const f of C(col).subs) try { f(); } catch (e) { console.error(e); } };
+  function load(col) {
+    const c = C(col);
+    if (c.loading) return c.loading;
+    const gen = c.gen;
+    // The list comes again only when it changed (its ETag is the collection's change counter).
+    c.loading = fetch('/api/col/' + col, { credentials: 'same-origin', cache: 'no-store', headers: c.loaded && c.etag ? { 'if-none-match': c.etag } : {} }).then(async r => {
+      if (r.status === 304) return gen !== c.gen ? 'stale' : undefined;
+      let j = null;
+      try { j = await r.json(); } catch {}
+      if (!r.ok || !Array.isArray(j?.docs)) { const e = new Error(j?.error || 'Request failed (' + r.status + ')'); e.code = r.status >= 500 ? 'unavailable' : 'invalid'; throw e; }
+      if (gen !== c.gen) return 'stale';
+      c.etag = r.headers.get('etag') || '';
+      const sig = JSON.stringify(j.docs), first = !c.loaded;
+      c.docs = new Map(j.docs.map(d => [d.id, d.data])); c.loaded = true;
+      if (first || sig !== c.sig) { c.sig = sig; emit(col); }
+    }).finally(() => { c.loading = null; }).then(r => r === 'stale' ? load(col) : undefined);
+    return c.loading;
+  }
+  const dsnap = (id, data) => ({ id, exists: data !== undefined, data: () => clone(data), metadata: md });
+  function qsnap(col, w) {
+    const c = C(col);
+    let ids = [...c.docs.keys()].sort();
+    for (const [f, op, v] of w) ids = ids.filter(id => { const x = c.docs.get(id)[f]; return op === '==' ? x === v : op === '!=' ? x !== v : true; });
+    const docs = ids.map(id => dsnap(id, c.docs.get(id)));
+    return { docs, size: docs.length, empty: !docs.length, metadata: md, docChanges: () => [] };
+  }
+  function listen(col, f, err) {
+    const c = C(col);
+    c.subs.add(f);
+    if (c.loaded) setTimeout(f, 0); else load(col).catch(e => err?.({ code: 'unavailable', message: e.message }));
+    return () => c.subs.delete(f);
+  }
+  const rid = () => Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 6);
+  const enc = encodeURIComponent;
+  function docRef(col, id) {
+    const path = `/api/doc/${col}/${enc(id)}`;
+    const put = j => { const c = C(col); c.gen++; c.docs.set(id, j.data); c.sig = ''; emit(col); return j; };
+    // A refused write may mean this copy is out of date (409), so fetch the collection again. The reply (the
+    // record as the server stored it) is returned, so the page can tell its own save from anyone else's.
+    const write = async (m, d) => { try { return put(await api(m, path, d)); } catch (e) { if (e.code === 'conflict') load(col).catch(() => {}); throw e; } };
+    return {
+      id, path: col + '/' + id,
+      get: async () => { await load(col); return dsnap(id, C(col).docs.get(id)); },
+      set: d => write('PUT', d),
+      update: d => write('PATCH', d),
+      delete: async () => { await api('DELETE', path); const c = C(col); c.gen++; c.docs.delete(id); c.sig = ''; emit(col); },
+      onSnapshot: (next, err) => listen(col, () => next(dsnap(id, C(col).docs.get(id))), err),
+    };
+  }
+  function colRef(col, w = []) {
+    return {
+      path: col,
+      where: (f, op, v) => colRef(col, [...w, [f, op, v]]),
+      orderBy() { return this; }, limit() { return this; },
+      get: async () => { await load(col); return qsnap(col, w); },
+      onSnapshot: (next, err) => listen(col, () => next(qsnap(col, w)), err),
+      doc: id => docRef(col, id || rid()),
+      add: async d => { const r = docRef(col, rid()); await r.set(d); return r; },
+    };
+  }
+  const db = {
+    collection: p => colRef(p.split('/')[0]),
+    doc: p => { const [col, id] = p.split('/'); return docRef(col, id); },
+  };
+  const refresh = () => { if (document.visibilityState === 'visible') for (const [col, c] of cols) if (c.subs.size) load(col).catch(() => {}); };
+  setInterval(refresh, 30000);
+  document.addEventListener('visibilitychange', refresh);
+
+  /* ---- files, downloads, the viewer ---- */
+  const assets = {
+    upload: async (blob, o) => api('POST', '/api/upload', blob, { 'content-type': o?.type || blob.type }),
+    delete: async id => { await api('DELETE', '/api/blob/' + String(id).replace(/^\/_blob\//, '')); return { deleted: true }; },
+    list: async () => ({ assets: [], usage: {} }),
+  };
+  const downloads = {
+    save: async ({ filename, data }) => {
+      const b = data instanceof Blob ? data : new Blob([data], { type: /\.html$/i.test(filename) ? 'text/html' : 'application/octet-stream' });
+      // A PDF is always saved as .pdf, whatever name it was stored under.
+      if (b.type === 'application/pdf') filename = String(filename || 'record').replace(/\.[A-Za-z0-9]{1,8}$/, '').replace(/[^\w .,&()-]+/g, '-').slice(0, 120) + '.pdf';
+      const u = URL.createObjectURL(b), a = document.createElement('a');
+      a.href = u; a.download = filename; document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(u), 60000);
+      return { status: 'saved' };
+    },
+  };
+  const user = {
+    canEdit: async () => !!(await sess).me, isOwner: async () => !!(await sess).me?.founder,
+    can: async () => !!(await sess).me, id: async () => (await sess).me?.id || null,
+    me: async () => { const m = (await sess).me; return { id: m?.id || null, name: m?.name || '', email: null, isOwner: !!m?.founder, canEdit: !!m }; },
+  };
+  /* officials: everyone sees names and roles; Founders also see codes and permissions */
+  const officials = {
+    me: async () => (await sess).me,
+    list: async () => (await api('GET', '/api/officials')).officials,
+    create: async o => (await api('POST', '/api/officials', o)).official,
+    update: async (id, o) => (await api('PATCH', '/api/officials/' + encodeURIComponent(id), o)).official,
+    remove: async id => api('DELETE', '/api/officials/' + encodeURIComponent(id)),
+    onceLink: async id => api('POST', '/api/officials/' + encodeURIComponent(id) + '/links', {}),
+    cancelLinks: async id => api('DELETE', '/api/officials/' + encodeURIComponent(id) + '/links'),
+  };
+  /* editing locks: one official edits a draft at a time */
+  const locks = {
+    acquire: async id => { await tabReady; return api('POST', '/api/lock/' + encodeURIComponent(id), {}); },
+    release: async id => { await tabReady; return api('DELETE', '/api/lock/' + encodeURIComponent(id)); },
+    // When the page is closed: let go of the lock at once rather than when it lapses.
+    releaseOnExit: id => { try { fetch('/api/lock/' + encodeURIComponent(id), { method: 'DELETE', credentials: 'same-origin', headers: H, keepalive: true }); } catch {} },
+  };
+  window.claude = { use: async n => { const s = await sess; return ({ db, user, downloads, officials, assets: s.me ? assets : null, locks: s.me ? locks : null })[n] ?? null; } };
+
+  /* ---- editor sign-in ---- */
+  function signIn(fromLink, me, once) {
+    let d = document.getElementById('cgsign');
+    if (!d) {
+      d = document.createElement('dialog'); d.id = 'cgsign';
+      d.innerHTML = `<form method="dialog" novalidate><h2>Official sign-in</h2><p>Enter the code a Founder gave you. What you can do depends on the permissions the Founders set for you.</p>
+<label for="cgpc">Your code</label><input id="cgpc" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required>
+<p class="err" role="alert"></p><div class="dfoot"><button value="cancel" formnovalidate>Cancel</button><button class="pri" value="ok">Sign in</button></div></form>`;
+      document.body.append(d);
+      const f = d.firstElementChild;
+      f.addEventListener('submit', async e => {
+        e.preventDefault();
+        if (e.submitter?.value === 'cancel') { d.close(); return; }
+        const er = f.querySelector('.err'), pc = f.querySelector('#cgpc').value;
+        er.textContent = '';
+        if (d.dataset.once) {
+          try { await api('POST', '/api/login', { once: d.dataset.once }); location.reload(); } catch (x) { er.textContent = x.message; }
+          return;
+        }
+        if (!pc) { er.textContent = 'Enter your code.'; return; }
+        try { await api('POST', '/api/login', { code: pc, ...(d.dataset.link === '1' && pc === d.dataset.code ? { link: true } : {}) }); location.reload(); }
+        catch (x) { er.textContent = x.message; }
+      });
+    }
+    d.querySelector('#cgpc').value = fromLink || '';
+    d.dataset.link = fromLink ? '1' : ''; d.dataset.code = fromLink || ''; d.dataset.once = once || '';
+    d.querySelector('#cgpc').hidden = d.querySelector('label[for="cgpc"]').hidden = !!once;   // a one-time link has no code to show
+    d.querySelector('h2').textContent = once ? 'Sign in with this one-time link' : fromLink ? 'Sign in with this link' : 'Official sign-in';
+    d.querySelector('p').textContent = once
+      ? (me ? `You are signed in here as ${me.name}. Signing in with this one-time link signs ${me.name} out in every tab of this browser. The link works only once.` : 'This one-time link signs you in. It works only once; afterwards this browser stays signed in.')
+      : fromLink
+      ? (me ? `You are signed in here as ${me.name}. Signing in with this link signs ${me.name} out in every tab of this browser.` : 'The link you opened holds a sign-in code. Sign in with it?')
+      : 'Enter the code a Founder gave you. What you can do depends on the permissions the Founders set for you.';
+    d.querySelector('.err').textContent = '';
+    d.showModal();
+  }
+  document.addEventListener('DOMContentLoaded', async () => {
+    const s = await sess, box = document.querySelector('.mast .wrap');
+    if (!box) return;
+    const b = document.createElement('button');
+    b.type = 'button'; b.id = 'cgsignbtn'; b.textContent = s.me ? 'Sign out' : 'Official sign-in';
+    if (s.me) { b.title = 'Signed in as ' + s.me.name; const n = document.createElement('span'); n.id = 'cgwho'; n.textContent = s.me.name; box.append(n); }
+    b.addEventListener('click', async () => {
+      if (!s.me) return signIn();
+      // Let the page save what is being typed (and let go of an editing lock) before the session ends.
+      try { await window.cgBeforeSignOut?.(); } catch {}
+      try { await api('POST', '/api/logout', {}); } catch {}
+      location.reload();
+    });
+    box.append(b);
+    if (LINK) signIn(LINK[1], s.me);
+    else if (ONCE) signIn('', s.me, ONCE[1]);
+  });
+})();

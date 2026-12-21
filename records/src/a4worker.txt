@@ -1,0 +1,12 @@
+// Makes A4 PDFs away from the page's main thread, so typing and scrolling never wait for them. It runs the same
+// a4.js and pdf-lib as the page, so it makes the same bytes, and it reports the revision and the key of the a4.js
+// that made them (after a release, that may not be the a4.js the page itself loaded). Started as a module worker.
+import { makeA4, a4Key, A4REV } from '/a4.js';
+let L = null;
+self.onmessage = async ({ data: { n, d } }) => {
+  try {
+    if (!L) { await import('/lib/pdf-lib-1.17.1/pdf-lib.min.js'); L = self.PDFLib; if (!L) throw new Error('pdf-lib did not load'); }
+    const r = await makeA4(d, L);
+    self.postMessage({ n, bytes: r.bytes, pages: r.pages, lost: r.lost, rev: A4REV, key: a4Key(d) }, [r.bytes.buffer]);
+  } catch (x) { self.postMessage({ n, error: String(x && x.message || x) }); }
+};
