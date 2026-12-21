@@ -1,57 +1,178 @@
-// Runs the Home Worker in Miniflare against the real Cards schema (cards/migrations), so a change to
-// the Cards tables that Home can't read fails here.
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
 import { after, before, test } from "node:test";
-import { Miniflare } from "miniflare";
+import { CARDS, HOME, MASTER, MASTER_PIN, start } from "./setup.mjs";
 
-const at = (p) => new URL(p, import.meta.url);
-const src = (f) => readFileSync(at(`../src/${f}`), "utf8");
-const CODE = "1234567890123";
-const ORIGIN = "https://home.test";
-let mf;
+let w;
+before(async () => (w = await start()));
+after(() => w?.mf.dispose());
 
-before(async () => {
-  mf = new Miniflare({
-    compatibilityDate: "2026-08-06", // live is 2026-12-01; this is the newest that Miniflare 4 runs
-    modules: [
-      { type: "ESModule", path: "worker.js", contents: src("worker.js") },
-      ...["index.html", "app.js.txt", "app.css.txt", "favicon.svg.txt"].map((path) => ({ type: "Text", path, contents: src(path) })),
-    ],
-    d1Databases: { DB: "home", CARDS_DB: "cards" },
-    bindings: { SESSION_KEY: "test-key-not-secret" },
-    serviceBindings: { CARDS: () => Response.json({ error: "No card" }, { status: 404 }) },
+let ips = 0;
+let codes = 2000000000000;
+const PIN = "member-pin-01";
+const JPEG = null;
+async function call(origin, path, { body, cookie, token, ip, headers = {} } = {}) {
+  const res = await w.mf.dispatchFetch(origin + path, {
+    method: body ? "POST" : "GET",
+    headers: { "CF-Connecting-IP": ip ?? `203.0.113.${++ips}`, ...(cookie ? { Cookie: cookie } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { Origin: origin } : {}), ...headers },
+    body: body && JSON.stringify(body),
   });
-  const run = async (db, sql) => {
-    for (const s of sql.replace(/--.*$/gm, "").split(";")) if (s.trim()) await db.prepare(s).run();
-  };
-  await run(await mf.getD1Database("DB"), readFileSync(at("../schema.sql"), "utf8"));
-  const cards = await mf.getD1Database("CARDS_DB");
-  const dir = at("../../cards/migrations/");
-  for (const f of readdirSync(dir).sort()) await run(cards, readFileSync(new URL(f, dir), "utf8"));
-  await cards.prepare("INSERT INTO cards (code, full_name, name_key, rank, dob, registered, has_photo, created, updated) VALUES (?, 'Test Person', 'testperson', 'citizen', '2000-01-01', '2026-12-01', 1, 1, 1)").bind(CODE).run();
-  await cards.prepare("INSERT INTO photos (code, photo) VALUES (?, ?)").bind(CODE, btoa("jpeg-bytes")).run();
-});
-after(() => mf?.dispose());
+  const text = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(text);
+  } catch {
+    /* not JSON */
+  }
+  return { status: res.status, data, text, cookie: res.headers.get("Set-Cookie")?.split(";")[0] };
+}
+const sso = async (...a) => (await w.mf.dispatchFetch("https://probe.test/", { method: "POST", body: JSON.stringify(a) })).json();
+async function makeCard(extra = {}) {
+  const code = String(++codes);
+  const r = await call(CARDS, "/api/cards", { body: { code, full_name: "Test Person", rank: "founder", dob: "2000-01-01", registered: "2026-12-01", renewed: null, photo: JPEG, pin: PIN, ...extra } });
+  assert.equal(r.status, 201, r.text);
+  return { code, token: r.data.token };
+}
+const login = (code, more = {}, o = {}) => call(HOME, "/api/login", { body: { code, ...more }, ...o });
+async function signIn(code, pin = PIN) {
+  const r = await login(code, { pin });
+  assert.equal(r.status, 200, r.text);
+  return r.cookie;
+}
+const masterToken = async () => (await call(CARDS, "/api/login", { body: { code: MASTER, pin: MASTER_PIN } })).data.token;
+function asker() {
+  const verifier = randomBytes(32).toString("base64url");
+  return { verifier, challenge: createHash("sha256").update(verifier).digest("hex") };
+}
+async function getPass(cookie, site, challenge) {
+  const r = await call(HOME, "/api/pass", { body: { site, challenge }, cookie });
+  assert.equal(r.status, 200, r.text);
+  const url = new URL(r.data.url);
+  return { origin: url.origin, pass: new URLSearchParams(url.hash.slice(1)).get("pass") };
+}
 
-const login = (code) => mf.dispatchFetch(`${ORIGIN}/api/login`, { method: "POST", headers: { Origin: ORIGIN }, body: JSON.stringify({ code }) });
-
-test("a member signs in, sees their card and their photo", async () => {
-  const res = await login(CODE);
-  assert.equal(res.status, 200, await res.clone().text());
-  const headers = { Cookie: res.headers.get("Set-Cookie").split(";")[0] };
-  const me = await (await mf.dispatchFetch(`${ORIGIN}/api/me`, { headers })).json();
-  assert.equal(me.card.full_name, "Test Person");
-  assert.equal(me.card.has_photo, true);
-  const photo = await mf.dispatchFetch(`${ORIGIN}/api/me/photo`, { headers });
-  assert.equal(photo.status, 200);
-  assert.equal(await photo.text(), "jpeg-bytes");
-});
-
-test("an unknown code is refused", async () => {
+test("the code alone signs nobody in", async () => {
+  const { code } = await makeCard();
+  const r = await login(code);
+  assert.deepEqual(r.data, { needPin: true });
+  assert.equal(r.cookie, undefined);
+  const wrong = await login(code, { pin: "wrong-pin-00" });
+  assert.equal(wrong.status, 401);
+  assert.ok(wrong.data.fields.pin);
   assert.equal((await login("9999999999999")).status, 404);
 });
 
-test("the accounts list needs the master login", async () => {
-  assert.equal((await mf.dispatchFetch(`${ORIGIN}/api/admin/accounts`)).status, 401);
+test("a member signs in with code and PIN, and sees their card and photo", async () => {
+  const { code } = await makeCard();
+  await w.cards.batch([w.cards.prepare("UPDATE cards SET has_photo = 1 WHERE code = ?").bind(code), w.cards.prepare("INSERT INTO photos (code, photo) VALUES (?, ?)").bind(code, btoa("jpeg-bytes"))]);
+  const cookie = await signIn(code);
+  const me = await call(HOME, "/api/me", { cookie });
+  assert.equal(me.data.card.code, code);
+  assert.equal(me.data.card.has_photo, true);
+  assert.equal(me.data.card.card_id, undefined);
+  assert.equal((await call(HOME, "/api/me/photo", { cookie })).text, "jpeg-bytes");
+  assert.equal((await call(HOME, "/api/admin/accounts", { cookie })).status, 403);
+});
+
+test("a card without a PIN chooses one here", async () => {
+  const code = String(++codes);
+  const token = await masterToken();
+  await call(CARDS, "/api/admin/save", { token, body: { code, full_name: "No Pin", rank: "citizen", dob: "2000-01-01", registered: "2026-12-01", renewed: null, original_code: null } });
+  assert.deepEqual((await login(code)).data, { needNewPin: true });
+  const short = await login(code, { newPin: "123" });
+  assert.equal(short.status, 400);
+  assert.ok(short.data.fields.newPin);
+  assert.equal((await login(code, { newPin: "chosen-pin-1" })).status, 200);
+  await signIn(code, "chosen-pin-1");
+});
+
+test("the master login works, and isn't carried to other sites", async () => {
+  assert.deepEqual((await login(MASTER)).data, { needPin: true });
+  const { cookie, data } = await login(MASTER, { pin: MASTER_PIN });
+  assert.equal(data.role, "master");
+  assert.equal((await call(HOME, "/api/me", { cookie })).data.role, "master");
+  assert.equal((await call(HOME, "/api/admin/accounts?q=test", { cookie })).status, 200);
+  assert.equal((await call(HOME, "/api/pass", { cookie, body: { site: "records", challenge: asker().challenge } })).status, 403);
+  await w.cards.prepare("UPDATE meta SET v = '2' WHERE k = 'pin_ver'").run();
+  assert.equal((await call(HOME, "/api/me", { cookie })).data.role, null);
+  await w.cards.prepare("UPDATE meta SET v = '1' WHERE k = 'pin_ver'").run();
+});
+
+test("ten wrong tries lock an address out", async () => {
+  const ip = "198.51.100.9";
+  const { code } = await makeCard();
+  const all = await Promise.all(Array.from({ length: 14 }, () => login("9999999999999", {}, { ip })));
+  assert.equal(all.filter((r) => r.status === 404).length, 10);
+  assert.equal((await login(code, { pin: PIN }, { ip })).status, 429);
+  await signIn(code);
+});
+
+test("a pass signs the member in on that site, once, and only in the browser that asked", async () => {
+  const { code } = await makeCard();
+  const cookie = await signIn(code);
+  const a = asker();
+  const { origin, pass } = await getPass(cookie, "records", a.challenge);
+  assert.equal(origin, "https://cap-records.capgov.workers.dev");
+  assert.equal(await sso("redeem", "records", pass, asker().verifier), null, "another browser");
+  assert.equal(await sso("redeem", "cards", pass, a.verifier), null, "another site");
+  const both = await Promise.all([1, 2].map(() => sso("redeem", "records", pass, a.verifier)));
+  const won = both.filter(Boolean);
+  assert.equal(won.length, 1, "used once");
+  assert.equal(won[0].code, code);
+  assert.match(won[0].card_id, /^[0-9a-f]{32}$/);
+  const { ref } = won[0];
+  assert.equal((await sso("check", "records", ref)).code, code);
+  assert.equal(await sso("check", "cards", ref), null, "a ref belongs to one site");
+});
+
+test("a pass runs out, and nobody signed out can get one", async () => {
+  const { code } = await makeCard();
+  const cookie = await signIn(code);
+  const a = asker();
+  const { pass } = await getPass(cookie, "records", a.challenge);
+  await w.home.prepare("UPDATE grants SET pass_until = ?").bind(Date.now() - 1).run();
+  assert.equal(await sso("redeem", "records", pass, a.verifier), null);
+  assert.equal((await call(HOME, "/api/pass", { body: { site: "records", challenge: a.challenge } })).status, 401);
+  for (const bad of [{ site: "evil", challenge: a.challenge }, { site: "__proto__", challenge: a.challenge }, { site: "records", challenge: "x" }]) assert.equal((await call(HOME, "/api/pass", { cookie, body: bad })).status, 400);
+  assert.equal((await call(HOME, "/api/pass", { cookie, body: { site: "records", challenge: a.challenge }, headers: { Origin: "https://evil.example" } })).status, 403);
+});
+
+test("signing out, a new PIN, a reset or a deleted card ends the sign-in everywhere", async () => {
+  const carried = async () => {
+    const { code, token } = await makeCard();
+    const cookie = await signIn(code);
+    const a = asker();
+    const { pass } = await getPass(cookie, "records", a.challenge);
+    const { ref } = await sso("redeem", "records", pass, a.verifier);
+    return { code, token, cookie, ref };
+  };
+  const ended = async (s) => {
+    assert.equal(await sso("check", "records", s.ref), null);
+    assert.equal((await call(HOME, "/api/me", { cookie: s.cookie })).data.role, null);
+  };
+  let s = await carried();
+  await call(HOME, "/api/logout", { cookie: s.cookie, body: {} });
+  await ended(s);
+  s = await carried();
+  await sso("end", "records", s.ref);
+  await ended(s);
+  s = await carried();
+  assert.equal((await call(CARDS, "/api/me/pin", { token: s.token, body: { current: PIN, next: "another-pin-2" } })).status, 200);
+  await ended(s);
+  s = await carried();
+  assert.equal((await call(CARDS, "/api/admin/reset-pin", { token: await masterToken(), body: { code: s.code } })).status, 200);
+  await ended(s);
+  s = await carried();
+  await call(CARDS, "/api/admin/delete", { token: await masterToken(), body: { code: s.code } });
+  await makeCard({ code: s.code, pin: "someone-else" });
+  await ended(s);
+});
+
+test("Home stores no usable secret, and the Sso methods aren't on the web", async () => {
+  const { code } = await makeCard();
+  const cookie = await signIn(code);
+  const { pass } = await getPass(cookie, "records", asker().challenge);
+  const dump = JSON.stringify([(await w.home.prepare("SELECT * FROM sessions").all()).results, (await w.home.prepare("SELECT * FROM grants").all()).results]);
+  assert.ok(!dump.includes(cookie.split("=")[1]) && !dump.includes(pass));
+  for (const p of ["/redeem", "/check", "/api/redeem", "/api/check"]) assert.equal((await call(HOME, p, { cookie })).status, 404);
 });

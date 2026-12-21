@@ -1,0 +1,331 @@
+"use strict";
+const N = "https://cards.capgov.workers.dev/", pe = 12096e5, A = [{ key: "founder", tier: "I", title: "Founder", dot: "#fbbf24" }, { key: "governor", tier: "II", title: "Governor", dot: "#059669" }, { key: "chancellor", tier: "III", title: "Chancellor", dot: "#0284c7" }, { key: "magistrate", tier: "IV", title: "Magistrate", dot: "#6366f1" }, { key: "bureau-director", tier: "V", title: "Bureau Director", dot: "#0d9488" }, { key: "treasurer", tier: "VI", title: "Treasurer", dot: "#ca8a04" }, { key: "registrar", tier: "VII", title: "Registrar", dot: "#f43f5e" }, { key: "archivist", tier: "VIII", title: "Archivist", dot: "#78716c" }, { key: "schoolmaster", tier: "IX", title: "Schoolmaster", dot: "#0891b2" }, { key: "chartered-member", tier: "X", title: "Chartered Member", dot: "#8b5cf6" }, { key: "citizen", tier: "XI", title: "Citizen", dot: "#94a3b8" }, { key: "resident", tier: "XII", title: "Resident", dot: "#d4d4d8" }], K = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], q = ["#1d4593", "#1d7446", "#8a3ffc", "#b3261e", "#0e7490", "#9a5b00", "#5b4ec2", "#2f6f4f"], x = document.getElementById("app"), M = document.getElementById("signout"), B = document.getElementById("who");
+function e(t, s = {}, ...n) {
+  const a = document.createElement(t);
+  for (const [r, i] of Object.entries(s)) i == null || i === false || (r === "class" ? a.className = i : r === "style" ? a.style.cssText = i : r.startsWith("on") ? a.addEventListener(r.slice(2), i) : a.setAttribute(r, i === true ? "" : i));
+  for (const r of n.flat()) r == null || r === false || a.append(r instanceof Node ? r : document.createTextNode(String(r)));
+  return a;
+}
+async function I(t, { method: s = "GET", body: n } = {}) {
+  let a;
+  try {
+    a = await fetch(t, { method: s, credentials: "same-origin", headers: n ? { "Content-Type": "application/json" } : {}, body: n ? JSON.stringify(n) : void 0 });
+  } catch {
+    throw Object.assign(new Error("Couldn't reach the server. Check your connection and try again."), { status: 0, fields: {} });
+  }
+  let r = {};
+  try {
+    r = await a.json();
+  } catch {
+  }
+  if (!a.ok) {
+    const i = new Error(r.error || "Something went wrong. Please try again.");
+    throw i.status = a.status, i.fields = r.fields || {}, i;
+  }
+  return r;
+}
+async function T(t, s) {
+  try {
+    return await I(t, s);
+  } catch (n) {
+    throw n.status === 401 ? (P(n.message), Object.assign(new Error(n.message), { handled: true })) : n;
+  }
+}
+function b(t, s, n = "") {
+  t.textContent = s || "", t.className = `status${n ? ` ${n}` : ""}`;
+}
+async function E(t, s) {
+  if (!t.disabled) {
+    t.disabled = true;
+    try {
+      await s();
+    } finally {
+      t.disabled = false;
+    }
+  }
+}
+function F(t) {
+  return A.find((s) => s.key === t) ?? A[A.length - 1];
+}
+function O(t) {
+  const s = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t ?? "");
+  return s ? { y: +s[1], m: +s[2], d: +s[3] } : null;
+}
+function Z(t, s) {
+  return [31, t % 4 === 0 && t % 100 !== 0 || t % 400 === 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][s - 1];
+}
+function Q(t, s) {
+  const n = t.y * 12 + (t.m - 1) + s, a = Math.floor(n / 12), r = n % 12 + 1;
+  return { y: a, m: r, d: Math.min(t.d, Z(a, r)) };
+}
+function ee(t, s) {
+  return t.y - s.y || t.m - s.m || t.d - s.d;
+}
+function S(t) {
+  return t ? `${K[t.m - 1]} ${t.d}, ${t.y}` : "";
+}
+function Y() {
+  const t = /* @__PURE__ */ new Date();
+  return { y: t.getFullYear(), m: t.getMonth() + 1, d: t.getDate() };
+}
+function te(t) {
+  const s = Y();
+  let n = s.y - t.y;
+  return (s.m < t.m || s.m === t.m && s.d < t.d) && (n -= 1), n;
+}
+function U(t) {
+  return Date.UTC(t.y, t.m - 1, t.d);
+}
+function j(t) {
+  const s = O(t.dob), n = O(t.registered), a = O(t.renewed), r = n ? Q(a ?? n, 6) : null;
+  let i = { label: "Active", kind: "ok" };
+  if (r) {
+    const d = Y(), l = Math.round((U(r) - U(d)) / 864e5);
+    ee(d, r) > 0 ? i = { label: "Expired", kind: "bad" } : l <= 30 && (i = { label: l <= 0 ? "Expires today" : `Renew soon \xB7 ${l} ${l === 1 ? "day" : "days"} left`, kind: "warn" });
+  }
+  return { dob: s, issued: n, renewed: a, expires: r, status: i };
+}
+function H(t) {
+  return `${t.slice(0, 4)} ${t.slice(4, 8)} ${t.slice(8)}`;
+}
+function L(t) {
+  return `\u2022\u2022\u2022\u2022 \u2022\u2022\u2022\u2022 \u2022${t.slice(9)}`;
+}
+function ne(t) {
+  return t.split(" ")[0] || t;
+}
+function z(t) {
+  const s = t.split(" ").filter(Boolean);
+  return ((s[0]?.[0] ?? "") + (s.length > 1 ? s[s.length - 1][0] : "")).toUpperCase() || "?";
+}
+function V() {
+  const t = (/* @__PURE__ */ new Date()).getHours();
+  return t < 12 ? "Good morning" : t < 18 ? "Good afternoon" : "Good evening";
+}
+function R(t, s) {
+  return typeof t == "number" && s - t < 12096e5;
+}
+function J() {
+  return e("span", { class: "badge-new" }, "New");
+}
+function se(t) {
+  let s = 0;
+  for (const n of t) s = s * 31 + n.codePointAt(0) >>> 0;
+  return q[s % q.length];
+}
+function ae(t) {
+  try {
+    return new URL(t).host;
+  } catch {
+    return t;
+  }
+}
+function re(t) {
+  return (t.replace(/[^A-Za-z0-9 ]/g, " ").split(" ").filter((n) => n && !/^(the|of|and|cap)$/i.test(n))[0]?.[0] ?? t[0] ?? "?").toUpperCase();
+}
+function _(t) {
+  M.hidden = !t, B.hidden = !t, B.textContent = t ? t.role === "master" ? "Master sign-in" : t.card.full_name : "";
+}
+M.addEventListener("click", () => E(M, async () => {
+  try {
+    await I("/api/logout", { method: "POST" });
+  } catch {
+  }
+  P("You're signed out.", "ok");
+}));
+async function G() {
+  x.replaceChildren(e("p", { class: "loading", role: "status" }, "Loading\u2026"));
+  try {
+    const t = await I("/api/me");
+    if (going && t.role === "member") return await carryOn();
+    if (going && t.role === "master") going = null;
+    t.role === "master" ? ce(t) : t.role === "member" ? ie(t) : P(t.message ?? "");
+  } catch (t) {
+    t.status === 401 ? P(t.message) : x.replaceChildren(e("div", { class: "panel" }, e("h1", {}, "Something went wrong"), e("p", { class: "lede" }, t.message), e("p", {}, e("button", { class: "btn primary", type: "button", onclick: G }, "Try again"))));
+  }
+}
+// ---------- being sent here to sign in to another CAP site ----------
+// The site opens Home with #to=<site>&c=<challenge>. Once a member is signed in, Home sends them back with a pass.
+const SITE_NAMES = { cards: "CAP Cards", records: "Government Records" };
+let going = null;
+function readRequest() {
+  const q = new URLSearchParams(location.hash.slice(1));
+  if (SITE_NAMES[q.get("to")] && /^[0-9a-f]{64}$/.test(q.get("c") ?? "")) going = { site: q.get("to"), challenge: q.get("c") };
+  if (q.has("to")) history.replaceState(null, "", "/");
+}
+async function carryOn() {
+  const { site, challenge } = going;
+  going = null;
+  x.replaceChildren(e("p", { class: "loading", role: "status" }, `Taking you to ${SITE_NAMES[site]}\u2026`));
+  const { url } = await I("/api/pass", { method: "POST", body: { site, challenge } });
+  location.replace(url);
+}
+
+function P(t = "", s = "error") {
+  _(null), document.title = "Cap Government \xB7 Home";
+  const field = (label, input, hint) => {
+    const err = e("p", { id: `${input.id}-err`, class: "err", hidden: true });
+    input.setAttribute("aria-describedby", [hint && `${input.id}-hint`, `${input.id}-err`].filter(Boolean).join(" "));
+    input.addEventListener("input", () => { input.removeAttribute("aria-invalid"), err.hidden = true; });
+    return { input, err, el: e("div", { class: "field" }, e("label", { for: input.id }, label), input, hint ? e("p", { id: `${input.id}-hint`, class: "hint" }, hint) : null, err) };
+  };
+  const secret = (id, autocomplete) => e("input", { id, type: "password", autocomplete, maxlength: "128" });
+  const code = e("input", { id: "code", class: "code", type: "text", inputmode: "numeric", autocomplete: "username", spellcheck: "false", maxlength: "20", "aria-describedby": "code-hint code-err", required: true });
+  const count = e("span", {}, "0 of 13 digits"), codeErr = e("p", { id: "code-err", class: "err", hidden: true });
+  const pin = field("PIN", secret("pin", "current-password"), "Forgot it? Ask the Founder's office to reset it.");
+  const newPin = field("Choose a PIN", secret("new-pin", "new-password"), "At least 8 characters. You'll use it with your code on every CAP site.");
+  const again = field("PIN again", secret("new-pin-again", "new-password"));
+  const other = () => e("p", { class: "hint" }, e("button", { class: "linkish", type: "button", onclick: () => { step("code"), code.focus(); } }, "Use a different code"));
+  const pinStep = e("div", { hidden: true }, pin.el, other()), newStep = e("div", { class: "signin-new", hidden: true }, newPin.el, again.el, other());
+  const o = e("p", { class: "status", role: "status", "aria-live": "polite" }), go = e("button", { class: "btn primary", type: "submit" }, "Continue");
+  let at = "code";
+  function step(to) {
+    at = to, pinStep.hidden = to !== "pin", newStep.hidden = to !== "new", code.readOnly = to !== "code";
+    for (const f of [pin, newPin, again]) f.input.value = "", f.input.removeAttribute("aria-invalid"), f.err.hidden = true;
+    go.textContent = to === "code" ? "Continue" : "Sign in", b(o, to === "new" ? "Your card has no PIN yet. Choose one to sign in." : "");
+  }
+  function bad(input, err, msg) {
+    input.setAttribute("aria-invalid", "true"), err.textContent = msg, err.hidden = false, input.focus();
+  }
+  code.addEventListener("input", () => {
+    const m = code.value.replace(/\D/g, "").slice(0, 13);
+    m !== code.value && (code.value = m), count.textContent = `${m.length} of 13 digits`, code.removeAttribute("aria-invalid"), codeErr.hidden = true;
+  });
+  const f = e("form", { class: "panel signin", novalidate: true, "aria-labelledby": "signin-h" }, e("div", {}, e("h2", { id: "signin-h" }, "Sign in"), e("p", { class: "sub" }, going ? `Sign in to continue to ${SITE_NAMES[going.site]}.` : "Use the 13-digit code on your CAP card and your PIN.")), e("div", { class: "field" }, e("label", { for: "code" }, "13-digit code"), code, e("p", { id: "code-hint", class: "hint" }, "It's printed under the barcode on your card. ", count), codeErr), pinStep, newStep, o, go, e("div", { class: "newhere" }, e("p", {}, "New to the Cap Government?"), e("p", {}, e("a", { href: N }, "Get your member card \u2192")), e("p", { class: "hint" }, "Your new code works here as soon as your card is made.")));
+  f.addEventListener("submit", (ev) => {
+    ev.preventDefault(), E(go, async () => {
+      const k = code.value.replace(/\D/g, "");
+      if (k.length !== 13) return bad(code, codeErr, "Enter all 13 digits of your code.");
+      if (at === "pin" && !pin.input.value) return bad(pin.input, pin.err, "Enter your PIN.");
+      if (at === "new" && newPin.input.value.length < 8) return bad(newPin.input, newPin.err, "The PIN needs at least 8 characters.");
+      if (at === "new" && newPin.input.value !== again.input.value) return bad(again.input, again.err, "The two PINs don't match.");
+      b(o, "Checking\u2026");
+      try {
+        const r = await I("/api/login", { method: "POST", body: at === "pin" ? { code: k, pin: pin.input.value } : at === "new" ? { code: k, newPin: newPin.input.value } : { code: k } });
+        if (r.needPin) return step("pin"), pin.input.focus();
+        if (r.needNewPin) return step("new"), newPin.input.focus();
+        b(o, "Signed in.", "ok"), await G(), x.focus();
+      } catch (c) {
+        if (c.status === 409) return step("pin"), b(o, c.message, "error"), pin.input.focus();
+        b(o, c.message, "error");
+        if (c.fields?.pin) bad(pin.input, pin.err, c.fields.pin);
+        else if (c.fields?.newPin) bad(newPin.input, newPin.err, c.fields.newPin);
+        else if (c.fields?.code) bad(code, codeErr, c.fields.code);
+      }
+    });
+  }), x.replaceChildren(e("section", { class: "hero" }, e("div", { class: "hero-copy" }, e("p", { class: "eyebrow" }, "Official portal"), e("h1", {}, "Every part of the Cap Government, in one place."), e("p", { class: "lede" }, "Sign in once with your CAP card's 13-digit code and your PIN to see your account and reach the government sites."), e("ul", { class: "ticks" }, e("li", {}, "Your member card, rank and renewal date"), e("li", {}, "A link to every CAP site, with new ones marked"), e("li", {}, "Every CAP code works, including brand-new ones"))), f)), t && b(o, t, s), code.focus({ preventScroll: true });
+}
+function ie(t) {
+  _(t);
+  const s = t.card, n = F(s.rank), a = j(s);
+  document.title = `${s.full_name} \xB7 Cap Government`;
+  const r = s.has_photo ? e("img", { class: "idcard-photo", src: `/api/me/photo?v=${s.updated}`, alt: "" }) : e("div", { class: "idcard-photo" }, z(s.full_name)), i = e("div", { class: "idcard", "aria-hidden": "true" }, e("div", { class: "idcard-top" }, e("span", {}, "\u2605 Cap Government"), e("span", {}, "Member card")), e("div", { class: "idcard-body" }, r, e("div", {}, e("div", { class: "idcard-name" }, s.full_name), e("div", { class: "idcard-rank" }, e("span", { class: "dot", style: `background:${n.dot}` }), `${n.title} \xB7 Tier ${n.tier}`))), e("div", { class: "idcard-num" }, e("div", {}, e("small", {}, "Member code"), L(s.code)), e("div", {}, e("small", {}, "Expires"), a.expires ? S(a.expires) : "\u2014"))), d = e("span", { class: "mono" }, L(s.code)), l = e("button", { class: "linkish", type: "button", "aria-pressed": "false" }, "Show");
+  l.addEventListener("click", () => {
+    const o = l.getAttribute("aria-pressed") === "true";
+    d.textContent = o ? L(s.code) : H(s.code), l.textContent = o ? "Show" : "Hide", l.setAttribute("aria-pressed", String(!o));
+  });
+  const p = e("dl", { class: "facts" }, e("dt", {}, "Name"), e("dd", {}, s.full_name), e("dt", {}, "Rank"), e("dd", {}, `${n.title} (Tier ${n.tier})`), e("dt", {}, "13-digit code"), e("dd", {}, d, l), e("dt", {}, "Date of birth"), e("dd", {}, a.dob ? `${S(a.dob)} \xB7 ${te(a.dob)} years` : "\u2014"), e("dt", {}, "Issued"), e("dd", {}, a.issued ? S(a.issued) : "\u2014"), a.renewed ? [e("dt", {}, "Renewed"), e("dd", {}, S(a.renewed))] : null, e("dt", {}, "Expires"), e("dd", {}, a.expires ? S(a.expires) : "\u2014"), e("dt", {}, "Status"), e("dd", {}, e("span", { class: `pill ${a.status.kind}` }, a.status.label)));
+  x.replaceChildren(e("section", { class: "greet" }, e("div", { class: "greet-copy" }, e("p", { class: "eyebrow" }, "Your CAP account"), e("h1", {}, `${V()}, ${ne(s.full_name)}.`), e("p", { class: "lede" }, "Your member card and every Cap Government site are below.")), e("span", { class: "chip" }, e("span", { class: "dot", style: `background:${n.dot}` }), `${n.title} \xB7 Tier ${n.tier}`)), e("div", { class: "layout" }, e("section", { class: "panel", "aria-labelledby": "acct-h" }, e("div", { class: "panel-head" }, e("h2", { id: "acct-h" }, "Your account")), i, p, e("a", { class: "btn", href: N }, "Print or update your card in CAP Cards")), W(t, false)));
+}
+function oe(t, s) {
+  return t.length ? e("ul", { class: "tiles" }, t.map((n) => e("li", {}, e("a", { class: "tile", href: n.url }, e("span", { class: "tile-mark", style: `background:${se(n.name)}`, "aria-hidden": "true" }, re(n.name)), e("span", { class: "tile-name" }, n.name, R(n.created, s) ? J() : null, e("span", { class: "arrow", "aria-hidden": "true" }, "\u2192")), n.blurb ? e("span", { class: "tile-blurb" }, n.blurb) : null, e("span", { class: "tile-host" }, ae(n.url)))))) : e("p", { class: "empty" }, "No sites are listed yet.");
+}
+function W(t, s) {
+  const n = e("section", { class: "panel", "aria-labelledby": "sites-h" }), a = () => {
+    const r = t.links.filter((d) => R(d.created, t.now)).length, i = e("div", { class: "panel-head" }, e("h2", { id: "sites-h" }, "Government sites"), e("p", {}, `${t.links.length} ${t.links.length === 1 ? "site" : "sites"}${r ? ` \xB7 ${r} new` : ""}`));
+    n.replaceChildren(...[i, oe(t.links, t.now), s && le(t, a)].filter(Boolean));
+  };
+  return a(), n;
+}
+function le(t, s) {
+  let n = null;
+  const a = e("div", { class: "manage" }), r = (d) => {
+    const l = e("p", { class: "status", role: "status", "aria-live": "polite" }), p = e("ol", { class: "manage-list", "aria-label": "Sites in display order" }, t.links.map((c, C) => {
+      const h = e("button", { class: "btn small danger", type: "button" }, "Remove");
+      let w = 0;
+      return h.addEventListener("click", () => {
+        if (!h.classList.contains("armed")) {
+          h.classList.add("armed"), h.textContent = `Remove ${c.name}?`, clearTimeout(w), w = setTimeout(() => {
+            h.classList.remove("armed"), h.textContent = "Remove";
+          }, 4e3);
+          return;
+        }
+        E(h, () => i("/api/admin/links/delete", { id: c.id }, l, `${c.name} was removed.`));
+      }), e("li", {}, e("div", { class: "what" }, e("strong", {}, c.name), e("span", {}, c.url)), e("div", { class: "acts" }, e("button", { class: "btn small", type: "button", disabled: C === 0, "aria-label": `Move ${c.name} up`, "data-move": `${c.id}:-1`, onclick: (v) => E(v.currentTarget, () => i("/api/admin/links/move", { id: c.id, dir: -1 }, l, "", `[data-move="${c.id}:-1"]`)) }, "\u2191"), e("button", { class: "btn small", type: "button", disabled: C === t.links.length - 1, "aria-label": `Move ${c.name} down`, "data-move": `${c.id}:1`, onclick: (v) => E(v.currentTarget, () => i("/api/admin/links/move", { id: c.id, dir: 1 }, l, "", `[data-move="${c.id}:1"]`)) }, "\u2193"), e("button", { class: "btn small", type: "button", onclick: () => {
+        n = c.id, r("#link-name");
+      } }, "Edit"), h));
+    })), o = t.links.find((c) => c.id === n) ?? null, u = e("input", { id: "link-name", type: "text", maxlength: "60", value: o?.name ?? "", required: true }), g = e("input", { id: "link-url", type: "url", inputmode: "url", placeholder: "https://\u2026", maxlength: "300", value: o?.url ?? "", required: true }), y = e("input", { id: "link-blurb", type: "text", maxlength: "160", value: o?.blurb ?? "" }), f = { name: e("p", { class: "err", hidden: true }), url: e("p", { class: "err", hidden: true }), blurb: e("p", { class: "err", hidden: true }) }, m = e("button", { class: "btn primary", type: "submit" }, o ? "Save changes" : "Add site"), k = e("p", { class: "status", role: "status", "aria-live": "polite" }), $ = e("form", { class: "link-form", novalidate: true }, e("h3", {}, o ? `Edit ${o.name}` : "Add a site"), e("div", { class: "field" }, e("label", { for: "link-name" }, "Name"), u, f.name), e("div", { class: "field" }, e("label", { for: "link-url" }, "Address"), g, f.url), e("div", { class: "field full" }, e("label", { for: "link-blurb" }, "What it's for (optional)"), y, f.blurb), e("div", { class: "actions" }, m, o ? e("button", { class: "btn", type: "button", onclick: () => {
+      n = null, r("#link-name");
+    } }, "Cancel") : null, k));
+    $.addEventListener("submit", (c) => {
+      c.preventDefault(), E(m, async () => {
+        for (const [h, w] of Object.entries(f)) w.hidden = true, { name: u, url: g, blurb: y }[h].removeAttribute("aria-invalid");
+        b(k, "Saving\u2026");
+        const C = { name: u.value, url: g.value, blurb: y.value };
+        try {
+          const h = o ? await T("/api/admin/links/update", { method: "POST", body: { ...C, id: o.id } }) : await T("/api/admin/links", { method: "POST", body: C });
+          t.links = h.links;
+          const w = o ? `${C.name.trim()} was saved.` : `${C.name.trim()} was added.`;
+          n = null, s();
+          const v = document.querySelector(".manage .link-form .status");
+          v && b(v, w, "ok"), document.getElementById("link-name")?.focus();
+        } catch (h) {
+          if (h.handled) return;
+          b(k, h.message, "error");
+          let w = null;
+          for (const [v, X] of Object.entries(h.fields ?? {})) {
+            if (!f[v]) continue;
+            f[v].textContent = X, f[v].hidden = false;
+            const D = { name: u, url: g, blurb: y }[v];
+            D.setAttribute("aria-invalid", "true"), w ??= D;
+          }
+          w?.focus();
+        }
+      });
+    }), a.replaceChildren(...[e("div", { class: "panel-head" }, e("h3", {}, "Manage the list"), e("p", {}, "Add each new CAP site here so every member can find it. New sites are marked for two weeks.")), t.links.length && p, l, $].filter(Boolean)), d && a.querySelector(d)?.focus();
+  };
+  async function i(d, l, p, o, u) {
+    try {
+      const g = await T(d, { method: "POST", body: l });
+      t.links = g.links, s();
+      const y = document.querySelector(".manage > .status");
+      if (y && o && b(y, o, "ok"), u) {
+        const f = document.querySelector(u);
+        (f && !f.disabled ? f : document.getElementById("link-name"))?.focus();
+      }
+    } catch (g) {
+      g.handled || b(p, g.message, "error");
+    }
+  }
+  return r(), a;
+}
+function ce(t) {
+  _(t), document.title = "Founder's desk \xB7 Cap Government", x.replaceChildren(e("section", { class: "greet" }, e("div", { class: "greet-copy" }, e("p", { class: "eyebrow" }, "Founder's desk"), e("h1", {}, `${V()}.`), e("p", { class: "lede" }, "You're signed in with the master code. Keep the site list current and see every member's account.")), e("div", { class: "stats" }, e("div", { class: "stat" }, e("b", {}, String(t.stats.total)), e("span", {}, t.stats.total === 1 ? "account" : "accounts")), e("div", { class: "stat" }, e("b", {}, String(t.stats.recent)), e("span", {}, "new in 2 weeks")), e("div", { class: "stat" }, e("b", {}, String(t.links.length)), e("span", {}, t.links.length === 1 ? "site" : "sites")))), e("div", { class: "stack" }, W(t, true), de()));
+}
+function de() {
+  const t = e("input", { id: "acct-q", type: "search", placeholder: "Name or code", autocomplete: "off" }), s = e("select", { id: "acct-rank" }, e("option", { value: "" }, "All ranks"), A.map((p) => e("option", { value: p.key }, `${p.title} (${p.tier})`))), n = e("p", { class: "status", role: "status", "aria-live": "polite" }), a = e("div", {}), r = e("p", { class: "count-note" });
+  let i = 0, d = 0;
+  async function l() {
+    const p = ++d;
+    b(n, "Loading accounts\u2026");
+    try {
+      const o = new URLSearchParams({ q: t.value.trim(), rank: s.value }), u = await T(`/api/admin/accounts?${o}`);
+      if (p !== d) return;
+      b(n, ""), a.replaceChildren(ue(u.cards, u.now)), r.textContent = u.matched === u.total ? `${u.total} ${u.total === 1 ? "account" : "accounts"}, newest first.` : `${u.matched} of ${u.total} accounts match${u.truncated ? ` (showing the first ${u.cards.length})` : ""}.`;
+    } catch (o) {
+      !o.handled && p === d && b(n, o.message, "error");
+    }
+  }
+  return t.addEventListener("input", () => {
+    clearTimeout(i), i = setTimeout(l, 250);
+  }), s.addEventListener("change", l), l(), e("section", { class: "panel", "aria-labelledby": "acct-h" }, e("div", { class: "panel-head" }, e("h2", { id: "acct-h" }, "Everybody's accounts"), e("p", {}, "Every CAP card, newest first. New cards appear here the moment they're made. ", e("a", { href: N }, "Edit cards in CAP Cards"))), e("div", { class: "filters" }, e("div", { class: "field" }, e("label", { for: "acct-q" }, "Search"), t), e("div", { class: "field narrow" }, e("label", { for: "acct-rank" }, "Rank"), s)), n, a, r);
+}
+function ue(t, s) {
+  return t.length ? e("div", { class: "table-wrap" }, e("table", {}, e("caption", { class: "sr-only" }, "Member accounts"), e("thead", {}, e("tr", {}, e("th", { scope: "col" }, "Member"), e("th", { scope: "col" }, "Rank"), e("th", { scope: "col" }, "Code"), e("th", { scope: "col" }, "Issued"), e("th", { scope: "col" }, "Expires"))), e("tbody", {}, t.map((n) => {
+    const a = F(n.rank), r = j(n);
+    return e("tr", {}, e("td", {}, e("div", { class: "who-cell" }, n.has_photo ? e("img", { class: "thumb", src: `/api/admin/photo?code=${n.code}&v=${n.updated}`, alt: "", loading: "lazy" }) : e("span", { class: "thumb", "aria-hidden": "true" }, z(n.full_name)), e("span", {}, e("strong", {}, n.full_name), R(n.created, s) ? [" ", J()] : null))), e("td", {}, e("span", { class: "chip", style: "padding:2px 10px;font-size:14px" }, e("span", { class: "dot", style: `background:${a.dot}` }), a.title)), e("td", { class: "mono" }, H(n.code)), e("td", {}, r.issued ? S(r.issued) : "\u2014"), e("td", {}, r.expires ? S(r.expires) : "\u2014", " ", e("span", { class: `pill ${r.status.kind}` }, r.status.kind === "ok" ? "Active" : r.status.kind === "bad" ? "Expired" : "Renew soon")));
+  })))) : e("p", { class: "empty" }, "No accounts match.");
+}
+readRequest();
+window.addEventListener("hashchange", () => { readRequest(), going && G(); });
+G();

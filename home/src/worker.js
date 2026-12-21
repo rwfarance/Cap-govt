@@ -1,10 +1,490 @@
-// Built by build.mjs from src/. Edit src/, then run npm run build.
+// home.capgov.workers.dev: the Cap Government portal, and the one place people sign in.
+//
+//   POST /api/login        {code, pin?, newPin?} -> signed in, or needPin / needNewPin first
+//   POST /api/logout                             -> ends the sign-in here and on every site it was carried to
+//   GET  /api/me, /api/me/photo                  -> the signed-in card, and the list of sites
+//   POST /api/pass         {site, challenge}     -> where to send a member to be signed in on another CAP site
+//   /api/admin/...                               -> the site list and everybody's accounts (master)
+//
+// Codes and PINs are always checked by the Cards Worker, which owns them. Other CAP Workers use the `Sso`
+// entrypoint below through a service binding; it can't be reached from the internet.
+
+import { WorkerEntrypoint } from "cloudflare:workers";
 import HTML from "./index.html";
 import JS from "./app.js.txt";
 import CSS from "./app.css.txt";
 import FAVICON from "./favicon.svg.txt";
-const ASSET_HASH = "1410a5835a5a";
-const ASSETS = { html: HTML, js: JS, css: CSS, favicon: FAVICON };
-const d={failWindowMs:9e5,maxFails:10,maxBodyBytes:2e4,maxLinks:60,accountsLimit:1e3},U=336*3600*1e3,F=12*3600,j=8*3600,g="cap_home",p=/^\d{13}$/,W=["founder","governor","chancellor","magistrate","bureau-director","treasurer","registrar","archivist","schoolmaster","chartered-member","citizen","resident"],S={"X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","X-Robots-Tag":"noindex, nofollow","Cross-Origin-Opener-Policy":"same-origin","Strict-Transport-Security":"max-age=31536000","Permissions-Policy":"geolocation=(), microphone=(), camera=(), payment=()"},K=["default-src 'none'","script-src 'self'","style-src 'self' https://fonts.googleapis.com","font-src https://fonts.gstatic.com","img-src 'self' data:","connect-src 'self'","manifest-src 'self'","base-uri 'none'","form-action 'none'","frame-ancestors 'none'"].join("; ");class s extends Error{constructor(e,r,n={}){super(r),this.status=e,this.extra=n}}var ot={async fetch(t,e){try{return await Y(t,e)}catch(r){return r instanceof s?l({error:r.message,...r.extra},r.status):(console.error("Unhandled error",r instanceof Error?r.stack:r),l({error:"Something went wrong. Please try again."},500))}}};async function Y(t,e){const r=new URL(t.url),n=r.pathname,a=t.method;if(!n.startsWith("/api/")){if(a!=="GET"&&a!=="HEAD")return I("Method not allowed",405);switch(n){case"/":case"/index.html":return m(t,ASSETS.html,"text/html; charset=utf-8",{"Content-Security-Policy":K});case`/app.${ASSET_HASH}.js`:return m(t,ASSETS.js,"text/javascript; charset=utf-8",{},!0);case`/app.${ASSET_HASH}.css`:return m(t,ASSETS.css,"text/css; charset=utf-8",{},!0);case"/favicon.svg":return m(t,ASSETS.favicon,"image/svg+xml",{});case"/robots.txt":return m(t,`User-agent: *
-Disallow: /
-`,"text/plain; charset=utf-8",{});default:return I("Not found",404)}}if(!e.SESSION_KEY||!e.DB||!e.CARDS_DB)throw new s(503,"The site isn't set up yet.");if(a==="POST"){const o=t.headers.get("Origin");if(o&&o!==r.origin)throw new s(403,"Requests from other sites aren't allowed.")}switch(`${a} ${n}`){case"POST /api/login":return V(t,e,await w(t));case"POST /api/logout":return l({ok:!0},200,{"Set-Cookie":C()});case"GET /api/me":{const o=!!M(t.headers.get("Cookie")??"",g);let i;try{i=await b(t,e)}catch(c){if(!(c instanceof s)||c.status!==401)throw c;return l({role:null,message:o?c.message:""},200,o?{"Set-Cookie":C()}:{})}return G(e,i)}case"GET /api/me/photo":{const o=await b(t,e);if(o.role!=="member")throw new s(404,"No photo.");return L(e,o.code)}case"GET /api/admin/accounts":return await u(t,e),J(e,r.searchParams);case"GET /api/admin/photo":return await u(t,e),L(e,H(r.searchParams.get("code")));case"POST /api/admin/links":return await u(t,e),X(e,await w(t));case"POST /api/admin/links/update":return await u(t,e),Q(e,await w(t));case"POST /api/admin/links/delete":return await u(t,e),Z(e,await w(t));case"POST /api/admin/links/move":return await u(t,e),q(e,await w(t));default:throw new s(404,"Not found.")}}async function V(t,e,r){const n=H(r.code);if(!p.test(n))throw new s(400,"Enter all 13 digits of your code.");const a=typeof r.pin=="string"?r.pin.slice(0,128):"",o=t.headers.get("CF-Connecting-IP")??"",i=await tt(e,v(o||"local"));if(!a&&await k(e,n))return await i.release(),T(e,{role:"member",code:n});const c=await z(e,o,a?{code:n,pin:a}:{code:n});if(c.status===200&&c.data.needPin)return await i.release(),l({needPin:!0});if(c.status===200&&c.data.role==="master")return await i.release(),T(e,{role:"master",pinVer:await B(e)});if(c.status===200&&c.data.role==="member"&&p.test(c.data.card?.code??""))return await i.release(),T(e,{role:"member",code:c.data.card.code});throw c.status===429?new s(429,"Too many wrong tries. Please wait 15 minutes and try again."):a&&c.status===401?new s(401,"That PIN isn't right.",{fields:{pin:"That PIN isn't right."}}):new s(404,"No account has that code. Check the 13 digits.",{fields:{code:"No account has that code."}})}async function z(t,e,r){if(!t.CARDS)return{status:404,data:{}};try{const n={"Content-Type":"application/json"};e&&(n["CF-Connecting-IP"]=e);const a=await t.CARDS.fetch("https://cards.capgov.workers.dev/api/login",{method:"POST",headers:n,body:JSON.stringify(r)});let o={};try{o=await a.json()}catch{}return{status:a.status,data:o&&typeof o=="object"?o:{}}}catch(n){return console.error("The card office didn't answer",n instanceof Error?n.message:n),{status:503,data:{}}}}async function T(t,e){const r=e.role==="master"?j:F,n=await rt(e,t.SESSION_KEY,r);return l({role:e.role},200,{"Set-Cookie":`${g}=${n}; Path=/; Max-Age=${r}; HttpOnly; Secure; SameSite=Strict`})}function C(){return`${g}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict`}async function b(t,e){const r=M(t.headers.get("Cookie")??"",g),n=r?await nt(r,e.SESSION_KEY):null;if(!n)throw new s(401,"Your sign-in has ended. Please sign in again.");if(n.role==="master"&&n.pinVer!==await B(e))throw new s(401,"The master PIN was changed. Please sign in again.");return n}async function u(t,e){if((await b(t,e)).role!=="master")throw new s(403,"Only the master login can do that.")}async function G(t,e){const r=await h(t),n=Date.now();if(e.role==="master"){const o=await t.CARDS_DB.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(created > ?), 0) AS recent FROM cards").bind(n-U).first();return l({role:"master",links:r,now:n,stats:{total:o.total,recent:o.recent}})}const a=await k(t,e.code);return a?l({role:"member",card:a,links:r,now:n}):l({role:null,message:"This card no longer exists. Please sign in again."},200,{"Set-Cookie":C()})}const O="code, full_name, rank, dob, registered, renewed, has_photo, created, updated";function D(t){return{code:t.code,full_name:t.full_name,rank:t.rank,dob:t.dob,registered:t.registered,renewed:t.renewed,has_photo:!!t.has_photo,created:t.created,updated:t.updated}}async function k(t,e){if(!p.test(e))return null;const r=await t.CARDS_DB.prepare(`SELECT ${O} FROM cards WHERE code = ?`).bind(e).first();return r?D(r):null}async function L(t,e){if(!p.test(e))throw new s(404,"No photo.");const r=await t.CARDS_DB.prepare("SELECT photo FROM photos WHERE code = ?").bind(e).first();if(!r||!r.photo)throw new s(404,"No photo.");let n;try{n=Uint8Array.from(atob(r.photo),a=>a.charCodeAt(0))}catch{throw new s(404,"No photo.")}return new Response(n,{headers:{...S,"Content-Type":"image/jpeg","Cache-Control":"private, no-store"}})}async function J(t,e){const r=(e.get("q")??"").toLowerCase().replace(/[\s-]/g,"").slice(0,60),n=e.get("rank")??"",a=W.includes(n)?n:"",o=`%${r.replace(/[\\%_]/g,$=>`\\${$}`)}%`,i="(?1 = '' OR rank = ?1) AND (?2 = '' OR replace(replace(lower(full_name), ' ', ''), '-', '') LIKE ?3 ESCAPE '\\' OR code LIKE ?3 ESCAPE '\\')",[c,f,y]=await t.CARDS_DB.batch([t.CARDS_DB.prepare(`SELECT ${O} FROM cards WHERE ${i} ORDER BY created DESC, full_name COLLATE NOCASE LIMIT ?4`).bind(a,r,o,d.accountsLimit),t.CARDS_DB.prepare(`SELECT COUNT(*) AS n FROM cards WHERE ${i}`).bind(a,r,o),t.CARDS_DB.prepare("SELECT COUNT(*) AS n FROM cards")]),R=c.results.map(D),A=f.results[0].n;return l({cards:R,matched:A,total:y.results[0].n,truncated:A>R.length,now:Date.now()})}async function h(t){const{results:e}=await t.DB.prepare("SELECT id, name, url, blurb, pos, created, updated FROM links ORDER BY pos, created").all();return e}function N(t){const e={},r=typeof t.name=="string"?t.name.normalize("NFC").replace(/\s+/g," ").trim():"";r?r.length>60&&(e.name="Keep the name to 60 characters."):e.name="Enter the site's name.";const n=typeof t.blurb=="string"?t.blurb.normalize("NFC").replace(/\s+/g," ").trim():"";n.length>160&&(e.blurb="Keep the description to 160 characters.");let a=typeof t.url=="string"?t.url.trim():"";a&&!/^[a-z][a-z0-9+.-]*:/i.test(a)&&(a=`https://${a}`);let o=null;try{o=new URL(a)}catch{}if(a?!o||o.protocol!=="https:"||!o.hostname.includes(".")?e.url="Enter a full https:// address.":o.username||o.password?e.url="Leave sign-in details out of the address.":o.href.length>300&&(e.url="That address is too long."):e.url="Enter the site's address.",Object.keys(e).length)throw new s(400,"Please fix the highlighted fields.",{fields:e});return{name:r,url:o.href,blurb:n}}async function X(t,e){const r=N(e),n=await t.DB.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(pos), 0) AS top FROM links").first();if(n.n>=d.maxLinks)throw new s(400,`The list holds up to ${d.maxLinks} sites. Remove one first.`);const a=at(),o=Date.now();return await t.DB.prepare("INSERT INTO links (id, name, url, blurb, pos, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(a,r.name,r.url,r.blurb,n.top+1,o,o).run(),l({links:await h(t),id:a},201)}async function Q(t,e){const r=typeof e.id=="string"?e.id:"",n=N(e);if(!(await t.DB.prepare("UPDATE links SET name = ?, url = ?, blurb = ?, updated = ? WHERE id = ?").bind(n.name,n.url,n.blurb,Date.now(),r).run()).meta.changes)throw new s(404,"That site is no longer on the list.");return l({links:await h(t)})}async function Z(t,e){const r=typeof e.id=="string"?e.id:"";if(!(await t.DB.prepare("DELETE FROM links WHERE id = ?").bind(r).run()).meta.changes)throw new s(404,"That site is no longer on the list.");return l({links:await h(t)})}async function q(t,e){const r=typeof e.id=="string"?e.id:"",n=e.dir===-1||e.dir===1?e.dir:0,a=await h(t),o=a.findIndex(c=>c.id===r);if(o<0)throw new s(404,"That site is no longer on the list.");const i=o+n;return n&&i>=0&&i<a.length&&([a[o],a[i]]=[a[i],a[o]],await t.DB.batch(a.map((c,f)=>t.DB.prepare("UPDATE links SET pos = ? WHERE id = ?").bind(f+1,c.id)))),l({links:await h(t)})}function v(t){const e=t.trim().toLowerCase();if(!e.includes(":"))return e;const[r="",n=""]=e.split("::",2),a=r?r.split(":"):[],o=n?n.split(":"):[],i=o.length?o[o.length-1]:a[a.length-1]??"";if(i.includes("."))return i;const c=e.includes("::")?Array(Math.max(0,8-a.length-o.length)).fill("0"):[];return`${[...a,...c,...o].slice(0,4).map(y=>y.replace(/^0+(?=.)/,"")).join(":")}::/64`}async function tt(t,e){const r=Date.now();let n;try{n=await t.DB.batch([t.DB.prepare("INSERT INTO fails (ip, at) VALUES (?, ?) RETURNING rowid AS id").bind(e,r),t.DB.prepare("SELECT COUNT(*) AS n FROM fails WHERE ip = ? AND at > ?").bind(e,r-d.failWindowMs),t.DB.prepare("DELETE FROM fails WHERE at < ?").bind(r-24*3600*1e3)])}catch(o){throw console.error("Couldn't record a sign-in try",o instanceof Error?o.message:o),new s(503,"Sign-in is busy. Please try again in a moment.")}const a=n[0].results[0].id;if(n[1].results[0].n>d.maxFails)throw new s(429,"Too many wrong tries. Please wait 15 minutes and try again.");return{async release(){await t.DB.prepare("DELETE FROM fails WHERE rowid = ?").bind(a).run()}}}const E=new TextEncoder,et=new TextDecoder;function P(t){let e="";for(const r of t)e+=String.fromCharCode(r);return btoa(e).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"")}function _(t){const e=atob(t.replace(/-/g,"+").replace(/_/g,"/")+"=".repeat((4-t.length%4)%4));return Uint8Array.from(e,r=>r.charCodeAt(0))}function x(t){return crypto.subtle.importKey("raw",E.encode(t),{name:"HMAC",hash:"SHA-256"},!1,["sign","verify"])}async function rt(t,e,r){const n=Math.floor(Date.now()/1e3)+r,a=t.role==="master"?{r:"a",v:t.pinVer,exp:n}:{r:"m",c:t.code,exp:n},o=P(E.encode(JSON.stringify(a))),i=new Uint8Array(await crypto.subtle.sign("HMAC",await x(e),E.encode(`h1.${o}`)));return`h1.${o}.${P(i)}`}async function nt(t,e){const r=t.split(".");if(r.length!==3||r[0]!=="h1")return null;let n;try{n=_(r[2])}catch{return null}if(!await crypto.subtle.verify("HMAC",await x(e),n,E.encode(`h1.${r[1]}`)))return null;let a;try{a=JSON.parse(et.decode(_(r[1])))}catch{return null}return typeof a.exp!="number"||a.exp*1e3<=Date.now()?null:a.r==="a"&&typeof a.v=="number"?{role:"master",pinVer:a.v}:a.r==="m"&&typeof a.c=="string"&&p.test(a.c)?{role:"member",code:a.c}:null}async function B(t){const e=await t.CARDS_DB.prepare("SELECT v FROM meta WHERE k = 'pin_ver'").first();return Number(e?.v)||1}function M(t,e){for(const r of t.split(";")){const n=r.indexOf("=");if(n>0&&r.slice(0,n).trim()===e)return r.slice(n+1).trim()}return""}function at(){return[...crypto.getRandomValues(new Uint8Array(9))].map(t=>t.toString(16).padStart(2,"0")).join("")}function H(t){return typeof t=="string"||typeof t=="number"?String(t).replace(/[\s-]/g,""):""}async function w(t){if(Number(t.headers.get("Content-Length")??0)>d.maxBodyBytes)throw new s(413,"That's too big.");const r=await t.text();if(r.length>d.maxBodyBytes)throw new s(413,"That's too big.");let n;try{n=JSON.parse(r)}catch{throw new s(400,"Bad request.")}if(!n||typeof n!="object"||Array.isArray(n))throw new s(400,"Bad request.");return n}function l(t,e=200,r={}){return new Response(JSON.stringify(t),{status:e,headers:{...S,"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store",...r}})}function I(t,e){return new Response(t,{status:e,headers:{...S,"Content-Type":"text/plain; charset=utf-8"}})}function m(t,e,r,n,a=!1){const o=`"${ASSET_HASH}"`,i={...S,...n,"Content-Type":r,ETag:o,"Cache-Control":a?"public, max-age=31536000, immutable":"no-cache"};return t.headers.get("If-None-Match")===o?new Response(null,{status:304,headers:i}):new Response(t.method==="HEAD"?null:e,{headers:i})}export{ot as default};
+
+const ASSET_HASH = "__ASSET_HASH__";
+const LIMITS = { failWindowMs: 15 * 60e3, maxFails: 10, maxBodyBytes: 20_000, maxLinks: 60, accountsLimit: 1000 };
+const NEW_MS = 14 * 24 * 3600e3;
+const MEMBER_S = 12 * 3600;
+const MASTER_S = 8 * 3600;
+const PASS_MS = 60e3;
+const COOKIE = "cap_home";
+const CODE_RE = /^\d{13}$/;
+const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+/** The sites a sign-in can be carried to, and the only addresses a pass is ever sent to. */
+const SITES = {
+  cards: { name: "CAP Cards", origin: "https://cards.capgov.workers.dev" },
+  records: { name: "Government Records", origin: "https://cap-records.capgov.workers.dev" },
+};
+const RANKS = ["founder", "governor", "chancellor", "magistrate", "bureau-director", "treasurer", "registrar", "archivist", "schoolmaster", "chartered-member", "citizen", "resident"];
+
+const SECURITY = {
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "X-Frame-Options": "DENY",
+  "X-Robots-Tag": "noindex, nofollow",
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Strict-Transport-Security": "max-age=31536000",
+  "Permissions-Policy": "geolocation=(), microphone=(), camera=(), payment=()",
+};
+const CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self' https://fonts.googleapis.com",
+  "font-src https://fonts.gstatic.com",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "manifest-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+class HttpError extends Error {
+  constructor(status, message, extra = {}) {
+    super(message);
+    this.status = status;
+    this.extra = extra;
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    try {
+      return await route(request, env);
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message, ...err.extra }, err.status);
+      console.error("Unhandled error", err instanceof Error ? err.stack : err);
+      return json({ error: "Something went wrong. Please try again." }, 500);
+    }
+  },
+};
+
+/** For the other CAP Workers (service binding with entrypoint "Sso"). */
+export class Sso extends WorkerEntrypoint {
+  /** Trades a pass for a sign-in: {ref, ...who}, or null if it was used, expired or meant for another site or browser. */
+  async redeem(site, pass, verifier) {
+    if (!TOKEN_RE.test(pass ?? "") || !TOKEN_RE.test(verifier ?? "")) return null;
+    const now = Date.now();
+    const row = await this.env.DB.prepare(
+      "UPDATE grants SET used = ?1 WHERE pass = ?2 AND site = ?3 AND challenge = ?4 AND used IS NULL AND pass_until > ?1 RETURNING ref",
+    )
+      .bind(now, await sha256(pass), site, await sha256(verifier))
+      .first();
+    const who = row && (await this.check(site, row.ref));
+    return who ? { ref: row.ref, ...who } : null;
+  }
+
+  /** Who a carried-over sign-in belongs to, or null once it has ended. Ask on every request. */
+  async check(site, ref) {
+    if (!TOKEN_RE.test(ref ?? "")) return null;
+    const s = await this.env.DB.prepare(
+      "SELECT s.* FROM grants g JOIN sessions s ON s.id = g.session WHERE g.ref = ? AND g.site = ? AND g.used IS NOT NULL AND s.until > ? AND s.role = 'member'",
+    )
+      .bind(ref, site, Date.now())
+      .first();
+    const card = s && (await sessionCard(this.env, s));
+    return card ? { card_id: s.card_id, code: card.code, full_name: card.full_name, rank: card.rank, until: s.until } : null;
+  }
+
+  /** Signs out everywhere. */
+  async end(site, ref) {
+    const g = await this.env.DB.prepare("SELECT session FROM grants WHERE ref = ? AND site = ?").bind(String(ref), site).first();
+    if (g) await endSession(this.env, g.session);
+  }
+}
+
+async function route(request, env) {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const method = request.method;
+  if (!path.startsWith("/api/")) {
+    if (method !== "GET" && method !== "HEAD") return text("Method not allowed", 405);
+    switch (path) {
+      case "/":
+      case "/index.html":
+        return asset(request, HTML, "text/html; charset=utf-8", { "Content-Security-Policy": CSP });
+      case `/app.${ASSET_HASH}.js`:
+        return asset(request, JS, "text/javascript; charset=utf-8", {}, true);
+      case `/app.${ASSET_HASH}.css`:
+        return asset(request, CSS, "text/css; charset=utf-8", {}, true);
+      case "/favicon.svg":
+        return asset(request, FAVICON, "image/svg+xml", {});
+      case "/robots.txt":
+        return asset(request, "User-agent: *\nDisallow: /\n", "text/plain; charset=utf-8", {});
+      default:
+        return text("Not found", 404);
+    }
+  }
+  if (!env.DB || !env.CARDS_DB || !env.CARDS) throw new HttpError(503, "The site isn't set up yet.");
+  if (method === "POST") {
+    const origin = request.headers.get("Origin");
+    if (origin && origin !== url.origin) throw new HttpError(403, "Requests from other sites aren't allowed.");
+  }
+  switch (`${method} ${path}`) {
+    case "POST /api/login":
+      return login(request, env, await body(request));
+    case "POST /api/logout": {
+      const token = cookieOf(request);
+      if (token) await endSession(env, await sha256(token));
+      return json({ ok: true }, 200, { "Set-Cookie": clearCookie() });
+    }
+    case "GET /api/me":
+      return me(request, env);
+    case "GET /api/me/photo": {
+      const s = await session(request, env);
+      if (s.role !== "member") throw new HttpError(404, "No photo.");
+      return photo(env, s.card.code);
+    }
+    case "POST /api/pass":
+      return makePass(env, await session(request, env), await body(request));
+    case "GET /api/admin/accounts":
+      await master(request, env);
+      return accounts(env, url.searchParams);
+    case "GET /api/admin/photo":
+      await master(request, env);
+      return photo(env, digits(url.searchParams.get("code")));
+    case "POST /api/admin/links":
+      await master(request, env);
+      return addLink(env, await body(request));
+    case "POST /api/admin/links/update":
+      await master(request, env);
+      return updateLink(env, await body(request));
+    case "POST /api/admin/links/delete":
+      await master(request, env);
+      return deleteLink(env, await body(request));
+    case "POST /api/admin/links/move":
+      await master(request, env);
+      return moveLink(env, await body(request));
+    default:
+      throw new HttpError(404, "Not found.");
+  }
+}
+
+// ---------- signing in ----------
+
+async function login(request, env, input) {
+  const code = digits(input.code);
+  if (!CODE_RE.test(code)) throw new HttpError(400, "Enter all 13 digits of your code.");
+  const ip = request.headers.get("CF-Connecting-IP") ?? "";
+  const attempt = await recordTry(env, rateKey(ip || "local"));
+  const ask = { code };
+  if (typeof input.pin === "string" && input.pin) ask.pin = input.pin.slice(0, 129);
+  if (typeof input.newPin === "string") ask.newPin = input.newPin.slice(0, 129);
+  const { status, data } = await askCards(env, ip, ask);
+  if (status === 200 && (data.needPin || data.needNewPin)) {
+    await attempt.release();
+    return json(data.needPin ? { needPin: true } : { needNewPin: true });
+  }
+  if (status === 200 && data.role) {
+    const who = tokenBody(data.token);
+    if (data.role === "master" && Number.isInteger(who?.v)) {
+      await attempt.release();
+      return startSession(env, request, { role: "master", pin_ver: who.v }, MASTER_S);
+    }
+    if (data.role === "member" && who?.i && who?.t) {
+      await attempt.release();
+      return startSession(env, request, { role: "member", card_id: who.i, tag: who.t }, MEMBER_S);
+    }
+  }
+  if (status === 404) throw new HttpError(404, "No account has that code. Check the 13 digits.", { fields: { code: "No account has that code." } });
+  // A refused new PIN isn't a wrong guess.
+  if (status === 400) await attempt.release();
+  if ([400, 401, 409, 429].includes(status) && typeof data.error === "string") {
+    throw new HttpError(status, data.error, { fields: data.fields ?? {}, ...(data.needPin ? { needPin: true } : {}) });
+  }
+  await attempt.release();
+  throw new HttpError(503, "Sign-in is busy. Please try again in a moment.");
+}
+
+async function askCards(env, ip, ask) {
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (ip) headers["CF-Connecting-IP"] = ip;
+    const res = await env.CARDS.fetch(`${SITES.cards.origin}/api/login`, { method: "POST", headers, body: JSON.stringify(ask) });
+    const data = await res.json();
+    return { status: res.status, data: data && typeof data === "object" ? data : {} };
+  } catch (err) {
+    console.error("The card office didn't answer", err instanceof Error ? err.message : err);
+    return { status: 503, data: {} };
+  }
+}
+
+/** What a Cards token says (cards/src/auth.ts). It came straight from Cards, so its signature needn't be checked. */
+function tokenBody(token) {
+  try {
+    const b = atob(String(token).split(".")[1].replace(/-/g, "+").replace(/_/g, "/"));
+    return JSON.parse(b);
+  } catch {
+    return null;
+  }
+}
+
+async function startSession(env, request, s, seconds) {
+  const token = randomToken();
+  const now = Date.now();
+  const old = cookieOf(request);
+  if (old) await endSession(env, await sha256(old));
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM grants WHERE session IN (SELECT id FROM sessions WHERE until < ?)").bind(now),
+    env.DB.prepare("DELETE FROM sessions WHERE until < ?").bind(now),
+    env.DB.prepare("INSERT INTO sessions (id, role, card_id, tag, pin_ver, created, until) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(
+      await sha256(token), s.role, s.card_id ?? null, s.tag ?? null, s.pin_ver ?? null, now, now + seconds * 1000,
+    ),
+  ]);
+  return json({ role: s.role }, 200, { "Set-Cookie": `${COOKIE}=${token}; Path=/; Max-Age=${seconds}; HttpOnly; Secure; SameSite=Strict` });
+}
+
+async function endSession(env, id) {
+  await env.DB.batch([env.DB.prepare("DELETE FROM grants WHERE session = ?").bind(id), env.DB.prepare("DELETE FROM sessions WHERE id = ?").bind(id)]);
+}
+
+/** The signed-in session: {id, role} plus `card` for a member. */
+async function session(request, env) {
+  const token = cookieOf(request);
+  const s = token ? await env.DB.prepare("SELECT * FROM sessions WHERE id = ? AND until > ?").bind(await sha256(token), Date.now()).first() : null;
+  if (!s) throw new HttpError(401, "Your sign-in has ended. Please sign in again.");
+  if (s.role === "master") {
+    if (s.pin_ver !== (await masterPinVer(env))) throw new HttpError(401, "The master PIN was changed. Please sign in again.");
+    return s;
+  }
+  const card = await sessionCard(env, s);
+  if (!card) throw new HttpError(401, "Your sign-in has ended. Please sign in again.");
+  return { ...s, card };
+}
+
+async function master(request, env) {
+  if ((await session(request, env)).role !== "master") throw new HttpError(403, "Only the master login can do that.");
+}
+
+async function masterPinVer(env) {
+  const row = await env.CARDS_DB.prepare("SELECT v FROM meta WHERE k = 'pin_ver'").first();
+  return Number(row?.v) || 1;
+}
+
+const CARD_COLUMNS = "c.code, c.full_name, c.rank, c.dob, c.registered, c.renewed, c.has_photo, c.created, c.updated";
+const toCard = (r) => ({ ...r, has_photo: !!r.has_photo });
+
+/** The card a member session opens, while it exists and its PIN is still the one that was used. */
+async function sessionCard(env, s) {
+  const row = await env.CARDS_DB.prepare(`SELECT ${CARD_COLUMNS} FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.card_id = ? AND p.tag = ?`).bind(s.card_id, s.tag).first();
+  return row ? toCard(row) : null;
+}
+
+async function me(request, env) {
+  let s;
+  try {
+    s = await session(request, env);
+  } catch (err) {
+    if (!(err instanceof HttpError) || err.status !== 401) throw err;
+    const had = !!cookieOf(request);
+    return json({ role: null, message: had ? err.message : "" }, 200, had ? { "Set-Cookie": clearCookie() } : {});
+  }
+  const links = await listLinks(env);
+  const now = Date.now();
+  if (s.role === "member") return json({ role: "member", card: s.card, links, now });
+  const n = await env.CARDS_DB.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(created > ?), 0) AS recent FROM cards").bind(now - NEW_MS).first();
+  return json({ role: "master", links, now, stats: { total: n.total, recent: n.recent } });
+}
+
+// ---------- carrying a sign-in to another site ----------
+
+async function makePass(env, s, input) {
+  const site = Object.hasOwn(SITES, input.site) ? input.site : null;
+  if (!site || !/^[0-9a-f]{64}$/.test(input.challenge ?? "")) throw new HttpError(400, "That sign-in request isn't valid. Go back and try again.");
+  if (s.role !== "member") throw new HttpError(403, `The master login works only here. Sign in to ${SITES[site].name} on its own page.`);
+  const pass = randomToken();
+  await env.DB.prepare("INSERT INTO grants (ref, pass, session, site, challenge, pass_until) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(randomToken(), await sha256(pass), s.id, site, input.challenge, Date.now() + PASS_MS)
+    .run();
+  // In the fragment, which browsers never send to a server, so the pass stays out of request logs.
+  return json({ url: `${SITES[site].origin}/#pass=${pass}` });
+}
+
+// ---------- photos and accounts ----------
+
+async function photo(env, code) {
+  const row = CODE_RE.test(code) ? await env.CARDS_DB.prepare("SELECT photo FROM photos WHERE code = ?").bind(code).first() : null;
+  let bytes;
+  try {
+    bytes = Uint8Array.from(atob(row.photo), (c) => c.charCodeAt(0));
+  } catch {
+    throw new HttpError(404, "No photo.");
+  }
+  return new Response(bytes, { headers: { ...SECURITY, "Content-Type": "image/jpeg", "Cache-Control": "private, no-store" } });
+}
+
+async function accounts(env, params) {
+  const q = (params.get("q") ?? "").toLowerCase().replace(/[\s-]/g, "").slice(0, 60);
+  const rank = RANKS.includes(params.get("rank")) ? params.get("rank") : "";
+  const where = "(?1 = '' OR c.rank = ?1) AND (?2 = '' OR instr(replace(replace(lower(c.full_name), ' ', ''), '-', ''), ?2) > 0 OR instr(c.code, ?2) > 0)";
+  const [list, matched, total] = await env.CARDS_DB.batch([
+    env.CARDS_DB.prepare(`SELECT ${CARD_COLUMNS} FROM cards c WHERE ${where} ORDER BY c.created DESC, c.full_name COLLATE NOCASE LIMIT ?3`).bind(rank, q, LIMITS.accountsLimit),
+    env.CARDS_DB.prepare(`SELECT COUNT(*) AS n FROM cards c WHERE ${where}`).bind(rank, q),
+    env.CARDS_DB.prepare("SELECT COUNT(*) AS n FROM cards"),
+  ]);
+  const n = matched.results[0].n;
+  return json({ cards: list.results.map(toCard), matched: n, total: total.results[0].n, truncated: n > list.results.length, now: Date.now() });
+}
+
+// ---------- the list of sites ----------
+
+async function listLinks(env) {
+  return (await env.DB.prepare("SELECT id, name, url, blurb, pos, created, updated FROM links ORDER BY pos, created").all()).results;
+}
+
+function checkLink(input) {
+  const clean = (v) => (typeof v === "string" ? v.normalize("NFC").replace(/\s+/g, " ").trim() : "");
+  const fields = {};
+  const name = clean(input.name);
+  const blurb = clean(input.blurb);
+  if (!name) fields.name = "Enter the site's name.";
+  else if (name.length > 60) fields.name = "Keep the name to 60 characters.";
+  if (blurb.length > 160) fields.blurb = "Keep the description to 160 characters.";
+  let raw = typeof input.url === "string" ? input.url.trim() : "";
+  if (raw && !/^[a-z][a-z0-9+.-]*:/i.test(raw)) raw = `https://${raw}`;
+  let url = null;
+  try {
+    url = new URL(raw);
+  } catch {
+    /* reported below */
+  }
+  if (!raw) fields.url = "Enter the site's address.";
+  else if (!url || url.protocol !== "https:" || !url.hostname.includes(".")) fields.url = "Enter a full https:// address.";
+  else if (url.username || url.password) fields.url = "Leave sign-in details out of the address.";
+  else if (url.href.length > 300) fields.url = "That address is too long.";
+  if (Object.keys(fields).length) throw new HttpError(400, "Please fix the highlighted fields.", { fields });
+  return { name, blurb, url: url.href };
+}
+
+const gone = () => new HttpError(404, "That site is no longer on the list.");
+const idOf = (input) => (typeof input.id === "string" ? input.id : "");
+
+async function addLink(env, input) {
+  const l = checkLink(input);
+  const { n, top } = await env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(pos), 0) AS top FROM links").first();
+  if (n >= LIMITS.maxLinks) throw new HttpError(400, `The list holds up to ${LIMITS.maxLinks} sites. Remove one first.`);
+  const id = randomToken().slice(0, 18);
+  const now = Date.now();
+  await env.DB.prepare("INSERT INTO links (id, name, url, blurb, pos, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(id, l.name, l.url, l.blurb, top + 1, now, now).run();
+  return json({ links: await listLinks(env), id }, 201);
+}
+
+async function updateLink(env, input) {
+  const l = checkLink(input);
+  const r = await env.DB.prepare("UPDATE links SET name = ?, url = ?, blurb = ?, updated = ? WHERE id = ?").bind(l.name, l.url, l.blurb, Date.now(), idOf(input)).run();
+  if (!r.meta.changes) throw gone();
+  return json({ links: await listLinks(env) });
+}
+
+async function deleteLink(env, input) {
+  const r = await env.DB.prepare("DELETE FROM links WHERE id = ?").bind(idOf(input)).run();
+  if (!r.meta.changes) throw gone();
+  return json({ links: await listLinks(env) });
+}
+
+async function moveLink(env, input) {
+  const links = await listLinks(env);
+  const from = links.findIndex((l) => l.id === idOf(input));
+  if (from < 0) throw gone();
+  const to = from + (input.dir === -1 || input.dir === 1 ? input.dir : 0);
+  if (to !== from && to >= 0 && to < links.length) {
+    [links[from], links[to]] = [links[to], links[from]];
+    await env.DB.batch(links.map((l, i) => env.DB.prepare("UPDATE links SET pos = ? WHERE id = ?").bind(i + 1, l.id)));
+  }
+  return json({ links: await listLinks(env) });
+}
+
+// ---------- helpers ----------
+
+/** One address, or one IPv6 /64, for the wrong-try limit. */
+function rateKey(ip) {
+  const addr = ip.trim().toLowerCase();
+  if (!addr.includes(":")) return addr;
+  const [head = "", tail = ""] = addr.split("::", 2);
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const last = t.length ? t[t.length - 1] : (h[h.length - 1] ?? "");
+  if (last.includes(".")) return last;
+  const zeros = addr.includes("::") ? Array(Math.max(0, 8 - h.length - t.length)).fill("0") : [];
+  return `${[...h, ...zeros, ...t].slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
+/** Counts a try before anything is checked, so parallel guesses can't slip past; released when it wasn't a wrong one. */
+async function recordTry(env, key) {
+  const now = Date.now();
+  let rows;
+  try {
+    rows = await env.DB.batch([
+      env.DB.prepare("DELETE FROM fails WHERE at < ?").bind(now - 24 * 3600e3),
+      env.DB.prepare("INSERT INTO fails (ip, at) SELECT ?1, ?2 WHERE (SELECT COUNT(*) FROM fails WHERE ip = ?1 AND at > ?3) < ?4 RETURNING rowid AS id").bind(key, now, now - LIMITS.failWindowMs, LIMITS.maxFails),
+    ]);
+  } catch (err) {
+    console.error("Couldn't record a sign-in try", err instanceof Error ? err.message : err);
+    throw new HttpError(503, "Sign-in is busy. Please try again in a moment.");
+  }
+  const row = rows[1].results[0];
+  if (!row) throw new HttpError(429, "Too many wrong tries. Please wait 15 minutes and try again.");
+  return { release: () => env.DB.prepare("DELETE FROM fails WHERE rowid = ?").bind(row.id).run() };
+}
+
+async function sha256(s) {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
+  return [...d].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function randomToken() {
+  return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function cookieOf(request) {
+  for (const part of (request.headers.get("Cookie") ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === COOKIE) return part.slice(i + 1).trim();
+  }
+  return "";
+}
+const clearCookie = () => `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict`;
+const digits = (v) => (typeof v === "string" || typeof v === "number" ? String(v).replace(/[\s-]/g, "") : "");
+
+async function body(request) {
+  if (Number(request.headers.get("Content-Length") ?? 0) > LIMITS.maxBodyBytes) throw new HttpError(413, "That's too big.");
+  const raw = await request.text();
+  if (raw.length > LIMITS.maxBodyBytes) throw new HttpError(413, "That's too big.");
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, "Bad request.");
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new HttpError(400, "Bad request.");
+  return data;
+}
+
+function json(data, status = 200, headers = {}) {
+  return new Response(JSON.stringify(data), { status, headers: { ...SECURITY, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...headers } });
+}
+
+function text(s, status) {
+  return new Response(s, { status, headers: { ...SECURITY, "Content-Type": "text/plain; charset=utf-8" } });
+}
+
+function asset(request, content, type, extra, immutable = false) {
+  const etag = `"${ASSET_HASH}"`;
+  const headers = { ...SECURITY, ...extra, "Content-Type": type, ETag: etag, "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "no-cache" };
+  if (request.headers.get("If-None-Match") === etag) return new Response(null, { status: 304, headers });
+  return new Response(request.method === "HEAD" ? null : content, { headers });
+}
