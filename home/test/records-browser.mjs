@@ -52,6 +52,8 @@ try {
   const boss = await open();
   await boss.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: RECORDS });
   await boss.goto(RECORDS);
+  assert.equal(await boss.getByRole("link", { name: "Home", exact: true }).getAttribute("href"), `${HOME}/`);
+  ok("the header links to Home");
   await boss.getByRole("button", { name: "Official sign-in" }).click();
   await boss.waitForTimeout(100);
   await shot(boss, "records-signin");
