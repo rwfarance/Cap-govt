@@ -205,9 +205,9 @@ function P(t = "", s = "error") {
   const secret = (id, autocomplete) => e("input", { id, type: "password", autocomplete, maxlength: "128" });
   const code = e("input", { id: "code", class: "code", type: "text", inputmode: "numeric", autocomplete: "username", spellcheck: "false", maxlength: "20", "aria-describedby": "code-hint code-err", required: true });
   const count = e("span", {}, "0 of 13 digits"), codeErr = e("p", { id: "code-err", class: "err", hidden: true });
-  const pin = field("PIN", secret("pin", "current-password"), "Forgot it? Ask the Founder's office to reset it.");
-  const newPin = field("Choose a PIN", secret("new-pin", "new-password"), "At least 8 characters. You'll use it with your code on every CAP site.");
-  const again = field("PIN again", secret("new-pin-again", "new-password"));
+  const pin = field("PIN or password", secret("pin", "current-password"), "Forgot it? Ask the Founder's office to reset it.");
+  const newPin = field("Choose a PIN or password", secret("new-pin", "new-password"), "At least 8 characters. You'll use it with your code on every CAP site.");
+  const again = field("Enter it again", secret("new-pin-again", "new-password"));
   const other = () => e("p", { class: "hint" }, e("button", { class: "linkish", type: "button", onclick: () => { step("code"), code.focus(); } }, "Use a different code"));
   const pinStep = e("div", { hidden: true }, pin.el, other()), newStep = e("div", { class: "signin-new", hidden: true }, newPin.el, again.el, other());
   const o = e("p", { class: "status", role: "status", "aria-live": "polite" }), go = e("button", { class: "btn primary", type: "submit" }, "Continue");
@@ -215,7 +215,7 @@ function P(t = "", s = "error") {
   function step(to) {
     at = to, pinStep.hidden = to !== "pin", newStep.hidden = to !== "new", code.readOnly = to !== "code";
     for (const f of [pin, newPin, again]) f.input.value = "", f.input.removeAttribute("aria-invalid"), f.err.hidden = true;
-    go.textContent = to === "code" ? "Continue" : "Sign in", b(o, to === "new" ? "Your card has no PIN yet. Choose one to sign in." : "");
+    go.textContent = to === "code" ? "Continue" : "Sign in", b(o, to === "new" ? "Your card has no PIN or password yet. Choose one to sign in." : "");
   }
   function bad(input, err, msg) {
     input.setAttribute("aria-invalid", "true"), err.textContent = msg, err.hidden = false, input.focus();
@@ -224,14 +224,14 @@ function P(t = "", s = "error") {
     const m = code.value.replace(/\D/g, "").slice(0, 13);
     m !== code.value && (code.value = m), count.textContent = `${m.length} of 13 digits`, code.removeAttribute("aria-invalid"), codeErr.hidden = true;
   });
-  const f = e("form", { class: "panel signin", novalidate: true, "aria-labelledby": "signin-h" }, e("div", {}, e("h2", { id: "signin-h" }, "Sign in"), e("p", { class: "sub" }, going ? `Sign in to continue to ${SITE_NAMES[going.site]}.` : "Use the 13-digit code on your CAP card and your PIN.")), e("div", { class: "field" }, e("label", { for: "code" }, "13-digit code"), code, e("p", { id: "code-hint", class: "hint" }, "It's printed under the barcode on your card. ", count), codeErr), pinStep, newStep, o, go, e("div", { class: "newhere" }, e("p", {}, "New to the Cap Government?"), e("p", {}, e("a", { href: N }, "Get your member card \u2192")), e("p", { class: "hint" }, "Your new code works here as soon as your card is made.")));
+  const f = e("form", { class: "panel signin", novalidate: true, "aria-labelledby": "signin-h" }, e("div", {}, e("h2", { id: "signin-h" }, "Sign in"), e("p", { class: "sub" }, going ? `Sign in to continue to ${SITE_NAMES[going.site]}.` : "Use the 13-digit code on your CAP card and your PIN or password.")), e("div", { class: "field" }, e("label", { for: "code" }, "13-digit code"), code, e("p", { id: "code-hint", class: "hint" }, "It's printed under the barcode on your card. ", count), codeErr), pinStep, newStep, o, go, e("div", { class: "newhere" }, e("p", {}, "New to the Cap Government?"), e("p", {}, e("a", { href: N }, "Get your member card \u2192")), e("p", { class: "hint" }, "Your new code works here as soon as your card is made.")));
   f.addEventListener("submit", (ev) => {
     ev.preventDefault(), E(go, async () => {
       const k = code.value.replace(/\D/g, "");
       if (k.length !== 13) return bad(code, codeErr, "Enter all 13 digits of your code.");
-      if (at === "pin" && !pin.input.value) return bad(pin.input, pin.err, "Enter your PIN.");
-      if (at === "new" && newPin.input.value.length < 8) return bad(newPin.input, newPin.err, "The PIN needs at least 8 characters.");
-      if (at === "new" && newPin.input.value !== again.input.value) return bad(again.input, again.err, "The two PINs don't match.");
+      if (at === "pin" && !pin.input.value) return bad(pin.input, pin.err, "Enter your PIN or password.");
+      if (at === "new" && newPin.input.value.length < 8) return bad(newPin.input, newPin.err, "Use at least 8 characters.");
+      if (at === "new" && newPin.input.value !== again.input.value) return bad(again.input, again.err, "The two don't match.");
       b(o, "Checking\u2026");
       try {
         const r = await I("/api/login", { method: "POST", body: at === "pin" ? { code: k, pin: pin.input.value } : at === "new" ? { code: k, newPin: newPin.input.value } : { code: k } });
@@ -246,7 +246,41 @@ function P(t = "", s = "error") {
         else if (c.fields?.code) bad(code, codeErr, c.fields.code);
       }
     });
-  }), x.replaceChildren(e("section", { class: "hero" }, e("div", { class: "hero-copy" }, e("p", { class: "eyebrow" }, "Official portal"), e("h1", {}, "Every part of the Cap Government, in one place."), e("p", { class: "lede" }, "Sign in once with your CAP card's 13-digit code and your PIN to see your account and reach the government sites."), e("ul", { class: "ticks" }, e("li", {}, "Your member card, rank and renewal date"), e("li", {}, "A link to every CAP site, with new ones marked"), e("li", {}, "Every CAP code works, including brand-new ones"))), f)), t && b(o, t, s), code.focus({ preventScroll: true });
+  }), x.replaceChildren(e("section", { class: "hero" }, e("div", { class: "hero-copy" }, e("p", { class: "eyebrow" }, "Official portal"), e("h1", {}, "Every part of the Cap Government, in one place."), e("p", { class: "lede" }, "Sign in once with your CAP card's 13-digit code and your PIN or password to see your account and reach the government sites."), e("ul", { class: "ticks" }, e("li", {}, "Your member card, rank and renewal date"), e("li", {}, "A link to every CAP site, with new ones marked"), e("li", {}, "Every CAP code works, including brand-new ones"))), f)), t && b(o, t, s), code.focus({ preventScroll: true });
+}
+// ---------- the member's password ----------
+// Each card has one secret: a PIN or a password. Setting a password replaces the PIN.
+function passwordPanel(card) {
+  const field = (id, label, autocomplete, hint) => {
+    const input = e("input", { id, type: "password", autocomplete, maxlength: "128", "aria-describedby": hint ? `${id}-hint ${id}-err` : `${id}-err` }), err = e("p", { id: `${id}-err`, class: "err", hidden: true });
+    input.addEventListener("input", () => { input.removeAttribute("aria-invalid"), err.hidden = true; });
+    const bad = (msg) => { input.setAttribute("aria-invalid", "true"), err.textContent = msg, err.hidden = false, input.focus(); };
+    return { input, bad, el: e("div", { class: "field" }, e("label", { for: id }, label), input, hint ? e("p", { id: `${id}-hint`, class: "hint" }, hint) : null, err) };
+  };
+  const current = field("pw-current", "Current PIN or password", "current-password");
+  const next = field("pw-next", "New password", "new-password", "At least 8 characters. Three or four random words work well.");
+  const again = field("pw-again", "New password again", "new-password");
+  const save = e("button", { class: "btn primary", type: "submit" }, "Save password"), status = e("p", { class: "status", role: "status", "aria-live": "polite" });
+  const user = e("input", { type: "text", autocomplete: "username", value: card.code, hidden: true, readonly: true, "aria-label": "13-digit code" }); // so a password manager saves it under the code
+  const form = e("form", { novalidate: true }, user, current.el, next.el, again.el, save, status);
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault(), E(save, async () => {
+      if (!current.input.value) return current.bad("Enter your current PIN or password.");
+      if (next.input.value.length < 8) return next.bad("Use at least 8 characters.");
+      if (next.input.value !== again.input.value) return again.bad("The two don't match.");
+      b(status, "Saving\u2026");
+      try {
+        await I("/api/password", { method: "POST", body: { current: current.input.value, next: next.input.value } });
+        form.reset(), b(status, "Saved. Use it from now on to sign in to every CAP site. Your old PIN or password no longer works, and other devices are signed out.", "ok");
+      } catch (c) {
+        if (c.status === 401 && !c.fields?.current) return P(c.message);
+        b(status, c.message, "error");
+        if (c.fields?.current) current.bad(c.fields.current);
+        else if (c.fields?.next) next.bad(c.fields.next);
+      }
+    });
+  });
+  return e("details", { class: "panel password" }, e("summary", {}, "Set a password"), e("p", { class: "hint" }, "Use a password instead of your PIN. It replaces the PIN on every CAP site."), form);
 }
 function ie(t) {
   _(t);
@@ -258,7 +292,7 @@ function ie(t) {
     d.textContent = o ? L(s.code) : H(s.code), l.textContent = o ? "Show" : "Hide", l.setAttribute("aria-pressed", String(!o));
   });
   const p = e("dl", { class: "facts" }, e("dt", {}, "Name"), e("dd", {}, s.full_name), e("dt", {}, "Rank"), e("dd", {}, `${n.title} (Tier ${n.tier})`), e("dt", {}, "13-digit code"), e("dd", {}, d, l), e("dt", {}, "Date of birth"), e("dd", {}, a.dob ? `${S(a.dob)} \xB7 ${te(a.dob)} years` : "\u2014"), e("dt", {}, "Issued"), e("dd", {}, a.issued ? S(a.issued) : "\u2014"), a.renewed ? [e("dt", {}, "Renewed"), e("dd", {}, S(a.renewed))] : null, e("dt", {}, "Expires"), e("dd", {}, a.expires ? S(a.expires) : "\u2014"), e("dt", {}, "Status"), e("dd", {}, e("span", { class: `pill ${a.status.kind}` }, a.status.label)));
-  x.replaceChildren(e("section", { class: "greet" }, e("div", { class: "greet-copy" }, e("p", { class: "eyebrow" }, "Your CAP account"), e("h1", {}, `${V()}, ${ne(s.full_name)}.`), e("p", { class: "lede" }, "Your member card and every Cap Government site are below.")), e("span", { class: "chip" }, e("span", { class: "dot", style: `background:${n.dot}` }), `${n.title} \xB7 Tier ${n.tier}`)), e("div", { class: "layout" }, e("section", { class: "panel", "aria-labelledby": "acct-h" }, e("div", { class: "panel-head" }, e("h2", { id: "acct-h" }, "Your account")), i, p, e("a", { class: "btn", href: `${N}#cap` }, "Open your card in CAP Cards")), W(t, false)));
+  x.replaceChildren(e("section", { class: "greet" }, e("div", { class: "greet-copy" }, e("p", { class: "eyebrow" }, "Your CAP account"), e("h1", {}, `${V()}, ${ne(s.full_name)}.`), e("p", { class: "lede" }, "Your member card and every Cap Government site are below.")), e("span", { class: "chip" }, e("span", { class: "dot", style: `background:${n.dot}` }), `${n.title} \xB7 Tier ${n.tier}`)), e("div", { class: "layout" }, e("section", { class: "panel", "aria-labelledby": "acct-h" }, e("div", { class: "panel-head" }, e("h2", { id: "acct-h" }, "Your account")), i, p, e("a", { class: "btn", href: `${N}#cap` }, "Open your card in CAP Cards")), W(t, false)), passwordPanel(s));
   addTabs();
 }
 

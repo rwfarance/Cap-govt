@@ -156,6 +156,8 @@ async function route(request, env) {
       return json({ contact: await readContact(env, await member(request, env)) });
     case "POST /api/me/contact":
       return saveContact(env, await member(request, env), await body(request));
+    case "POST /api/password":
+      return changePassword(request, env, await body(request));
     case "POST /api/pass":
       return makePass(env, await session(request, env), await body(request));
     case "GET /api/admin/accounts":
@@ -191,7 +193,7 @@ async function login(request, env, input) {
   const ask = { code };
   if (typeof input.pin === "string" && input.pin) ask.pin = input.pin.slice(0, 129);
   if (typeof input.newPin === "string") ask.newPin = input.newPin.slice(0, 129);
-  const { status, data } = await askCards(env, ip, ask);
+  const { status, data } = await askCards(env, ip, "/api/login", ask);
   if (status === 200 && (data.needPin || data.needNewPin)) {
     await attempt.release();
     return json(data.needPin ? { needPin: true } : { needNewPin: true });
@@ -218,11 +220,40 @@ async function login(request, env, input) {
   throw new HttpError(503, "Sign-in is busy. Please try again in a moment.");
 }
 
-async function askCards(env, ip, ask) {
+/** Sets the member's password (or a new PIN: Cards keeps one secret per card, of 8 to 128 characters).
+ *  This sign-in goes on, here and on the sites it was carried to. Every other one ends. */
+async function changePassword(request, env, input) {
+  const s = await session(request, env);
+  if (s.role !== "member") throw new HttpError(403, "Change the master PIN on CAP Cards.");
+  const ip = request.headers.get("CF-Connecting-IP") ?? "";
+  const text = (v) => (typeof v === "string" ? v.slice(0, 129) : "");
+  const current = text(input.current), next = text(input.next);
+  if (!current) throw new HttpError(400, "Enter your current PIN or password.", { fields: { current: "Enter your current PIN or password." } });
+  const attempt = await recordTry(env, rateKey(ip || "local"));
+  const signedIn = await askCards(env, ip, "/api/login", { code: s.card.code, pin: current });
+  const res = signedIn.status === 200 && signedIn.data.token
+    ? await askCards(env, ip, "/api/me/pin", { current, next }, signedIn.data.token)
+    : signedIn;
+  const tag = res.status === 200 && res.data.token ? tokenBody(res.data.token)?.t : null;
+  if (tag && res !== signedIn) {
+    await attempt.release();
+    await env.DB.prepare("UPDATE sessions SET tag = ? WHERE id = ?").bind(tag, s.id).run();
+    return json({ ok: true });
+  }
+  if (res.status !== 401) await attempt.release();
+  if ([400, 401, 429].includes(res.status) && typeof res.data.error === "string") {
+    const { pin, ...fields } = res.data.fields ?? {};
+    throw new HttpError(res.status, res.data.error, { fields: pin ? { ...fields, current: pin } : fields });
+  }
+  throw new HttpError(503, "That couldn't be saved right now. Please try again in a moment.");
+}
+
+async function askCards(env, ip, path, ask, token) {
   try {
     const headers = { "Content-Type": "application/json" };
     if (ip) headers["CF-Connecting-IP"] = ip;
-    const res = await env.CARDS.fetch(`${SITES.cards.origin}/api/login`, { method: "POST", headers, body: JSON.stringify(ask) });
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await env.CARDS.fetch(`${SITES.cards.origin}${path}`, { method: "POST", headers, body: JSON.stringify(ask) });
     const data = await res.json();
     return { status: res.status, data: data && typeof data === "object" ? data : {} };
   } catch (err) {

@@ -390,9 +390,9 @@ function renderHome(prefill = "", problem = ""): void {
   const pinRow = h(
     "div",
     { class: "field", hidden: true },
-    h("label", { for: "open-pin" }, "PIN"),
+    h("label", { for: "open-pin" }, "PIN or password"),
     pin,
-    h("p", { class: "hint" }, "Enter the PIN for this number. Forgot it? Ask the Founder's office to reset it."),
+    h("p", { class: "hint" }, "Enter the PIN or password for this number. Forgot it? Ask the Founder's office to reset it."),
   );
   // A card without a PIN yet: its holder chooses one here.
   const newPin = h("input", { id: "open-new-pin", type: "password", autocomplete: "new-password", maxlength: 128, "aria-describedby": "open-new-pin-hint" });
@@ -400,8 +400,8 @@ function renderHome(prefill = "", problem = ""): void {
   const newPinRow = h(
     "div",
     { hidden: true },
-    h("div", { class: "field" }, h("label", { for: "open-new-pin" }, "Choose a PIN"), newPin, h("p", { class: "hint", id: "open-new-pin-hint" }, NEW_PIN_HINT)),
-    h("div", { class: "field" }, h("label", { for: "open-new-pin-again" }, "PIN again"), newPinAgain),
+    h("div", { class: "field" }, h("label", { for: "open-new-pin" }, "Choose a PIN or password"), newPin, h("p", { class: "hint", id: "open-new-pin-hint" }, NEW_PIN_HINT)),
+    h("div", { class: "field" }, h("label", { for: "open-new-pin-again" }, "Enter it again"), newPinAgain),
   );
   // A different number than the one the PIN was asked for hides the PIN field again.
   let pinFor = "";
@@ -453,7 +453,7 @@ function renderHome(prefill = "", problem = ""): void {
           pinFor = digits;
           newPinRow.hidden = true;
           pinRow.hidden = false;
-          setStatus(status, "Enter the PIN.");
+          setStatus(status, "Enter your PIN or password.");
           pin.focus();
           return;
         }
@@ -734,13 +734,13 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
       { class: "field" },
       h("label", { for: "f-code" }, "Member number (13 digits)"),
       h("div", { class: "row" }, code, gen),
-      h("p", { class: "hint", id: "code-hint" }, "This is the barcode. You'll use it with your PIN to open the card."),
+      h("p", { class: "hint", id: "code-hint" }, "This is the barcode. You'll use it with your PIN or password to open the card."),
       codeErr,
     ),
     ...(opts.mode === "public"
       ? [
-          field("pin", "Choose a PIN", pin, NEW_PIN_HINT),
-          h("div", { class: "field" }, h("label", { for: "f-pin-again" }, "PIN again"), pinAgain),
+          field("pin", "Choose a PIN or password", pin, NEW_PIN_HINT),
+          h("div", { class: "field" }, h("label", { for: "f-pin-again" }, "Enter it again"), pinAgain),
         ]
       : []),
     h("div", { class: "actions" }, save, cancel),
@@ -860,7 +860,7 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
       : card.status === "rejected"
         ? "This card wasn't approved. Ask the Founder's office."
         : "";
-  const savedText = justSaved ? `Card saved. Write down your member number, ${card.code}, and remember your PIN: you'll need both to open the card again.` : "";
+  const savedText = justSaved ? `Card saved. Write down your member number, ${card.code}, and remember your PIN or password: you'll need both to open the card again.` : "";
   const notice =
     savedText || statusText
       ? h("p", { class: `notice${card.status === "rejected" ? " notice-error" : ""}`, id: "saved-note" }, [savedText, statusText].filter(Boolean).join(" "))
@@ -903,8 +903,8 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
             h("dt", {}, "Expires"),
             h("dd", {}, formatYmd(exp)),
           ),
-          h("p", { class: "hint" }, "To change anything on this card, ask the Founder's office. Keep your PIN private."),
-          changePinPanel({ summary: "Change your PIN", min: 8, hint: NEW_PIN_HINT, change: api.changeMyPin }),
+          h("p", { class: "hint" }, "To change anything on this card, ask the Founder's office. Keep your PIN or password private."),
+          changePinPanel({ summary: "Set a password or change your PIN", min: 8, hint: NEW_PIN_HINT, change: api.changeMyPin }),
         ),
       ),
     ),
@@ -1354,8 +1354,8 @@ async function renderMaster(message = ""): Promise<void> {
 const NEW_PIN_HINT = "At least 8 characters. Letters, numbers and dashes are all fine.";
 
 function newPinProblem(pin: string, again: string): string {
-  if (pin.length < 8) return "The PIN needs at least 8 characters.";
-  return pin === again ? "" : "The two PINs don't match.";
+  if (pin.length < 8) return "Use at least 8 characters.";
+  return pin === again ? "" : "The two don't match.";
 }
 
 function changePinPanel(o: { summary: string; min: number; hint: string; change: (current: string, next: string) => Promise<{ token: string }> }): HTMLElement {
@@ -1363,21 +1363,21 @@ function changePinPanel(o: { summary: string; min: number; hint: string; change:
   const current = h("input", { id: "pin-current", type: "password", autocomplete: "current-password", maxlength: 128, required: true });
   const next = h("input", { id: "pin-next", type: "password", autocomplete: "new-password", minlength: o.min, maxlength: 128, required: true, "aria-describedby": "pin-next-hint" });
   const again = h("input", { id: "pin-again", type: "password", autocomplete: "new-password", maxlength: 128, required: true });
-  const submit = h("button", { type: "submit", class: "btn primary" }, "Change PIN");
+  const submit = h("button", { type: "submit", class: "btn primary" }, "Save");
   const form = h(
     "form",
     { novalidate: true },
-    h("div", { class: "field" }, h("label", { for: "pin-current" }, "Current PIN"), current),
-    h("div", { class: "field" }, h("label", { for: "pin-next" }, "New PIN"), next, h("p", { class: "hint", id: "pin-next-hint" }, o.hint)),
-    h("div", { class: "field" }, h("label", { for: "pin-again" }, "New PIN again"), again),
+    h("div", { class: "field" }, h("label", { for: "pin-current" }, "Current PIN or password"), current),
+    h("div", { class: "field" }, h("label", { for: "pin-next" }, "New PIN or password"), next, h("p", { class: "hint", id: "pin-next-hint" }, o.hint)),
+    h("div", { class: "field" }, h("label", { for: "pin-again" }, "Enter it again"), again),
     h("div", { class: "actions" }, submit),
     status,
   );
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
     void busy(submit, async () => {
-      if (next.value.length < o.min) return setStatus(status, `The new PIN needs at least ${o.min} characters.`, "error");
-      if (next.value !== again.value) return setStatus(status, "The two new PINs don't match.", "error");
+      if (next.value.length < o.min) return setStatus(status, `Use at least ${o.min} characters.`, "error");
+      if (next.value !== again.value) return setStatus(status, "The two don't match.", "error");
       const epoch = sessionEpoch;
       try {
         const { token } = await o.change(current.value, next.value);
@@ -1385,10 +1385,10 @@ function changePinPanel(o: { summary: string; min: number; hint: string; change:
         if (epoch !== sessionEpoch) return;
         setToken(token);
         form.reset();
-        setStatus(status, "PIN changed. Use the new PIN next time.");
+        setStatus(status, "Saved. Use the new one next time.");
       } catch (e) {
         if (epoch !== sessionEpoch) return;
-        setStatus(status, e instanceof Error ? e.message : "Couldn't change the PIN.", "error");
+        setStatus(status, e instanceof Error ? e.message : "Couldn't save it.", "error");
         if (e instanceof ApiError && e.status === 401 && !(e.fields as Record<string, string>).current) signOutSoon(epoch);
       }
     });
