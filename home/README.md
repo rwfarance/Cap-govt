@@ -2,7 +2,7 @@
 
 The portal members sign in to. A Cloudflare Worker with its own D1 database (`cap-home`) that also reads the Cards database.
 
-Everyone signs in here once, with their CAP code and PIN. Other CAP sites send people to Home, which sends them back with a pass.
+Everyone signs in here once, with their CAP code and their PIN or password. A card has one such secret: setting a password on Home (`POST /api/password`, saved by Cards) replaces the PIN, and keeps `pin_epoch`. Other CAP sites send people to Home, which sends them back with a pass.
 
 - `src/worker.js`: the server, and the `Sso` entrypoint other CAP Workers use through a service binding. It isn't reachable from the web.
 - `src/app.js`, `src/app.css`: the page. Recovered from the live site after the original source was lost, so most names in them are still minified.

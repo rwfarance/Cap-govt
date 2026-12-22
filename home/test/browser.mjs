@@ -29,7 +29,7 @@ const ok = (name) => console.log(`PASS  ${name}`);
 const signInOnHome = async (p, code, pin) => {
   await p.getByLabel("13-digit code").fill(code);
   await p.getByRole("button", { name: "Continue" }).click();
-  await p.getByLabel("PIN", { exact: true }).fill(pin);
+  await p.getByLabel("PIN or password", { exact: true }).fill(pin);
   await p.getByRole("button", { name: "Sign in", exact: true }).click();
 };
 let failed = false;
@@ -44,9 +44,9 @@ try {
   await p.getByRole("button", { name: "Sign in with CAP" }).click();
   await p.getByText("Sign in to continue to CAP Cards.").waitFor();
   await signInOnHome(p, code, "wrong-pin-00");
-  await p.locator("#pin-err").getByText("That PIN isn't right.").waitFor();
+  await p.locator("#pin-err").getByText("That PIN or password isn't right.").waitFor();
   if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/home-pin.png` });
-  await p.getByLabel("PIN", { exact: true }).fill("shared-pin-1");
+  await p.getByLabel("PIN or password", { exact: true }).fill("shared-pin-1");
   await p.getByRole("button", { name: "Sign in", exact: true }).click();
   await p.getByRole("heading", { name: "Shared Person's card" }).waitFor();
   assert.equal(p.url(), `${CARDS}/`);
@@ -56,6 +56,22 @@ try {
   await p.getByRole("heading", { name: /Shared\.$/ }).waitFor();
   ok("Home is signed in too");
   if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/home-member.png`, fullPage: true });
+
+  await p.getByText("Set a password", { exact: true }).click();
+  await p.getByLabel("Current PIN or password").fill("shared-pin-1");
+  await p.getByLabel("New password", { exact: true }).fill("password1");
+  await p.getByLabel("New password again").fill("password1");
+  await p.getByRole("button", { name: "Save password" }).click();
+  await p.locator("#pw-next-err").getByText("too easy to guess").waitFor();
+  await p.getByLabel("New password", { exact: true }).fill("three quiet green boats");
+  await p.getByLabel("New password again").fill("three quiet green boats");
+  if (process.env.SHOTS) await p.locator("details.password").screenshot({ path: `${process.env.SHOTS}/home-password.png` });
+  await p.getByRole("button", { name: "Save password" }).click();
+  await p.getByText("Saved. Use it from now on").waitFor();
+  await p.reload();
+  await p.getByRole("heading", { name: /Shared\.$/ }).waitFor();
+  if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/home-member.png`, fullPage: true });
+  ok("a member swaps the PIN for a password on Home and stays signed in");
 
   const fresh = await p.context().newPage(); // a new tab has no Cards sign-in of its own
   await fresh.goto(HOME);
@@ -68,6 +84,11 @@ try {
   await fresh.waitForTimeout(300);
   await p.goto(HOME);
   await p.getByRole("heading", { name: "Sign in" }).waitFor();
+  await signInOnHome(p, code, "three quiet green boats");
+  await p.getByRole("heading", { name: /Shared\.$/ }).waitFor();
+  await p.getByRole("button", { name: "Sign out" }).click();
+  await p.getByRole("heading", { name: "Sign in" }).waitFor();
+  ok("the password signs in on Home");
   await p.goto(CARDS);
   await p.getByRole("button", { name: "Sign in with CAP" }).waitFor();
   ok("signing out on Cards signs you out of Home and the other tab");

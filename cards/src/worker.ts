@@ -352,20 +352,24 @@ async function firstPin(env: Env, id: string, pin: string): Promise<string | nul
 /** Checks a member's PIN. The try is counted against the card first, so parallel guesses can't slip past. */
 async function checkMemberPin(env: Env, id: string, pin: string, hash: string, field = "pin"): Promise<void> {
   const attempt = await recordTry(env, "pin_fails", id, LIMITS.failWindowMs, LIMITS.maxPinFails);
-  if (!attempt) throw new HttpError(429, "Too many wrong PINs for this card. Please wait 15 minutes and try again.");
-  if (!(await checkPin(pin, hash))) throw new HttpError(401, "That PIN isn't right.", { fields: { [field]: "That PIN isn't right." } });
+  if (!attempt) throw new HttpError(429, "Too many wrong tries for this card. Please wait 15 minutes and try again.");
+  if (!(await checkPin(pin, hash))) throw new HttpError(401, "That PIN or password isn't right.", { fields: { [field]: "That PIN or password isn't right." } });
   await attempt.release();
 }
 
+/** The passwords tried first by anyone guessing. */
+const COMMON = /^(pass-?word|passw0rd|qwerty(uiop)?|letmein|iloveyou|welcome|abcd*|admin)[\d!.]*$/i;
+
+/** A member's secret is one string of 8 to 128 characters: a PIN or a password, as they like. */
 function checkNewPin(v: unknown, code: string, field: string): string {
   const pin = typeof v === "string" ? v : "";
   const problem =
     pin.length < MEMBER_PIN_MIN_LENGTH || pin.length > PIN_MAX_LENGTH
-      ? `Choose a PIN of ${MEMBER_PIN_MIN_LENGTH} to ${PIN_MAX_LENGTH} characters.`
+      ? `Choose a PIN or password of ${MEMBER_PIN_MIN_LENGTH} to ${PIN_MAX_LENGTH} characters.`
       : digitsOnly(pin) && code.includes(digitsOnly(pin))
-        ? "Choose a PIN that isn't part of your member number."
-        : /^(.)\1*$/.test(pin) || "01234567890123456789".includes(pin) || "98765432109876543210".includes(pin)
-          ? "That PIN is too easy to guess. Choose another."
+        ? "Choose one that isn't part of your member number."
+        : /^(.)\1*$/.test(pin) || "01234567890123456789".includes(pin) || "98765432109876543210".includes(pin) || COMMON.test(pin)
+          ? "That is too easy to guess. Choose another."
           : "";
   if (problem) throw new HttpError(400, problem, { fields: { [field]: problem } });
   return pin;
@@ -376,7 +380,7 @@ async function changeMyPin(env: Env, key: string, s: Who, input: Record<string, 
   const card = await sessionCard(env, s);
   const next = checkNewPin(input.next, card.code, "next");
   const current = typeof input.current === "string" ? input.current : "";
-  if (next === current) throw new HttpError(400, "Choose a PIN that isn't your current one.", { fields: { next: "Choose a different PIN." } });
+  if (next === current) throw new HttpError(400, "Choose one that isn't your current one.", { fields: { next: "Choose a different one." } });
   const attempt = await guardedTry(env, key);
   const { pin: stored } = await cardPin(env, card.code);
   if (!stored) throw new HttpError(401, "Your PIN was reset. Please sign in again.");

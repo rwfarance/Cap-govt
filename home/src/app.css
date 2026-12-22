@@ -4,3 +4,7 @@
 .card-canvas{display:block;width:100%;aspect-ratio:243/153}
 /* No padding on the dialog's own box: a click that lands on it is a click on the backdrop. */
 .card-dialog{width:min(94vw,760px,calc((100vh - 190px)*243/153));min-width:min(94vw,300px);padding:0;border:0;background:none;color:inherit;overflow:visible}.card-dialog::backdrop{background:rgb(6 14 34 / .84)}.card-dialog h2{color:#fff;margin-bottom:12px;overflow-wrap:anywhere}.card-dialog .btn{margin-top:16px}.card-dialog .status.error{color:#ffc9c3}
+
+.password { margin-top: 20px; }
+.password summary { cursor: pointer; font-weight: 600; padding: 10px 0; }
+.password form { display: grid; gap: 14px; max-width: 420px; margin-top: 12px; }
