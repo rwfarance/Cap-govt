@@ -4,25 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Capital Government Records</title>
-<meta name="claude:search" content="A records office for a small government's official documents: acts, agreements, charters, authorizations and laws. People file executed PDFs, draft new instruments in a fixed house format with a live paper preview, store drafts as A4 PDFs, seal finished records with a fingerprint, give each official a personal sign-in code with permissions set by the Founders, log notarizations in a notary book and amend sealed records with a recorded authorization. Deep blue desk with white paper documents, serif type and red seals, like a document registry, archive or digital filing cabinet.">
+<meta name="claude:search" content="A records office for a small government's official documents: acts, agreements, charters, authorizations and laws. People file executed PDFs, draft new instruments in a fixed house format with a live paper preview, store drafts as A4 PDFs, seal finished records with a fingerprint, give each official a personal sign-in code with permissions set by the Founders, log notarizations in a notary book and amend sealed records with a recorded authorization. Cream page with a navy and gold header, white paper documents, serif type and red seals, like a document registry, archive or digital filing cabinet.">
+<meta name="theme-color" content="#102a5c">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Ccircle cx=%2232%22 cy=%2232%22 r=%2231%22 fill=%22%23102a5c%22/%3E%3Ccircle cx=%2232%22 cy=%2232%22 r=%2227%22 fill=%22none%22 stroke=%22%23d6aa3a%22 stroke-width=%222.4%22/%3E%3Ccircle cx=%2232%22 cy=%2232%22 r=%2221.5%22 fill=%22none%22 stroke=%22%23d6aa3a%22 stroke-width=%221%22 stroke-dasharray=%221.6 2.4%22/%3E%3Cpolygon fill=%22%23d6aa3a%22 points=%2232.00,19.00 35.00,27.87 44.36,27.98 36.85,33.58 39.64,42.52 32.00,37.10 24.36,42.52 27.15,33.58 19.64,27.98 29.00,27.87%22/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Arimo:wght@400;600;700&family=Tinos:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
 <style>
+/* The shared CAP look. The colors are the same as in ../../home/src/app.css; change them together. */
 :root{color-scheme:light dark;
---g:light-dark(#1d4593,#0b1834);--g2:light-dark(#163876,#081229);
---panel:light-dark(#fff,#12224a);--ink:light-dark(#131a2a,#e6ebf5);--mute:light-dark(#566079,#a6b1c9);
---line:light-dark(#d6dbe6,#2b3d6b);--soft:light-dark(#f1f4f9,#0e1c3f);
---pri:light-dark(#1d4593,#4a86e8);--red:#cf2a30;--focus:light-dark(#0b57d0,#ffd84d)}
+--bg:light-dark(#f4f1e8,#0a1430);--navy:#102a5c;--gold:#d6aa3a;--gold-ink:light-dark(#85600d,#e8c46c);
+--panel:light-dark(#fff,#12224a);--ink:light-dark(#17203a,#e7ecf6);--mute:light-dark(#586178,#a9b4cb);
+--line:light-dark(#ddd6c5,#2b3d6b);--soft:light-dark(#faf8f2,#0f1d40);--field:light-dark(#857d6d,#6f82b3);
+--pri:light-dark(#1d4593,#8db0ff);--pri-ink:light-dark(#fff,#0a1430);--red:light-dark(#b3261e,#ff9a90);--focus:light-dark(#0b57d0,#ffd84d);
+--shadow:0 1px 2px light-dark(rgb(16 42 92/.06),rgb(0 0 0/.3)),0 6px 24px light-dark(rgb(16 42 92/.07),rgb(0 0 0/.25))}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html{scroll-padding-top:72px}
-body{margin:0;background:var(--g);color:#fff;font:16px/1.55 Arimo,Arial,Helvetica,sans-serif;overflow-x:clip;min-height:100vh;display:flex;flex-direction:column}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Arimo,Arial,Helvetica,sans-serif;overflow-x:clip;min-height:100vh;display:flex;flex-direction:column}
 main{flex:1}
 a{color:inherit}
-.wrap{max-width:1240px;margin:0 auto;padding:0 max(16px,4vw)}
-:focus-visible{outline:3px solid #ffd84d;outline-offset:2px}
-.panel :focus-visible,dialog :focus-visible{outline-color:var(--focus)}
+.wrap{width:100%;max-width:1180px;margin:0 auto;padding:0 max(16px,4vw)}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.mast :focus-visible{outline-color:#ffd84d}
 [hidden]{display:none!important}
 .ofgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:14px;align-items:start}
 .ofc h2{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px}
@@ -33,23 +37,23 @@ a{color:inherit}
 #cgwho{font-size:14px;opacity:.85}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 
-.mast{background:var(--g2);border-bottom:1px solid rgb(255 255 255/.12)}
+.mast{background:var(--navy);color:#fff;border-bottom:3px solid var(--gold)}
 .mast .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:10px 20px;padding-block:12px}
 .brand{display:flex;align-items:center;gap:12px;text-decoration:none;margin-right:auto}
-.brand svg{width:46px;height:46px;flex:none}
-.brand b{display:block;font:700 21px/1.1 Tinos,'Times New Roman',serif}
-.brand span{font-size:14px;opacity:.8}
+.brand svg{width:40px;height:40px;flex:none}
+.brand b{display:block;font:700 21px/1.1 Tinos,'Times New Roman',serif;letter-spacing:.01em}
+.btext{line-height:1.1}.btext span{font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:#d9c48a}
 .tabs{display:flex;gap:2px;flex-wrap:wrap}
 .tabs a{padding:0 14px;border-radius:8px;text-decoration:none;font-weight:600;font-size:15px;min-height:44px;display:inline-flex;align-items:center}
 .tabs a[aria-current=page]{background:rgb(255 255 255/.16)}
 .acts{display:flex;gap:8px;flex-wrap:wrap}
 
-button,.btn{font:600 15px/1.2 Arimo,Arial,sans-serif;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;text-align:center}
-.btn.pri,button.pri{background:var(--pri);border-color:var(--pri);color:#fff}
-.mast .btn,.mast button,.onblue button,.onblue .btn{background:transparent;color:#fff;border-color:rgb(255 255 255/.5)}
-.mast .pri,.onblue .pri{background:#fff!important;color:#163876!important;border-color:#fff!important}
+button,.btn{font:600 15px/1.2 Arimo,Arial,sans-serif;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--field);background:var(--panel);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;text-align:center}
+.btn.pri,button.pri{background:var(--pri);border-color:var(--pri);color:var(--pri-ink)}
+.mast .btn,.mast button{background:transparent;color:#fff;border-color:rgb(255 255 255/.5)}
+.mast .pri{background:#fff;color:var(--navy);border-color:#fff}
 button:disabled{opacity:.5;cursor:not-allowed}
-input,select,textarea{font:16px/1.4 Arimo,Arial,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-height:44px;width:100%}
+input,select,textarea{font:16px/1.4 Arimo,Arial,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--field);border-radius:8px;padding:10px 12px;min-height:44px;width:100%}
 textarea{resize:vertical}
 textarea.body{font-size:15px;line-height:1.5}
 label{display:block;font-weight:600;font-size:14px;margin:14px 0 6px}
@@ -64,58 +68,57 @@ legend{font-weight:600;font-size:14px;padding:0 6px}
 .mute{color:var(--mute)}
 
 .head{padding-block:clamp(24px,4vw,44px) 10px}
-h1{font:400 clamp(32px,5vw,48px)/1.05 Tinos,'Times New Roman',serif;margin:0 0 10px}
-.lede{margin:0;opacity:.88;max-width:70ch}
-.back{display:inline-flex;align-items:center;min-height:44px;font-weight:600;text-decoration:none;opacity:.9;margin-bottom:4px}
+h1{font:700 clamp(30px,4.2vw,44px)/1.2 Tinos,'Times New Roman',serif;margin:0 0 10px}
+.lede{margin:0;color:var(--mute);max-width:70ch}
+.back{display:inline-flex;align-items:center;min-height:44px;font-weight:600;text-decoration:none;color:var(--pri);margin-bottom:4px}
 .back:hover{text-decoration:underline}
 .tools{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px;align-items:center}
 .tools input{flex:1 1 260px;width:auto}
 .tools select{flex:0 1 210px;width:auto}
 .chips{display:flex;gap:6px;flex-wrap:wrap}
-.chip{background:transparent!important;color:#fff!important;border-color:rgb(255 255 255/.45)!important}
-.chip[aria-pressed=true]{background:#fff!important;color:#163876!important}
+.chip[aria-pressed=true]{background:var(--pri);border-color:var(--pri);color:var(--pri-ink)}
 
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,200px),1fr));gap:26px 22px;padding-block:22px 64px}
 .cardw{position:relative}
 .pick{position:absolute;left:0;top:0;z-index:1;width:48px;height:48px;display:grid;place-items:center;margin:0;cursor:pointer}
-.pick input{width:24px;height:24px;min-height:0;padding:0;margin:0;cursor:pointer;accent-color:#2f6bd8;box-shadow:0 0 0 2px #fff,0 1px 6px rgb(0 0 0/.5);border-radius:3px}
+.pick input{color-scheme:light;width:24px;height:24px;min-height:0;padding:0;margin:0;cursor:pointer;accent-color:#2f6bd8;box-shadow:0 0 0 2px #fff,0 1px 6px rgb(0 0 0/.5);border-radius:3px}
 .selbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px}
 .selbar[hidden]{display:none}
 .folders{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:10px;list-style:none;margin:0;padding:22px 0 0}
 .folders:empty{display:none}
-.folders a{display:flex;align-items:center;gap:12px;min-height:60px;padding:8px 14px;border-radius:10px;background:rgb(255 255 255/.13);color:#fff;text-decoration:none}
-.folders a:hover{background:rgb(255 255 255/.22)}
-.folders svg{flex:none;width:30px;height:30px;color:#ffd479}
+.folders a{display:flex;align-items:center;gap:12px;min-height:60px;padding:8px 14px;border-radius:10px;background:var(--panel);border:1px solid var(--line);color:var(--ink);text-decoration:none}
+.folders a:hover{border-color:var(--pri);box-shadow:var(--shadow)}
+.folders svg{flex:none;width:30px;height:30px;color:var(--gold-ink)}
 .folders b{display:block;font-weight:600;line-height:1.25;overflow-wrap:anywhere}
-.folders span span{display:block;font-size:14px;opacity:.85}
+.folders span span{display:block;font-size:14px;color:var(--mute)}
 #printout{display:none}
-.card{display:flex;flex-direction:column;text-decoration:none;color:#fff}
-.thumb{position:relative;aspect-ratio:1/1.13;background:light-dark(#fff,#eceae4);border-radius:3px;overflow:hidden;box-shadow:0 1px 0 rgb(0 0 0/.25),0 16px 30px -14px rgb(0 0 0/.6);transition:transform .15s}
+.card{display:flex;flex-direction:column;text-decoration:none;color:var(--ink)}
+.thumb{position:relative;aspect-ratio:1/1.13;background:light-dark(#fff,#eceae4);border-radius:3px;overflow:hidden;box-shadow:0 0 0 1px var(--line),var(--shadow);transition:transform .15s}
 .card:hover .thumb,.card:focus-visible .thumb{transform:translateY(-3px)}
 .thumb img{width:100%;height:100%;object-fit:cover;object-position:top;display:block}
 .mini{position:absolute;inset:0;pointer-events:none}
 .mini .paper{width:794px;max-width:none;transform:scale(var(--k,.25));transform-origin:0 0;margin:0;box-shadow:none;padding:96px}
 .cover{padding:18% 10%;text-align:center;font:15px/1.3 Tinos,serif;color:#111}
-.stamp{position:absolute;right:10px;bottom:12px;font:700 13px/1 Arimo,Arial,sans-serif;color:var(--red);border:2px solid currentColor;border-radius:4px;padding:6px 8px;transform:rotate(-7deg);background:rgb(255 255 255/.9)}
+.stamp{position:absolute;right:10px;bottom:12px;font:700 13px/1 Arimo,Arial,sans-serif;color:#cf2a30;border:2px solid currentColor;border-radius:4px;padding:6px 8px;transform:rotate(-7deg);background:rgb(255 255 255/.9)}
 .stamp.draft{color:#4b5568}.stamp.amending{color:#a3470a}.stamp.template{color:#2f6bd8}
 .nseal{position:absolute;left:8px;bottom:8px;width:46px;height:46px;color:#1b2a4a;opacity:.85}
 .nseal svg{width:100%;height:100%}
 .meta{padding-top:12px}
 .num{font:700 16px/1.25 Tinos,'Times New Roman',serif;display:block}
 .ttl{display:block;font-size:16px;font-weight:600;line-height:1.3;margin-top:3px}
-.sub{display:block;font-size:14px;opacity:.78;margin-top:4px}
+.sub{display:block;font-size:14px;color:var(--mute);margin-top:4px}
 .empty{padding:40px 0 80px;max-width:60ch}
-.empty h2{font:400 32px/1.1 Tinos,serif;margin:0 0 10px}
+.empty h2{font:700 24px/1.2 Tinos,serif;margin:0 0 10px}
 
 .dv{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:28px;align-items:start;padding-block:10px 64px}
 .pages{display:grid;gap:22px;justify-items:center}
-.pages .pg{width:100%;max-width:794px;height:auto;display:block;background:#fff;box-shadow:0 1px 0 rgb(0 0 0/.25),0 18px 40px -16px rgb(0 0 0/.6);border-radius:2px}
-.a4pg{width:100%;max-width:794px;aspect-ratio:210/297;background:#fff;box-shadow:0 1px 0 rgb(0 0 0/.25),0 18px 40px -16px rgb(0 0 0/.6);border-radius:2px;overflow:hidden}
+.pages .pg{width:100%;max-width:794px;height:auto;display:block;background:#fff;box-shadow:0 0 0 1px rgb(16 42 92/.1),0 14px 34px -18px rgb(16 42 92/.45);border-radius:2px}
+.a4pg{width:100%;max-width:794px;aspect-ratio:210/297;background:#fff;box-shadow:0 0 0 1px rgb(16 42 92/.1),0 14px 34px -18px rgb(16 42 92/.45);border-radius:2px;overflow:hidden}
 .pages .a4pg .pg{width:100%;height:100%;max-width:none;box-shadow:none;border-radius:0}
-.a4note{max-width:794px;margin:0 auto;color:var(--mute,#666);font-size:14px}
+.a4note{max-width:794px;margin:0 auto;color:var(--mute);font-size:14px}
 @media print{.pages .a4pg,.a4note{display:none!important}.pages .a4txt{position:static!important;width:auto!important;height:auto!important;overflow:visible!important;clip:auto!important}}
-.loadnote{margin:0;font-size:15px;opacity:.85}
-.panel{background:var(--panel);color:var(--ink);border-radius:10px;padding:20px 20px 22px}
+.loadnote{margin:0;font-size:15px;color:var(--mute)}
+.panel{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:20px 20px 22px}
 .panel+.panel{margin-top:14px}
 .panel h2{font:700 21px/1.2 Tinos,'Times New Roman',serif;margin:0 0 10px}
 .panel h3{font:700 18px/1.2 Tinos,serif;margin:26px 0 4px}
@@ -168,11 +171,11 @@ dialog p{margin:0 0 8px}
 .tpls button{flex-direction:column;align-items:flex-start;text-align:left;padding:12px 14px;gap:3px;line-height:1.35}
 .tpls button span{font-weight:400;font-size:14px;color:var(--mute)}
 
-.foot{background:var(--g2);font-size:14px;padding-block:18px;opacity:.95}
-.foot p{margin:0;opacity:.8}
+.foot{border-top:1px solid var(--line);color:var(--mute);font-size:14px;padding-block:18px}
+.foot p{margin:0}
 @media(max-width:600px){
 .mast .wrap{gap:6px 10px;padding-block:8px 10px}
-.brand svg{width:38px;height:38px}.brand b{font-size:18px}.brand span{font-size:13px}
+.brand svg{width:38px;height:38px}.brand b{font-size:18px}
 .tabs{width:100%}.tabs a{padding:0 10px}
 .acts{width:100%}.acts button{flex:1}
 .head{padding-top:18px}
@@ -186,7 +189,7 @@ dialog p{margin:0 0 8px}
 @media print{body.pset{overflow:visible}body.pset>*{display:none!important}body.pset>#printout{display:block!important}#printout section+section{break-before:page}.scan{page:scan}.pimg{display:block;width:100%;aspect-ratio:210/296.5;object-fit:contain;break-inside:avoid}.pimg+.pimg{break-before:page}}
 </style>
 <style id="paper-css">
-.paper{--paper:light-dark(#fff,#eceae4);background:var(--paper);color:#111;font:16px/1.42 Tinos,'Times New Roman',Times,serif;width:100%;max-width:794px;min-height:min(1123px,141.4vw);margin:0 auto;padding:clamp(28px,12%,96px) clamp(20px,12%,96px) clamp(36px,12%,96px);box-shadow:0 1px 0 rgb(0 0 0/.25),0 18px 40px -16px rgb(0 0 0/.6);border-radius:2px;text-align:left}
+.paper{--paper:light-dark(#fff,#eceae4);background:var(--paper);color:#111;font:16px/1.42 Tinos,'Times New Roman',Times,serif;width:100%;max-width:794px;min-height:min(1123px,141.4vw);margin:0 auto;padding:clamp(28px,12%,96px) clamp(20px,12%,96px) clamp(36px,12%,96px);box-shadow:0 0 0 1px rgb(16 42 92/.1),0 14px 34px -18px rgb(16 42 92/.45);border-radius:2px;text-align:left}
 .paper p{margin:0}
 .paper .hd,.paper .hd2{text-align:center;font-size:1.45em;line-height:1.3}
 .paper .hd{margin-bottom:.85em}
@@ -219,9 +222,9 @@ dialog p{margin:0 0 8px}
 <body>
 <header class="mast">
   <div class="wrap">
-    <a class="brand" href="#registry" aria-label="Capital Government records, home">
-      <svg viewBox="0 0 120 120" aria-hidden="true" style="color:#fff"><defs><path id="bring" d="M60 60m-45 0a45 45 0 1 1 90 0a45 45 0 1 1-90 0"/></defs><circle cx="60" cy="60" r="57" fill="none" stroke="currentColor" stroke-width="3"/><circle cx="60" cy="60" r="35" fill="none" stroke="currentColor" stroke-width="1.5"/><text fill="currentColor" font-family="Tinos,Times New Roman,serif" font-size="10.5" font-weight="700" letter-spacing=".3"><textPath href="#bring">CAPITAL GOVERNMENT · RECORDS OFFICE ·</textPath></text><text x="60" y="68" text-anchor="middle" fill="currentColor" font-family="Tinos,Times New Roman,serif" font-size="26" font-weight="700">CG</text></svg>
-      <span><b>CAPITAL GOVERNMENT</b><span>Records Office</span></span>
+    <a class="brand" href="#registry" aria-label="Cap Government Records Office, registry">
+      <svg class="seal" aria-hidden="true" viewBox="0 0 64 64"><circle cx="32" cy="32" r="31" fill="#0b1f47"/><circle cx="32" cy="32" r="27" fill="none" stroke="#d6aa3a" stroke-width="2.4"/><circle cx="32" cy="32" r="21.5" fill="none" stroke="#d6aa3a" stroke-width="1" stroke-dasharray="1.6 2.4"/><polygon fill="#d6aa3a" points="32.00,19.00 35.00,27.87 44.36,27.98 36.85,33.58 39.64,42.52 32.00,37.10 24.36,42.52 27.15,33.58 19.64,27.98 29.00,27.87"/></svg>
+      <span class="btext"><b>Cap Government</b> <span>Records Office</span></span>
     </a>
     <nav class="tabs" aria-label="Sections">
       <a href="https://home.capgov.workers.dev/">Home</a>
@@ -842,12 +845,12 @@ const deadView=()=>`<div class="wrap empty"><h2>The records can't be opened here
 /* registry */
 function mountRegistry(){
   app.innerHTML=`<div class="wrap"><div class="head">${cur.f?'<a class="back" href="#registry">← All records</a>':''}<h1 id="regh">Official records</h1><p class="lede" id="rcount">The acts, agreements, charters and authorizations of the Capital Government.</p>
-<div class="tools onblue"><label class="sr" for="q">Search records</label><input id="q" type="search" placeholder="Search by number, name, party or text" value="${esc(filt.q)}">
+<div class="tools"><label class="sr" for="q">Search records</label><input id="q" type="search" placeholder="Search by number, name, party or text" value="${esc(filt.q)}">
 <label class="sr" for="fkind">Kind</label><select id="fkind"><option value="">All kinds</option>${KINDS.map(k=>`<option${filt.k===k?' selected':''}>${k}</option>`).join('')}</select>
 <div class="chips" role="group" aria-label="Status">${[['all','All'],['sealed','Sealed'],['draft','Drafts'],['notarized','Notarized'],['template','Templates']].map(([k,l])=>`<button type="button" class="chip" data-st="${k}" aria-pressed="${filt.s===k}">${l}</button>`).join('')}</div></div>
-<div class="selbar onblue" role="group" aria-label="Print records"><button type="button" class="chip" data-sel="all">Select all shown</button><button type="button" class="chip" data-sel="none">Clear selection</button><button type="button" class="pri" data-sel="print">Print selected</button><button type="button" data-sel="move" hidden>Move to folder</button><span id="selmsg" role="status"></span></div>
-<div class="selbar onblue" id="regbar" hidden><button type="button" id="regmake"></button><span id="regmsg" role="status"></span></div></div>
-<div class="selbar onblue" id="fobar" hidden><button type="button" data-fo="rename">Rename folder</button><button type="button" data-fo="remove">Delete folder</button></div>
+<div class="selbar" role="group" aria-label="Print records"><button type="button" class="chip" data-sel="all">Select all shown</button><button type="button" class="chip" data-sel="none">Clear selection</button><button type="button" class="pri" data-sel="print">Print selected</button><button type="button" data-sel="move" hidden>Move to folder</button><span id="selmsg" role="status"></span></div>
+<div class="selbar" id="regbar" hidden><button type="button" id="regmake"></button><span id="regmsg" role="status"></span></div></div>
+<div class="selbar" id="fobar" hidden><button type="button" data-fo="rename">Rename folder</button><button type="button" data-fo="remove">Delete folder</button></div>
 <ul id="folders" class="folders" aria-label="Folders"></ul>
 <div id="grid" class="grid"></div></div>`;
   $('#fobar').addEventListener('click',e=>{const k=e.target.closest('[data-fo]')?.dataset.fo,id=inFolder();if(k&&id)(k==='rename'?openRename:openRmFolder)(id)});
@@ -936,8 +939,8 @@ function updRegistry(){
     $('#folders').innerHTML=fid||filtering()?'':[...S.folders].map(([id,name])=>`<li><a href="#folder-${esc(id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 5.5A1.5 1.5 0 0 1 4.5 4h4.6a1.5 1.5 0 0 1 1.1.5L11.8 6.2h7.7A1.5 1.5 0 0 1 21 7.7v10.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></svg><span><b>${esc(name)}</b><span>${nFiles(n[id]||0)}</span></span></a></li>`).join('')}
   const sealed=all.filter(d=>d.status==='sealed').length,nz=all.filter(d=>d.notary?.name).length,dr=all.filter(d=>d.status==='draft'||d.status==='amending').length;
   $('#rcount').textContent=all.length?`${all.length} record${all.length===1?'':'s'} · ${sealed} sealed · ${nz} notarized${dr?` · ${dr} in draft`:''}`:fid?'':'The acts, agreements, charters and authorizations of the Capital Government.';
-  if(fid&&!all.length){g.innerHTML=!S.foldOk?'':S.folders.has(fid)?`<div class="empty" style="grid-column:1/-1"><h2>This folder is empty</h2>${canFold()?`<p>Make a file here, or go to <a href="#registry" style="color:inherit">All records</a>, tick the files you want and press Move to folder.</p>${can('draft')?'<div class="row onblue"><button type="button" class="pri" data-go="new">Create a file</button></div>':''}`:''}</div>`:'<p class="loadnote" style="grid-column:1/-1">It was deleted, or nothing in it is open to the public.</p>';return}
-  if(!all.length){g.innerHTML=`<div class="empty" style="grid-column:1/-1"><h2>No records yet</h2><p>${can('draft')||can('file')?'Draft a new document in the house format, or file an executed PDF.':'Nothing has been filed yet.'}</p>${can('draft')||can('file')?`<div class="row onblue">${can('draft')?'<button type="button" class="pri" data-go="new">Create a file</button>':''}${can('file')&&S.assets?'<button type="button" data-go="file">File a PDF</button>':''}</div>`:''}</div>`;return}
+  if(fid&&!all.length){g.innerHTML=!S.foldOk?'':S.folders.has(fid)?`<div class="empty" style="grid-column:1/-1"><h2>This folder is empty</h2>${canFold()?`<p>Make a file here, or go to <a href="#registry" style="color:inherit">All records</a>, tick the files you want and press Move to folder.</p>${can('draft')?'<div class="row"><button type="button" class="pri" data-go="new">Create a file</button></div>':''}`:''}</div>`:'<p class="loadnote" style="grid-column:1/-1">It was deleted, or nothing in it is open to the public.</p>';return}
+  if(!all.length){g.innerHTML=`<div class="empty" style="grid-column:1/-1"><h2>No records yet</h2><p>${can('draft')||can('file')?'Draft a new document in the house format, or file an executed PDF.':'Nothing has been filed yet.'}</p>${can('draft')||can('file')?`<div class="row">${can('draft')?'<button type="button" class="pri" data-go="new">Create a file</button>':''}${can('file')&&S.assets?'<button type="button" data-go="file">File a PDF</button>':''}</div>`:''}</div>`;return}
   g.innerHTML=list.length?list.map(card).join(''):!fid&&!filtering()?'<p class="loadnote" style="grid-column:1/-1">Every file is in a folder.</p>':`<p class="loadnote" style="grid-column:1/-1">No records match. <button type="button" class="chip" data-go="clear">Clear the filters</button></p>`;
   const t=$('.thumb',g);if(t)g.style.setProperty('--k',(t.clientWidth/794).toFixed(4));
 }
@@ -1113,7 +1116,7 @@ function mountEdit(){
     if(!d){location.replace('#'+id);return}   // the record page says so, and shows anything typed for it here
     if(err||!can(edPerm(d))||!(d.status==='draft'||d.status==='amending')){
       if(!err)S.locks.release(id).catch(()=>{});
-      if(err&&can(edPerm(d))&&(d.status==='draft'||d.status==='amending')){app.innerHTML=`<div class="wrap"><div class="head"><a class="back" href="#${esc(id)}">← Back to the record</a><h1>${esc(dispName(d))}</h1><p class="lede">${esc(err)}</p><div class="row onblue"><button type="button" class="pri" id="edretry">Try again</button></div></div></div>`;$('#edretry').addEventListener('click',()=>mountEdit());return}
+      if(err&&can(edPerm(d))&&(d.status==='draft'||d.status==='amending')){app.innerHTML=`<div class="wrap"><div class="head"><a class="back" href="#${esc(id)}">← Back to the record</a><h1>${esc(dispName(d))}</h1><p class="lede">${esc(err)}</p><div class="row"><button type="button" class="pri" id="edretry">Try again</button></div></div></div>`;$('#edretry').addEventListener('click',()=>mountEdit());return}
       location.replace('#'+id);return}
     openEditor(d);
   })();
@@ -1286,7 +1289,7 @@ ${can('notarize')?`<h2 style="margin-top:26px">Add an entry</h2><form id="nbf" c
 }
 function updNotary(){
   const t=$('#nbt');if(!t)return;const u=safeUrl(S.off.nbLink);
-  $('#nblink').innerHTML=u?`<a class="btn" style="background:transparent;color:#fff;border-color:rgb(255 255 255/.5)" href="${esc(u)}" target="_blank" rel="noopener">Original sheet in Google Drive</a>`:'';
+  $('#nblink').innerHTML=u?`<a class="btn" href="${esc(u)}" target="_blank" rel="noopener">Original sheet in Google Drive</a>`:'';
   const rows=[...S.notary].sort((a,b)=>txt(a.date).localeCompare(txt(b.date))||(+a.created||0)-(+b.created||0));
   t.innerHTML=rows.length?rows.map(r=>{const d=r.docId&&S.docs.get(r.docId)||[...S.docs.values()].find(x=>x.num&&txt(x.num).toUpperCase()===txt(r.doc).toUpperCase());
     return `<tr><td>${esc(r.notary)}</td><td>${d?`<a href="#${esc(d.id)}">${esc(r.doc)}</a>`:esc(r.doc)}</td><td>${esc(fmtDate(r.date)||r.date)}</td><td>${esc(r.note||'')}</td>${can('notarize')?`<td><button type="button" data-del="${esc(r.id)}" aria-label="Remove the line for ${esc(r.doc)}">Remove</button></td>`:''}</tr>`}).join(''):`<tr><td colspan="5" class="mute">${S.ready?'No acknowledgments recorded yet.':'Opening the book…'}</td></tr>`;

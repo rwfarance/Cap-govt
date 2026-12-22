@@ -32,10 +32,8 @@ const css = cssResult.outputFiles[0].text;
 const hash = createHash("sha256").update(js).update(css).update(readFileSync(join(root, "web/index.html"))).digest("hex").slice(0, 12);
 const html = readFileSync(join(root, "web/index.html"), "utf8").replaceAll("%%HASH%%", hash);
 
-const favicon =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#2f4d42"/>' +
-  '<path d="M16 26s7-3.5 7-9V10l-7-2.6L9 10v7c0 5.5 7 9 7 9z" fill="none" stroke="#f8f5ee" stroke-width="2" stroke-linejoin="round"/>' +
-  '<path d="m12.8 16.4 2.3 2.3 4.2-4.6" fill="none" stroke="#f2c14e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+// Every CAP site has the same icon.
+const favicon = readFileSync(join(root, "../home/src/favicon.svg"), "utf8").trim();
 
 const out = join(root, "src/generated/assets.ts");
 mkdirSync(dirname(out), { recursive: true });
