@@ -259,6 +259,75 @@ function ie(t) {
   });
   const p = e("dl", { class: "facts" }, e("dt", {}, "Name"), e("dd", {}, s.full_name), e("dt", {}, "Rank"), e("dd", {}, `${n.title} (Tier ${n.tier})`), e("dt", {}, "13-digit code"), e("dd", {}, d, l), e("dt", {}, "Date of birth"), e("dd", {}, a.dob ? `${S(a.dob)} \xB7 ${te(a.dob)} years` : "\u2014"), e("dt", {}, "Issued"), e("dd", {}, a.issued ? S(a.issued) : "\u2014"), a.renewed ? [e("dt", {}, "Renewed"), e("dd", {}, S(a.renewed))] : null, e("dt", {}, "Expires"), e("dd", {}, a.expires ? S(a.expires) : "\u2014"), e("dt", {}, "Status"), e("dd", {}, e("span", { class: `pill ${a.status.kind}` }, a.status.label)));
   x.replaceChildren(e("section", { class: "greet" }, e("div", { class: "greet-copy" }, e("p", { class: "eyebrow" }, "Your CAP account"), e("h1", {}, `${V()}, ${ne(s.full_name)}.`), e("p", { class: "lede" }, "Your member card and every Cap Government site are below.")), e("span", { class: "chip" }, e("span", { class: "dot", style: `background:${n.dot}` }), `${n.title} \xB7 Tier ${n.tier}`)), e("div", { class: "layout" }, e("section", { class: "panel", "aria-labelledby": "acct-h" }, e("div", { class: "panel-head" }, e("h2", { id: "acct-h" }, "Your account")), i, p, e("a", { class: "btn", href: `${N}#cap` }, "Open your card in CAP Cards")), W(t, false)));
+  addTabs();
+}
+
+// ---------- the member's tabs: Home and Information ----------
+let showTab = () => {};
+/** Puts what is on the page under a Home tab, with an Information tab beside it. The address says which is open. */
+function addTabs() {
+  const info = informationTab();
+  const views = { home: e("div", {}, [...x.childNodes]), information: info.el };
+  const links = { home: e("a", { href: "#home" }, "Home"), information: e("a", { href: "#information" }, "Information") };
+  x.replaceChildren(e("nav", { class: "tabs", "aria-label": "Your account" }, Object.values(links)), ...Object.values(views));
+  showTab = () => {
+    const at = location.hash === "#information" ? "information" : "home";
+    for (const k of Object.keys(views)) {
+      views[k].hidden = k !== at;
+      k === at ? links[k].setAttribute("aria-current", "page") : links[k].removeAttribute("aria-current");
+    }
+    if (at === "information") info.open();
+  };
+  showTab();
+}
+function informationTab() {
+  const status = e("p", { class: "status", role: "status", "aria-live": "polite" });
+  const save = e("button", { class: "btn primary", type: "submit" }, "Save");
+  const inputs = {
+    email: e("input", { id: "info-email", type: "email", autocomplete: "email", maxlength: "254" }),
+    phone: e("input", { id: "info-phone", type: "tel", autocomplete: "tel", maxlength: "30" }),
+    other: e("textarea", { id: "info-other", maxlength: "300" }),
+  };
+  const labels = { email: "Email", phone: "Phone number", other: "Other ways to reach you" };
+  const errs = {};
+  const fields = Object.entries(inputs).map(([k, input]) => {
+    errs[k] = e("p", { id: `${input.id}-err`, class: "err", hidden: true });
+    input.setAttribute("aria-describedby", errs[k].id);
+    input.addEventListener("input", () => { input.removeAttribute("aria-invalid"), errs[k].hidden = true, b(status, ""); });
+    return e("div", { class: "field" }, e("label", { for: input.id }, labels[k]), input, errs[k]);
+  });
+  const fill = (c) => { for (const k of Object.keys(inputs)) inputs[k].value = c[k]; };
+  const form = e("form", { class: "info-form", novalidate: true, hidden: true }, fields, e("div", { class: "actions" }, save));
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault(), E(save, async () => {
+      b(status, "Saving\u2026");
+      try {
+        const { contact } = await T("/api/me/contact", { method: "POST", body: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value])) });
+        fill(contact), b(status, contact.updated ? "Saved." : "Saved. You have no contact info on file.", "ok");
+      } catch (err) {
+        if (err.handled) return;
+        b(status, err.message, "error");
+        const wrong = Object.keys(inputs).filter((k) => err.fields?.[k]);
+        for (const k of wrong) inputs[k].setAttribute("aria-invalid", "true"), errs[k].textContent = err.fields[k], errs[k].hidden = false;
+        inputs[wrong[0]]?.focus();
+      }
+    });
+  });
+  const retry = e("button", { class: "btn", type: "button", hidden: true, onclick: () => open() }, "Try again");
+  let state = "new"; // then loading, and ready or back to new if it failed
+  async function open() {
+    if (state !== "new") return;
+    state = "loading", retry.hidden = true, b(status, "Loading\u2026");
+    try {
+      fill((await T("/api/me/contact")).contact);
+      state = "ready", form.hidden = false, b(status, "");
+    } catch (err) {
+      state = "new";
+      if (!err.handled) b(status, err.message, "error"), retry.hidden = false;
+    }
+  }
+  const el = e("section", { class: "panel info", "aria-labelledby": "info-h" }, e("h1", { id: "info-h" }, "Your information"), e("p", { class: "lede" }, "Put down how to contact you. Fill in only what you want to. To remove something, clear it and save."), e("p", { class: "info-note" }, "Only you can see this. It isn't shown to other members, on other CAP sites or on the Founder's desk. If you're under 18, ask a parent or guardian first."), form, status, retry);
+  return { el, open };
 }
 function oe(t, s) {
   return t.length ? e("ul", { class: "tiles" }, t.map((n) => e("li", {}, e("a", { class: "tile", href: /^(cards|cap-records)\.capgov\.workers\.dev$/.test(ae(n.url)) ? `https://${ae(n.url)}/#cap` : n.url }, e("span", { class: "tile-mark", style: `background:${se(n.name)}`, "aria-hidden": "true" }, re(n.name)), e("span", { class: "tile-name" }, n.name, R(n.created, s) ? J() : null, e("span", { class: "arrow", "aria-hidden": "true" }, "\u2192")), n.blurb ? e("span", { class: "tile-blurb" }, n.blurb) : null, e("span", { class: "tile-host" }, ae(n.url)))))) : e("p", { class: "empty" }, "No sites are listed yet.");
@@ -360,5 +429,5 @@ function ue(t, s) {
   })))) : e("p", { class: "empty" }, "No accounts match.");
 }
 readRequest();
-window.addEventListener("hashchange", () => { readRequest(), going && G(); });
+window.addEventListener("hashchange", () => { readRequest(), going ? G() : showTab(); });
 G();

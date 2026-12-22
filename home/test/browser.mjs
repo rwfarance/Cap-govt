@@ -145,6 +145,37 @@ try {
   await own.locator("dialog").waitFor({ state: "detached" });
   if (process.env.SHOTS) await own.screenshot({ path: `${process.env.SHOTS}/home-own-phone.png` });
   ok("a member's own photo opens their card, also on a phone");
+
+  // ---- the Information tab ----
+  const shot = (name) => process.env.SHOTS && own.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
+  await own.getByRole("link", { name: "Information", exact: true }).click();
+  await own.getByRole("heading", { name: "Your information" }).waitFor();
+  assert.ok(!(await own.getByRole("heading", { name: "Your account" }).isVisible()));
+  await own.getByLabel("Email").fill("nope");
+  await own.getByRole("button", { name: "Save", exact: true }).click();
+  await own.getByText("Enter an email address like").waitFor();
+  assert.ok(await own.getByLabel("Email").evaluate((el) => el === document.activeElement));
+  await shot("info-error-phone");
+  await own.getByLabel("Email").fill("photo@example.com");
+  await own.getByLabel("Phone number").fill("555 010 0200");
+  await own.getByRole("button", { name: "Save", exact: true }).click();
+  await own.getByText("Saved.", { exact: true }).waitFor();
+  await shot("info-phone");
+  assert.ok(await own.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "fits a phone");
+  await own.goBack();
+  await own.getByRole("heading", { name: "Your account" }).waitFor();
+  await shot("info-home-phone");
+  await own.goForward();
+  await own.reload();
+  await own.waitForFunction(() => document.getElementById("info-email")?.value === "photo@example.com");
+  await own.setViewportSize({ width: 1200, height: 900 });
+  await shot("info-desktop");
+  await own.emulateMedia({ colorScheme: "dark" });
+  await shot("info-dark");
+  await own.getByRole("button", { name: "Sign out" }).click();
+  await own.getByRole("heading", { name: "Sign in" }).waitFor();
+  assert.equal(await own.getByLabel("Email").count(), 0);
+  ok("the Information tab saves contact details, checks them and keeps them after a reload");
   assert.deepEqual(errors, []);
 } catch (e) {
   failed = true;

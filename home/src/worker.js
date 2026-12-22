@@ -3,6 +3,7 @@
 //   POST /api/login        {code, pin?, newPin?} -> signed in, or needPin / needNewPin first
 //   POST /api/logout                             -> ends the sign-in here and on every site it was carried to
 //   GET  /api/me, /api/me/photo                  -> the signed-in card, and the list of sites
+//   GET, POST /api/me/contact                  -> the member's own contact details, which nobody else can read
 //   POST /api/pass         {site, challenge}     -> where to send a member to be signed in on another CAP site
 //   /api/admin/...                               -> the site list and everybody's accounts (master)
 //
@@ -151,6 +152,10 @@ async function route(request, env) {
       if (s.role !== "member") throw new HttpError(404, "No photo.");
       return photo(env, s.card.code);
     }
+    case "GET /api/me/contact":
+      return json({ contact: await readContact(env, await member(request, env)) });
+    case "POST /api/me/contact":
+      return saveContact(env, await member(request, env), await body(request));
     case "POST /api/pass":
       return makePass(env, await session(request, env), await body(request));
     case "GET /api/admin/accounts":
@@ -199,6 +204,7 @@ async function login(request, env, input) {
     }
     if (data.role === "member" && who?.i && who?.t) {
       await attempt.release();
+      await dropOldContacts(env);
       return startSession(env, request, { role: "member", card_id: who.i, tag: who.t }, MEMBER_S);
     }
   }
@@ -265,7 +271,13 @@ async function session(request, env) {
   }
   const card = await sessionCard(env, s);
   if (!card) throw new HttpError(401, "Your sign-in has ended. Please sign in again.");
-  return { ...s, card: toCard(card) };
+  return { ...s, card: toCard(card), pin_epoch: card.pin_epoch };
+}
+
+async function member(request, env) {
+  const s = await session(request, env);
+  if (s.role !== "member") throw new HttpError(403, "Only a member can do that. Sign in with your own code.");
+  return s;
 }
 
 async function master(request, env) {
@@ -313,6 +325,52 @@ async function makePass(env, s, input) {
     .run();
   // In the fragment, which browsers never send to a server, so the pass stays out of request logs.
   return json({ url: `${SITES[site].origin}/#pass=${pass}` });
+}
+
+// ---------- contact details ----------
+// Private to the member: no admin route and no Sso method returns them.
+
+async function readContact(env, s) {
+  const row = await env.DB.prepare("SELECT email, phone, other, updated FROM contacts WHERE card_id = ? AND epoch = ?").bind(s.card_id, s.pin_epoch).first();
+  return row ?? { email: "", phone: "", other: "", updated: null };
+}
+
+async function saveContact(env, s, input) {
+  const clean = (v) => (typeof v === "string" ? v.normalize("NFC").trim() : "");
+  const email = clean(input.email);
+  const phone = clean(input.phone);
+  const other = clean(input.other);
+  const fields = {};
+  if (email && (email.length > 254 || !/^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(email))) fields.email = "Enter an email address like name@example.com.";
+  const n = phone.replace(/\D/g, "").length;
+  if (phone && (phone.length > 30 || !/^[+\d\s().-]+$/.test(phone) || n < 7 || n > 15)) fields.phone = "Enter a phone number with 7 to 15 digits.";
+  if (other.length > 300) fields.other = "Keep this to 300 characters.";
+  if (Object.keys(fields).length) throw new HttpError(400, "Please fix the highlighted fields.", { fields });
+  if (!email && !phone && !other) {
+    await env.DB.prepare("DELETE FROM contacts WHERE card_id = ?").bind(s.card_id).run();
+  } else {
+    await env.DB.prepare(
+      "INSERT INTO contacts (card_id, epoch, email, phone, other, updated) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (card_id) DO UPDATE SET epoch = excluded.epoch, email = excluded.email, phone = excluded.phone, other = excluded.other, updated = excluded.updated",
+    )
+      .bind(s.card_id, s.pin_epoch, email, phone, other, Date.now())
+      .run();
+  }
+  return json({ contact: await readContact(env, s) });
+}
+
+/** Cards are deleted and PINs reset on CAP Cards, which can't reach this table. So each member sign-in erases
+ *  the details, among up to 50 picked at random, whose card is gone or whose PIN was reset. */
+async function dropOldContacts(env) {
+  try {
+    const rows = (await env.DB.prepare("SELECT card_id, epoch FROM contacts ORDER BY RANDOM() LIMIT 50").all()).results;
+    if (!rows.length) return;
+    const pins = (await env.CARDS_DB.prepare(`SELECT card_id, epoch FROM pins WHERE card_id IN (${rows.map(() => "?").join(", ")})`).bind(...rows.map((r) => r.card_id)).all()).results;
+    const live = new Set(pins.map((p) => `${p.card_id} ${p.epoch}`));
+    const old = rows.filter((r) => !live.has(`${r.card_id} ${r.epoch}`));
+    if (old.length) await env.DB.batch(old.map((r) => env.DB.prepare("DELETE FROM contacts WHERE card_id = ? AND epoch = ?").bind(r.card_id, r.epoch)));
+  } catch (err) {
+    console.error("Couldn't erase old contact details", err instanceof Error ? err.message : err); // signing in still works
+  }
 }
 
 // ---------- photos and accounts ----------
