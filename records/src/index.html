@@ -176,8 +176,7 @@ dialog p{margin:0 0 8px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 @media print{body{background:#fff;color:#000;display:block;min-height:0}.mast,.foot,#dvhead,.rec,.head,dialog,.loadnote{display:none!important}.wrap{max-width:none;padding:0}.dv{display:block;padding:0}.pages{display:block}}
-@page scan{size:A4;margin:0}
-@media print{body.pset>*{display:none!important}body.pset>#printout{display:block!important}#printout section+section{break-before:page}.scan{page:scan}.pimg{display:block;width:100%;aspect-ratio:210/296.5;object-fit:contain;break-inside:avoid}.pimg+.pimg{break-before:page}}
+@media print{body.pset{overflow:visible}body.pset>*{display:none!important}body.pset>#printout{display:block!important}#printout section+section{break-before:page}.scan{page:scan}.pimg{display:block;width:100%;aspect-ratio:210/296.5;object-fit:contain;break-inside:avoid}.pimg+.pimg{break-before:page}}
 </style>
 <style id="paper-css">
 .paper{--paper:light-dark(#fff,#eceae4);background:var(--paper);color:#111;font:16px/1.42 Tinos,'Times New Roman',Times,serif;width:100%;max-width:794px;min-height:min(1123px,141.4vw);margin:0 auto;padding:clamp(28px,12%,96px) clamp(20px,12%,96px) clamp(36px,12%,96px);box-shadow:0 1px 0 rgb(0 0 0/.25),0 18px 40px -16px rgb(0 0 0/.6);border-radius:2px;text-align:left}
@@ -208,6 +207,7 @@ dialog p{margin:0 0 8px}
 @media print{.paper{--paper:#fff;background:#fff;box-shadow:none;max-width:none;width:auto;min-height:0;margin:0;padding:0;border-radius:0;font-size:12pt}.paper h4,.paper h3.part,.paper .sg .cap,.paper .nb h5{break-after:avoid}.paper .sg,.paper .nb,.paper .seals{break-inside:avoid}}
 @media(max-width:600px){.paper{font-size:15px}.paper .hd,.paper .hd2{font-size:1.25em}.paper .sigs.two{grid-template-columns:minmax(0,1fr)}}
 </style>
+<style>@page scan{size:A4;margin:0}/* after the general @page rule, or Chrome keeps that one's margins */</style>
 </head>
 <body>
 <header class="mast">

@@ -105,6 +105,8 @@ try {
   assert.match(all, /Mel Member/);
   assert.match(all, /First line of the notes/);
   assert.doesNotMatch(all, /Olive|Print selected|Official records/);
+  const scans = await p.evaluate(() => [...document.querySelectorAll(".pimg")].length);
+  assert.equal(scans, 2);
   ok("only the three ticked records print, each from a new A4 page");
 
   // Leaving the list ends the printing set, and one record prints on its own as before.
