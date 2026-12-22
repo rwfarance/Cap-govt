@@ -25,6 +25,10 @@ Never give powers for a card's `rank`: anyone can choose any rank when they make
 
 Bindings: `DB` (cap-home), `CARDS_DB` (cap-cards) and `CARDS` (the `cards` Worker). Cards must be deployed, with its migrations up to 0005, before Home is of any use; but Home must exist with its `Sso` entrypoint before Cards can bind to it, so on a first deploy upload Home and then Cards straight after.
 
+## The Information tab
+
+Members write their contact details there (`contacts` in `cap-home`). Many members are under 18, so the details are returned only to the member who wrote them, never by an admin route or by `Sso`. Clearing every box deletes the row. After a PIN reset the old details are no longer shown, and they are erased, like those of deleted cards, as members sign in.
+
 ## Test
 
 Run `npm ci` in `../cards` and here first.
