@@ -2,6 +2,8 @@
 // Serves the page, its records (D1 table `records`) and its files (D1 tables `files` + `file_chunks`).
 // Anyone can read. Each official signs in with their own code (D1 table `officials`); Founders see
 // every code and set everyone's permissions. The secret EDITOR_PASSCODE is a Founder-level recovery key.
+// Members can also sign in with CAP (home.capgov.workers.dev, through the HOME service binding). That gives
+// the powers of an official only to the CAP card a Founder's one-time link connected to that official.
 //
 // The server, not the page, decides what a change may touch. Every record is checked against a fixed
 // schema; each step in a record's life (drafting, sealing, notarizing, amending) may change only its
@@ -37,11 +39,11 @@ const ONCE_MAX = 20;              // unused one-time links per official at a tim
 const NEW_LIMIT = 30;             // new records (and Notary book lines) each official other than a Founder may start per 24 hours
 const STORE_MAX = 16 << 20;       // all records together, history and earlier versions included: every visitor loads them
 const FULL = 'The records database is full. Delete drafts that are no longer needed, or ask the site\'s maintainer to raise the limit.';
-const BUILD = '73dee4088924';        // changes with every release, so lists cached by browsers are fetched again
+const BUILD = '__BUILD__';        // changes with every release, so lists cached by browsers are fetched again
 const CHANGED = 'This record changed while you were saving. Try again.';
 const SEC = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY' };
-// build.py replaces the placeholder with the SHA-256 hashes of the page's two inline scripts.
-const CSP = "default-src 'self'; script-src 'self' 'sha256-NlIPViALwvNXrUbl8O/kOrXWVcQzqr8tRsN7x5eIDMk=' 'sha256-c334RWqKsX+1W3gv1VbHyrATLfdkzFXe0lQU04pHu4k='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+// build.mjs replaces the placeholder with the SHA-256 hashes of the page's two inline scripts.
+const CSP = "default-src 'self'; script-src 'self' __SCRIPT_HASHES__; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const LIBS = {
   '/lib/pdfjs-3.11.174/pdf.min.js': PDFJS,
   '/lib/pdfjs-3.11.174/pdf.worker.min.js': PDFJS_WORKER,
@@ -165,10 +167,13 @@ async function schema(env) {
     'CREATE INDEX IF NOT EXISTS made_by_at ON made (by, at)',
   ].map(s => env.DB.prepare(s)));
   // Tables made by earlier versions lack these columns.
-  for (const [t, c, type] of [['officials', 'sess', 'TEXT'], ['files', 'sha', 'TEXT'], ['files', 'by', 'TEXT'], ['files', 'kept', 'INTEGER']]) {
+  for (const [t, c, type] of [['officials', 'sess', 'TEXT'], ['files', 'sha', 'TEXT'], ['files', 'by', 'TEXT'], ['files', 'kept', 'INTEGER'],
+    // The CAP card connected to an official: its permanent id, the PIN it was connected under, and the name on it.
+    ['officials', 'card_id', 'TEXT'], ['officials', 'card_pin', 'TEXT'], ['officials', 'card_name', 'TEXT']]) {
     try { await env.DB.prepare(`SELECT ${c} FROM ${t} LIMIT 1`).all(); }
     catch { try { await env.DB.prepare(`ALTER TABLE ${t} ADD COLUMN ${c} ${type}`).run(); } catch {} }
   }
+  await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS officials_card ON officials (card_id)').run();   // one card, one official
   // Once: the running total of stored record text, and the uploads of the last day made before the ledger existed.
   const have = new Set((await env.DB.prepare("SELECT k FROM meta WHERE k IN ('bytes', 'uploads_seeded')").all()).results.map(r => r.k));
   if (!have.has('bytes')) await env.DB.prepare("INSERT OR IGNORE INTO meta (k, v) SELECT 'bytes', CAST(COALESCE(SUM(length(data)), 0) AS TEXT) FROM records").run();
@@ -201,10 +206,31 @@ function permsOf(o) {
 }
 const view = (o, withCode) => {
   const v = { id: o.id, name: o.name, role: o.role, title: o.title || '', active: !!o.active, founder: o.role === 'Founder', perms: permsOf(o), created: o.created };
-  if (withCode) v.code = o.code;
+  if (withCode) { v.code = o.code; v.card = o.card_id ? o.card_name : null; }
   return v;
 };
-async function session(req, env) {
+// Who is asking: the official they are signed in as, and, when they signed in with CAP, the member too.
+async function identify(req, env) {
+  const official = await codeSession(req, env);
+  if (official) return { official, member: null };
+  const cap = await capSession(req, env);
+  if (!cap) return { official: null, member: null };
+  const { who } = cap, member = { name: who.full_name, approved: who.status === 'approved', relink: false };
+  const o = await env.DB.prepare('SELECT * FROM officials WHERE card_id = ?').bind(who.card_id).first();
+  if (!o || !o.active || !member.approved) return { official: null, member };
+  // After a PIN reset, whoever has the member number chooses the next PIN. So the card gives an official's
+  // powers only under the PIN it was connected with, until a Founder's new one-time link connects it again.
+  if (!who.pin_epoch || !same(o.card_pin || '', who.pin_epoch)) return { official: null, member: { ...member, relink: true } };
+  return { official: { ...view(o), cap: true }, member };
+}
+const session = async (req, env) => (await identify(req, env)).official;
+// Signed in with CAP: Home is asked every time, so signing out there or a changed PIN ends it here at once.
+async function capSession(req, env) {
+  const m = /(?:^|;\s*)__Host-cg_c=([\w-]{43})(?:;|$)/.exec(req.headers.get('cookie') || '');
+  const who = m && env.HOME ? await env.HOME.check('records', m[1]) : null;
+  return who ? { ref: m[1], who } : null;
+}
+async function codeSession(req, env) {
   if (!env.SESSION_KEY) return null;
   const m = /(?:^|;\s*)cg_s=([^;]+)/.exec(req.headers.get('cookie') || '');
   if (!m) return null;
@@ -221,6 +247,9 @@ const cookie = async (env, id, tag) => {
   return `cg_s=${body}.${await hmac(env, body)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${30 * DAY}`;
 };
 const CLEAR = 'cg_s=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0';
+const CLEAR_CAP = '__Host-cg_c=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0';
+// Only one kind of sign-in is kept at a time, so each new one also clears the other's cookie.
+const withCookies = (res, ...cookies) => { for (const c of cookies) res.headers.append('set-cookie', c); return res; };
 function bucket(ip) {
   if (!ip.includes(':')) return ip;
   const [h, t] = ip.toLowerCase().split('::'), a = h ? h.split(':') : [], b = t ? t.split(':') : [];
@@ -235,7 +264,7 @@ async function signedIn(env, o, fail = 'That code is not right.') {
     o = await env.DB.prepare('SELECT * FROM officials WHERE id = ? AND code_hash = ? AND active = 1').bind(o.id, o.code_hash).first();
     if (!o?.sess) return bad(fail, 401);
   }
-  return json({ official: view(o) }, 200, { 'set-cookie': await cookie(env, o.id, o.sess) });
+  return withCookies(json({ official: view(o) }), await cookie(env, o.id, o.sess), CLEAR_CAP);
 }
 async function login(req, env) {
   if (!env.SESSION_KEY) return bad('Sign-in is not set up yet.', 503);
@@ -276,7 +305,7 @@ async function login(req, env) {
   if (!r[1].meta.changes) return bad(link ? 'Too many wrong sign-in links from here. Officials can still sign in with their own codes; try the link again in an hour.' : 'Too many wrong codes. Officials can still sign in with their own codes; anything else can be tried again in an hour.', 429);
   if (!link && recoveryOk(env) && same(await sha('cg-rk:' + normCode(code)), await sha('cg-rk:' + normCode(env.EDITOR_PASSCODE)))) {
     await env.DB.prepare('DELETE FROM login_fail WHERE ip = ? AND at = ?').bind(ip, now).run();
-    return json({ official: RECOVERY }, 200, { 'set-cookie': await cookie(env, 'recovery', await recoveryTag(env)) });
+    return withCookies(json({ official: RECOVERY }), await cookie(env, 'recovery', await recoveryTag(env)), CLEAR_CAP);
   }
   return bad(once ? ONCE_FAIL : 'That code is not right.', 401);
 }
@@ -286,12 +315,52 @@ async function logout(req, env) {
   const was = req.headers.get('x-cg-me');
   if (was !== null && me && was !== me.id) return bad('This browser is now signed in as someone else (in another tab or window). Reload this page.', 409);
   if (me?.id === 'recovery') await env.DB.prepare("INSERT INTO meta (k, v) VALUES ('recovery_epoch', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v").bind(rand()).run();
-  else if (me) await env.DB.prepare('UPDATE officials SET sess = ? WHERE id = ?').bind(rand(), me.id).run();
-  return json({ official: null }, 200, { 'set-cookie': CLEAR });
+  else if (me && !me.cap) await env.DB.prepare('UPDATE officials SET sess = ? WHERE id = ?').bind(rand(), me.id).run();
+  const cap = await capSession(req, env);
+  if (cap) await env.HOME.end('records', cap.ref);   // signs out of Home and every other CAP site too
+  return withCookies(json({ official: null }), CLEAR, CLEAR_CAP);
+}
+// Back from Home with a pass. It works once, and only with the verifier kept in the tab that asked for it.
+async function sso(req, env) {
+  if (!env.HOME) return bad('Sign in with CAP is not set up yet.', 503);
+  const { pass, verifier } = await readJSON(req, 2048);
+  const who = await env.HOME.redeem('records', String(pass || ''), String(verifier || ''));
+  if (!who) return bad('That sign-in has run out. Sign in with CAP again.', 401);
+  const age = Math.max(0, Math.floor((who.until - Date.now()) / 1000));
+  return withCookies(json({ ok: true }), `__Host-cg_c=${who.ref}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${age}`, CLEAR);
+}
+// Connects the CAP card signed in here to the official a Founder's one-time link was made for.
+async function connect(req, env) {
+  const { once } = await readJSON(req, 2048);
+  const cap = await capSession(req, env);
+  if (!cap) return bad('Sign in with CAP first.', 401);
+  const { who } = cap;
+  if (who.status !== 'approved') return bad('This CAP card has not been approved yet, so it cannot be connected.', 403);
+  if (!who.pin_epoch) return bad('This CAP card cannot be connected right now. Try again later.', 503);
+  const fail = 'This one-time link has been used, has expired or was cancelled. Ask a Founder for a new one.';
+  if (typeof once !== 'string' || !HEX32.test(once)) return bad(fail, 401);
+  const h = await sha('cg-once:' + once), now = Date.now();
+  const target = 'SELECT official FROM link_tokens WHERE hash = ? AND used IS NULL AND until > ?';
+  const other = await env.DB.prepare(`SELECT 1 AS x FROM officials WHERE card_id = ? AND id != (${target})`).bind(who.card_id, h, now).first();
+  const taken = 'This CAP card is already connected to another official. A Founder can disconnect it on the Officials page.';
+  if (other) return bad(taken, 409);
+  // One transaction: the official gets the card only while the link is unused, and then the link is used up.
+  let r;
+  try {
+    r = await env.DB.batch([
+      env.DB.prepare(`UPDATE officials SET card_id = ?, card_pin = ?, card_name = ?, updated = ? WHERE active = 1 AND id = (${target})`).bind(who.card_id, who.pin_epoch, who.full_name, now, h, now),
+      env.DB.prepare('UPDATE link_tokens SET used = ? WHERE hash = ? AND used IS NULL AND until > ? AND official IN (SELECT id FROM officials WHERE active = 1)').bind(now, h, now),
+    ]);
+  } catch (e) {
+    if (/UNIQUE/i.test(e.message)) return bad(taken, 409);
+    throw e;
+  }
+  if (!r[0].meta.changes) return bad(fail, 401);
+  return json({ official: await session(req, env) });
 }
 
 /* ---------- officials (Founders manage; everyone sees names and roles) ---------- */
-const OKEYS = ['name', 'role', 'title', 'perms', 'active', 'newCode'];
+const OKEYS = ['name', 'role', 'title', 'perms', 'active', 'newCode', 'card'];
 function cleanOfficial(o) {
   const out = {};
   for (const k of Object.keys(o)) if (!OKEYS.includes(k)) no(`“${k}” is not something an official has.`, 400);
@@ -300,6 +369,7 @@ function cleanOfficial(o) {
   if (own(o, 'title')) { if (typeof o.title !== 'string') no('The title must be text.', 400); out.title = o.title.trim().slice(0, 120); }
   if (own(o, 'perms')) { if (!Array.isArray(o.perms)) no('Permissions must be a list.', 400); out.perms = JSON.stringify(PERMS.filter(p => o.perms.includes(p))); }
   if (own(o, 'active')) { if (typeof o.active !== 'boolean') no('“Can sign in” must be true or false.', 400); out.active = o.active ? 1 : 0; }
+  if (own(o, 'card')) { if (o.card !== null) no('A CAP card is connected with a one-time link. Here it can only be disconnected.', 400); out.card_id = out.card_pin = out.card_name = null; }
   if (own(o, 'newCode') && typeof o.newCode !== 'boolean') no('newCode must be true or false.', 400);
   return out;
 }
@@ -392,7 +462,7 @@ async function officials(req, env, me, id) {
   if (!r[0].meta.changes) return bad('There must always be at least one active Founder.', 409);
   const fresh = await one(id);
   // A Founder who gives themself a new code stays signed in with it.
-  const h = fresh && id === me.id && fresh.active && set.sess ? { 'set-cookie': await cookie(env, id, fresh.sess) } : {};
+  const h = fresh && id === me.id && fresh.active && set.sess && !me.cap ? { 'set-cookie': await cookie(env, id, fresh.sess) } : {};
   return json({ official: { ...view(fresh || next, true), ...await liveOf(env, id, now) } }, 200, h);
 }
 
@@ -852,7 +922,7 @@ async function handle(req, env) {
     if (p === '/a4worker.js') return new Response(A4WORKER, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', ...SEC } });
     if (own(LIBS, p)) return new Response(LIBS[p], { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=31536000, immutable', ...SEC } });
     if (m = /^\/_blob\/([a-f0-9]{32})$/.exec(p)) return blob(env, m[1]);
-    if (p === '/api/session') return json({ official: await session(req, env) });
+    if (p === '/api/session') return json(await identify(req, env));
     if (p === '/api/officials') return officials(req, env, await session(req, env));
     if (m = /^\/api\/col\/([a-z]+)$/.exec(p)) {
       if (!COLS.has(m[1])) return bad('Unknown collection.', 404);
@@ -877,6 +947,8 @@ async function handle(req, env) {
   if (req.headers.get('x-cg') !== '1') return bad('Writes must come from the records page.', 403);
   if (p === '/api/login' && method === 'POST') return login(req, env);
   if (p === '/api/logout' && method === 'POST') return logout(req, env);
+  if (p === '/api/sso' && method === 'POST') return sso(req, env);
+  if (p === '/api/connect' && method === 'POST') return connect(req, env);
   const me = await session(req, env);
   // A page sends the official it was opened for; if this browser has signed in as someone else since (in another
   // tab, or by a sign-in link), it must reload rather than act for them.

@@ -1199,7 +1199,8 @@ function clipLater(p){
 const mask=c=>String(c||'').replace(/[a-z0-9]/gi,'•');
 const ofHead=o=>`${esc(o.name)}${S.me?.id===o.id?'<span class="you">You</span>':''}${o.active?'':' <span class="mute">(cannot sign in)</span>'}`;
 const ofCode=o=>{const shown=ofShown.has(o.id),once=ofOnce.get(o.id)?.u;return `<code aria-label="Sign-in code">${esc(shown?(once||(ofLink.has(o.id)?location.origin+'/':'')+(o.code||'')):mask(o.code))}</code><button type="button" data-o="show">${shown?'Hide':'Show'}</button><button type="button" data-o="copy">Copy</button><button type="button" data-o="newcode">New code</button>
-<div class="row"><button type="button" data-o="once"${o.active?'':' disabled'}>Copy one-time link</button><button type="button" data-o="link">Copy permanent link</button>${o.links?`<button type="button" data-o="cancelonce">Cancel ${o.links} unused one-time link${o.links===1?'':'s'}</button>`:''}</div>`};
+<div class="row"><button type="button" data-o="once"${o.active?'':' disabled'}>Copy one-time link</button><button type="button" data-o="link">Copy permanent link</button>${o.links?`<button type="button" data-o="cancelonce">Cancel ${o.links} unused one-time link${o.links===1?'':'s'}</button>`:''}</div>
+<p class="hint" style="flex:1 1 100%">${o.card?`Connected CAP card: <b>${esc(o.card)}</b>`:'No CAP card connected. Their one-time link connects it.'}</p>${o.card?'<button type="button" data-o="nocard">Disconnect card</button>':''}`};
 const ofPerms=o=>{const F=o.role==='Founder',p=Array.isArray(o.perms)?o.perms:[];return `<legend>Permissions</legend>${Object.entries(PERM_L).map(([k,l])=>`<label class="chk"><input type="checkbox" data-p="${k}"${F||p.includes(k)?' checked':''}${F?' disabled':''}> ${l}</label>`).join('')}${F?'<p class="hint">Founders can do everything, including managing officials and their codes.</p>':''}`};
 function ofCard(o){
   const i=esc(o.id);
@@ -1221,7 +1222,7 @@ function renderOfficials(){
   if(S.offState==='loading'&&!list.length){box.innerHTML='<p class="loadnote">Loading the officials…</p>';return}
   if(F&&list.some(o=>o.code===undefined)){box.innerHTML='<section class="panel narrow"><p class="bad" role="alert">Your sign-in has ended, so the codes cannot be shown.</p><div class="row"><button type="button" data-ofreload>Reload the page</button></div></section>';return}
   if(F)box.innerHTML=list.length?`<div class="ofgrid">${list.map(ofCard).join('')}</div>`:'<p class="loadnote">No officials yet. Add the first one below.</p>';
-  else box.innerHTML=`<section class="panel narrow"><ul class="oflist">${list.filter(o=>o.active!==false).map(o=>`<li><b>${esc(o.name)}</b><span class="mute">${esc(o.role)}${o.title?' · '+esc(o.title):''}</span></li>`).join('')||'<li class="mute">No officials listed yet.</li>'}</ul>${S.me?'':'<p class="hint" style="margin-top:12px">Officials sign in with the personal code a Founder gave them.</p>'}</section>`;
+  else box.innerHTML=`<section class="panel narrow"><ul class="oflist">${list.filter(o=>o.active!==false).map(o=>`<li><b>${esc(o.name)}</b><span class="mute">${esc(o.role)}${o.title?' · '+esc(o.title):''}</span></li>`).join('')||'<li class="mute">No officials listed yet.</li>'}</ul>${S.me?'':'<p class="hint" style="margin-top:12px">Officials sign in with their CAP card, or with the personal code a Founder gave them.</p>'}</section>`;
 }
 function fillSettings(){const f=$('#ofset');if(!f||stTouched)return;$('#ost').value=S.off.state||'';$('#oco').value=S.off.county||'';$('#onb').value=S.off.nbLink||''}
 function mountOfficials(){
@@ -1281,7 +1282,7 @@ ${F?`<section class="panel narrow"><h2>Add an official</h2><form id="ofadd" auto
       if(copied)dropOnce(id);
       else{ofOnce.set(id,{u,ref:r.ref,until:r.until,forced:!ofShown.has(id)||!!ofOnce.get(id)?.forced});ofShown.add(id);ofLink.delete(id)}
       if(!c2)return;$('[data-cb]',c2).innerHTML=ofCode(o2);
-      say(c2,copied?`One-time link copied. It signs in as ${o2.name} once, until ${fmtTs(r.until)}.`:'Copying is blocked here; the one-time link is shown instead.');return}
+      say(c2,copied?`One-time link copied. Give it only to ${o2.name}: it connects their CAP card, or signs them in, once, until ${fmtTs(r.until)}.`:'Copying is blocked here; the one-time link is shown instead.');return}
     if(b.dataset.o==='cancelonce'){b.disabled=true;const cc=()=>document.querySelector(`.ofc[data-id="${CSS.escape(id)}"]`);
       try{const r=await S.offs.cancelLinks(id);bumpOf(id);dropOnce(id);const c2=cc(),o0=off(id),o2=o0&&{...o0,links:r.links,live:r.live};if(o2)setOffs(S.offList.map(x=>x.id===id?o2:x));
         if(c2&&o2){$('[data-cb]',c2).innerHTML=ofCode(o2);say(c2,`${r.cancelled} one-time link${r.cancelled===1?'':'s'} cancelled.`)}}
@@ -1294,9 +1295,11 @@ ${F?`<section class="panel narrow"><h2>Add an official</h2><form id="ofadd" auto
     // Opening this link signs the official in. It holds their code, so it is shared like the code: only with them.
     if(b.dataset.o==='link'){const u=location.origin+'/'+(o.code||'');try{await navigator.clipboard.writeText(u);say(c,`Permanent link copied. It holds ${o.name}'s code and works until the code changes: give it only to them. It also stays in the history of the browser that opens it.`)}catch{ofShown.add(id);ofOnce.delete(id);ofLink.add(id);$('[data-cb]',c).innerHTML=ofCode(o);say(c,'Copying is blocked here; the link is shown instead.')}return}
     const self=id===S.me?.id;
-    if(b.dataset.o==='newcode')openDlg(`<h2>Give ${esc(o.name)} a new code?</h2><p>The old code stops working at once${self?'. You stay signed in here; anywhere else you are signed in is signed out':` and ${esc(o.name)} is signed out everywhere until they use the new one`}.</p>${FOOT('Make a new code')}`,async()=>{
+    if(b.dataset.o==='newcode')openDlg(`<h2>Give ${esc(o.name)} a new code?</h2><p>The old code stops working at once${self?'. You stay signed in here; anywhere else you are signed in is signed out':` and ${esc(o.name)} is signed out everywhere until they use the new one`}.${o.card?' The connected CAP card keeps working.':''}</p>${FOOT('Make a new code')}`,async()=>{
       const n=await S.offs.update(id,{newCode:true});bumpOf(id);ofShown.add(id);ofLink.delete(id);ofOnce.delete(id);setOffs(S.offList.map(x=>x.id===id?n:x));
       const cc=document.querySelector(`.ofc[data-id="${CSS.escape(id)}"]`);if(cc){refreshCard(cc,n);say(cc,self?'Your new code is shown above. Keep it somewhere safe.':`Give ${n.name} this new code.`)}});
+    if(b.dataset.o==='nocard')openDlg(`<h2>Disconnect ${esc(o.name)}’s CAP card?</h2><p>Signing in with that card stops giving ${self?'you your':'them their'} powers here at once. A new one-time link connects a card again.</p>${FOOT('Disconnect card')}`,async()=>{
+      const n=await S.offs.update(id,{card:null});bumpOf(id);if(self&&S.me?.cap){location.reload();return}setOffs(S.offList.map(x=>x.id===id?n:x));const cc=document.querySelector(`.ofc[data-id="${CSS.escape(id)}"]`);if(cc){refreshCard(cc,n);say(cc,'Card disconnected.')}});
     if(b.dataset.o==='remove')openDlg(`<h2>Remove ${esc(o.name)}?</h2><p>Their code stops working at once${self?' and you will be signed out':''}. Records they sealed or filed keep their name.</p>${FOOT('Remove official')}`,async()=>{
       await S.offs.remove(id);bumpOf(id);if(self){location.reload();return}setOffs(S.offList.filter(x=>x.id!==id));renderOfficials()});
   });

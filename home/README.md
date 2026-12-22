@@ -8,7 +8,7 @@ Everyone signs in here once, with their CAP code and PIN. Other CAP sites send p
 - `src/app.js`, `src/app.css`: the page. Recovered from the live site after the original source was lost, so most names in them are still minified.
 - `migrations/`: the tables in `cap-home`.
 - `build.mjs`: puts the modules to deploy in `dist/`.
-- `test/`: Home and the real Cards Worker run together.
+- `test/`: Home and the real Cards and Records Workers run together.
 
 ## How a sign-in is carried to another site
 
@@ -19,9 +19,11 @@ Everyone signs in here once, with their CAP code and PIN. Other CAP sites send p
 
 `check` also says whether the card is approved. Give powers to approved cards only.
 
+`pin_epoch` changes when the master resets a PIN, but not when the member changes it. Whoever has the member number chooses the PIN after a reset, so a site that gives a card special powers must tie them to `pin_epoch` as well (Government Records does).
+
 Never give powers for a card's `rank`: anyone can choose any rank when they make a card. Tie them to `card_id`, not to the code, which can be changed or reused.
 
-Bindings: `DB` (cap-home), `CARDS_DB` (cap-cards) and `CARDS` (the `cards` Worker). Cards must be deployed, with its migration 0004, before Home is of any use; but Home must exist with its `Sso` entrypoint before Cards can bind to it, so on a first deploy upload Home and then Cards straight after.
+Bindings: `DB` (cap-home), `CARDS_DB` (cap-cards) and `CARDS` (the `cards` Worker). Cards must be deployed, with its migrations up to 0005, before Home is of any use; but Home must exist with its `Sso` entrypoint before Cards can bind to it, so on a first deploy upload Home and then Cards straight after.
 
 ## Test
 

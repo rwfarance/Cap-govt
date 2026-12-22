@@ -1,5 +1,15 @@
 # Capital Government Records: `cap-records.capgov.workers.dev`
 
-`src/` holds the modules as deployed on 2026-12-21, recovered from Cloudflare because the original build folder was lost. `worker.js` is the server, `index.html` the page and `shim.txt` the page's connection to the API. `lib-pdf*.txt` are the official pdf.js and pdf-lib files.
+`src/worker.js` is the server, `src/index.html` the page and `src/shim.txt` the page's connection to the API. `lib-pdf*.txt` are the official pdf.js and pdf-lib files. The modules were recovered from Cloudflare on 2026-12-21 because the original build folder was lost; Sign in with CAP was added after that.
 
-Bindings: `DB` (cap-records) and the secrets `EDITOR_PASSCODE` and `SESSION_KEY`. Any redeploy must keep both secrets.
+`node build.mjs` puts the modules to deploy in `dist/`: it fills in the hashes of the page's inline scripts and a new build id. The tests are in `../home/test/records*.mjs` and run the real Home, Cards and Records Workers together (`npm test` and `npm run test:browser` in `home/`).
+
+Bindings: `DB` (cap-records), `HOME` (service binding to the Worker `home`, entrypoint `Sso`) and the secrets `EDITOR_PASSCODE` and `SESSION_KEY`. Any redeploy must keep both secrets. The server adds missing tables and columns itself.
+
+## Signing in
+
+- **With CAP.** Home checks the member number and PIN and sends the member back with a single-use pass (`home/README.md`). The server then asks Home on every request, so signing out anywhere, a changed PIN or a withdrawn approval counts at once.
+- **Who has powers.** Only an approved card that is connected to an official. A card's rank gives nothing. Any other member just sees their name.
+- **Connecting a card.** A Founder presses **Copy one-time link** on the Officials page. The official opens it, signs in with CAP and confirms. The link is then used up. One card belongs to one official.
+- **After a PIN reset** the card must be connected again with a new link, because whoever has the member number chooses the next PIN. Changing your own PIN keeps the connection.
+- **The older ways** (an official's code, a permanent link, the recovery key) still work until every official has moved.

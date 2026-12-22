@@ -89,7 +89,8 @@ export class Sso extends WorkerEntrypoint {
   }
 
   /** Who a carried-over sign-in belongs to, or null once it has ended. Ask on every request.
-   *  `status` is pending, approved or rejected: give powers to approved cards only. */
+   *  `status` is pending, approved or rejected: give powers to approved cards only.
+   *  `pin_epoch` changes when the PIN is reset (not when the member changes it): powers given before a reset must be given again. */
   async check(site, ref) {
     if (!TOKEN_RE.test(ref ?? "")) return null;
     const s = await this.env.DB.prepare(
@@ -98,7 +99,7 @@ export class Sso extends WorkerEntrypoint {
       .bind(ref, site, Date.now())
       .first();
     const card = s && (await sessionCard(this.env, s));
-    return card ? { card_id: s.card_id, code: card.code, full_name: card.full_name, rank: card.rank, status: card.status, until: s.until } : null;
+    return card ? { card_id: s.card_id, code: card.code, full_name: card.full_name, rank: card.rank, status: card.status, pin_epoch: card.pin_epoch, until: s.until } : null;
   }
 
   /** Signs out everywhere. */
@@ -264,7 +265,7 @@ async function session(request, env) {
   }
   const card = await sessionCard(env, s);
   if (!card) throw new HttpError(401, "Your sign-in has ended. Please sign in again.");
-  return { ...s, card };
+  return { ...s, card: toCard(card) };
 }
 
 async function master(request, env) {
@@ -277,12 +278,11 @@ async function masterPinVer(env) {
 }
 
 const CARD_COLUMNS = "c.code, c.full_name, c.rank, c.dob, c.registered, c.renewed, c.status, c.has_photo, c.created, c.updated";
-const toCard = (r) => ({ ...r, has_photo: !!r.has_photo });
+const toCard = ({ pin_epoch, ...r }) => ({ ...r, has_photo: !!r.has_photo });
 
 /** The card a member session opens, while it exists and its PIN is still the one that was used. */
 async function sessionCard(env, s) {
-  const row = await env.CARDS_DB.prepare(`SELECT ${CARD_COLUMNS} FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.card_id = ? AND p.tag = ?`).bind(s.card_id, s.tag).first();
-  return row ? toCard(row) : null;
+  return env.CARDS_DB.prepare(`SELECT ${CARD_COLUMNS}, p.epoch AS pin_epoch FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.card_id = ? AND p.tag = ?`).bind(s.card_id, s.tag).first();
 }
 
 async function me(request, env) {
