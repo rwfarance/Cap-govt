@@ -177,3 +177,45 @@ test("Home stores no usable secret, and the Sso methods aren't on the web", asyn
   assert.ok(!dump.includes(cookie.split("=")[1]) && !dump.includes(pass));
   for (const p of ["/redeem", "/check", "/api/redeem", "/api/check"]) assert.equal((await call(HOME, p, { cookie })).status, 404);
 });
+
+test("a member sets a password: it replaces the PIN, this sign-in goes on and the others end", async () => {
+  const { code } = await makeCard();
+  const here = await signIn(code);
+  const there = await signIn(code);
+  const a = asker();
+  const { pass } = await getPass(here, "records", a.challenge);
+  const { ref, pin_epoch } = await sso("redeem", "records", pass, a.verifier);
+  const set = (cookie, body) => call(HOME, "/api/password", { cookie, body });
+  const next = "three quiet green boats";
+
+  assert.equal((await set(undefined, { current: PIN, next })).status, 401);
+  const wrong = await set(here, { current: "not-the-pin-1", next });
+  assert.equal(wrong.status, 401);
+  assert.ok(wrong.data.fields.current);
+  for (const weak of ["short", "password123", "12345678", code.slice(0, 8), PIN]) {
+    const r = await set(here, { current: PIN, next: weak });
+    assert.equal(r.status, 400, weak);
+    assert.ok(r.data.fields.next, weak);
+  }
+  assert.equal((await call(HOME, "/api/me", { cookie: there })).data.role, "member", "refused changes change nothing");
+
+  const done = await set(here, { current: PIN, next });
+  assert.equal(done.status, 200, done.text);
+  assert.equal((await call(HOME, "/api/me", { cookie: here })).data.role, "member");
+  assert.equal((await call(HOME, "/api/me", { cookie: there })).data.role, null);
+  const who = await sso("check", "records", ref);
+  assert.equal(who.pin_epoch, pin_epoch, "an official's connection survives");
+  assert.equal((await login(code, { pin: PIN })).status, 401, "the old PIN is gone");
+  await signIn(code, next);
+  assert.equal((await call(CARDS, "/api/login", { body: { code, pin: next } })).status, 200, "and it works on Cards");
+});
+
+test("wrong current passwords count as guesses, and the master can't use it", async () => {
+  const { code } = await makeCard();
+  const cookie = await signIn(code);
+  const got = [];
+  for (let i = 0; i < 6; i++) got.push((await call(HOME, "/api/password", { cookie, body: { current: `guess-${i}-xx`, next: "three quiet boats" } })).status);
+  assert.deepEqual(got, [401, 401, 401, 401, 401, 429]);
+  const m = await call(HOME, "/api/login", { body: { code: MASTER, pin: MASTER_PIN } });
+  assert.equal((await call(HOME, "/api/password", { cookie: m.cookie, body: { current: MASTER_PIN, next: "three quiet boats" } })).status, 403);
+});

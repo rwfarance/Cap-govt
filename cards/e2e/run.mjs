@@ -104,7 +104,7 @@ try {
   check("home loads", (await a.getByRole("heading", { level: 1 }).textContent()) === "CAP member cards");
   check(
     "visitor sees no Sign out and no PIN field",
-    !(await a.getByRole("button", { name: "Sign out" }).isVisible()) && !(await a.getByLabel("PIN", { exact: true }).isVisible()),
+    !(await a.getByRole("button", { name: "Sign out" }).isVisible()) && !(await a.getByLabel("PIN or password", { exact: true }).isVisible()),
   );
   // Back and Forward keep an unsaved design.
   await a.getByRole("button", { name: "Design a card" }).click();
@@ -127,7 +127,7 @@ try {
   check("expiry follows renewal", (await a.locator("#expires-note").textContent()).includes("Nov 11, 2027"));
   await a.getByLabel("Member number (13 digits)").fill(code);
   await a.getByLabel("Choose a PIN").fill(MPIN);
-  await a.getByLabel("PIN again").fill(MPIN);
+  await a.getByLabel("Enter it again").fill(MPIN);
   await a.getByLabel("Zoom").fill("1.3");
   await a.getByLabel("Show the EURion pattern").check();
   await a.waitForTimeout(400);
@@ -149,13 +149,13 @@ try {
   await a.getByLabel("Date of birth").fill("2011-01-01");
   await a.getByLabel("Member number (13 digits)").fill(code);
   await a.getByLabel("Choose a PIN").fill(MPIN);
-  await a.getByLabel("PIN again").fill(MPIN);
+  await a.getByLabel("Enter it again").fill(MPIN);
   await a.getByRole("button", { name: "Save card" }).click();
   await a.locator("#code-error").waitFor({ state: "visible" });
   check("duplicate number refused", (await a.locator("#code-error").textContent()).includes("already taken"));
   await a.getByLabel("Member number (13 digits)").fill(ADMIN_CODE);
   await a.getByLabel("Choose a PIN").fill(MPIN);
-  await a.getByLabel("PIN again").fill(MPIN);
+  await a.getByLabel("Enter it again").fill(MPIN);
   await a.getByRole("button", { name: "Save card" }).click(); // clears the earlier error at once
   await a.locator("#code-error").waitFor({ state: "visible" });
   check("master number can't be claimed", (await a.locator("#code-error").textContent()).includes("already taken"));
@@ -172,11 +172,11 @@ try {
   check("unknown number refused", true);
   await c.getByLabel("Your 13-digit member number").fill(code.replace(/(\d{4})(\d{4})/, "$1 $2 "));
   await c.getByRole("button", { name: "Open" }).click();
-  await c.getByLabel("PIN", { exact: true }).fill("not-their-pin");
+  await c.getByLabel("PIN or password", { exact: true }).fill("not-their-pin");
   await c.getByRole("button", { name: "Open" }).click();
-  await c.getByText("That PIN isn't right").waitFor();
+  await c.getByText("That PIN or password isn't right").waitFor();
   check("member's number alone doesn't open the card", true);
-  await c.getByLabel("PIN", { exact: true }).fill(MPIN);
+  await c.getByLabel("PIN or password", { exact: true }).fill(MPIN);
   await c.getByRole("button", { name: "Open" }).click();
   await c.getByRole("heading", { name: `${name}'s card` }).waitFor();
   check("member opens own card (spaces allowed)", true);
@@ -194,13 +194,13 @@ try {
   await d.goto(BASE);
   await d.getByLabel("Your 13-digit member number").fill(ADMIN_CODE);
   await d.getByRole("button", { name: "Open" }).click();
-  await d.getByLabel("PIN", { exact: true }).waitFor();
+  await d.getByLabel("PIN or password", { exact: true }).waitFor();
   check("master number asks for PIN", true);
-  await d.getByLabel("PIN", { exact: true }).fill("wrong-pin-000000");
+  await d.getByLabel("PIN or password", { exact: true }).fill("wrong-pin-000000");
   await d.getByRole("button", { name: "Open" }).click();
   await d.getByText("That PIN isn't right").waitFor();
   check("wrong PIN refused", true);
-  await d.getByLabel("PIN", { exact: true }).fill(PIN);
+  await d.getByLabel("PIN or password", { exact: true }).fill(PIN);
   await d.getByRole("button", { name: "Open" }).click();
   await d.getByRole("heading", { name: "All cards" }).waitFor();
   const cardsList = d.getByRole("list", { name: "All cards" });
@@ -449,7 +449,7 @@ try {
     await f.goBack();
     await f.getByLabel("Your 13-digit member number").fill(ADMIN_CODE);
     await f.getByRole("button", { name: "Open" }).click();
-    await f.getByLabel("PIN", { exact: true }).fill(PIN);
+    await f.getByLabel("PIN or password", { exact: true }).fill(PIN);
     await f.getByRole("button", { name: "Open" }).click();
     await f.getByRole("heading", { name: "All cards" }).waitFor();
     await f.getByLabel("Search").fill(ADMIN_CODE);
@@ -478,7 +478,7 @@ try {
     await g.getByLabel("Date of birth").fill("2011-04-04");
     await g.getByLabel("Member number (13 digits)").fill(lCode);
     await g.getByLabel("Choose a PIN").fill(MPIN);
-    await g.getByLabel("PIN again").fill(MPIN);
+    await g.getByLabel("Enter it again").fill(MPIN);
     await g.getByRole("button", { name: "Save card" }).click();
     await g.waitForTimeout(300);
     await g.goBack();
@@ -507,28 +507,28 @@ try {
   const temp = `temporary-pin-${Date.now()}`;
   await d.getByText("Change the master PIN").click();
   await d.getByLabel("Current PIN").fill(PIN);
-  await d.getByLabel("New PIN", { exact: true }).fill(temp);
-  await d.getByLabel("New PIN again").fill(temp);
-  await d.getByRole("button", { name: "Change PIN" }).click();
-  await d.getByText("PIN changed").waitFor();
+  await d.getByLabel("New PIN or password", { exact: true }).fill(temp);
+  await d.getByLabel("Enter it again").fill(temp);
+  await d.getByRole("button", { name: "Save", exact: true }).click();
+  await d.getByText("Saved. Use the new one").waitFor();
   const ctxE = await browser.newContext();
   const e = await ctxE.newPage();
   await e.goto(BASE);
   await e.getByLabel("Your 13-digit member number").fill(ADMIN_CODE);
   await e.getByRole("button", { name: "Open" }).click();
-  await e.getByLabel("PIN", { exact: true }).fill(PIN);
+  await e.getByLabel("PIN or password", { exact: true }).fill(PIN);
   await e.getByRole("button", { name: "Open" }).click();
   await e.getByText("That PIN isn't right").waitFor();
-  await e.getByLabel("PIN", { exact: true }).fill(temp);
+  await e.getByLabel("PIN or password", { exact: true }).fill(temp);
   await e.getByRole("button", { name: "Open" }).click();
   await e.getByRole("heading", { name: "All cards" }).waitFor();
   check("new PIN works, old PIN doesn't", true);
   await e.getByText("Change the master PIN").click();
   await e.getByLabel("Current PIN").fill(temp);
-  await e.getByLabel("New PIN", { exact: true }).fill(PIN);
-  await e.getByLabel("New PIN again").fill(PIN);
-  await e.getByRole("button", { name: "Change PIN" }).click();
-  await e.getByText("PIN changed").waitFor();
+  await e.getByLabel("New PIN or password", { exact: true }).fill(PIN);
+  await e.getByLabel("Enter it again").fill(PIN);
+  await e.getByRole("button", { name: "Save", exact: true }).click();
+  await e.getByText("Saved. Use the new one").waitFor();
   // The first master tab used an older PIN version, so it is signed out on its next request.
   await d.reload();
   await d.getByRole("heading", { name: "CAP member cards" }).waitFor();
@@ -548,14 +548,14 @@ try {
       await route.fulfill({ response: resp });
     }, { times: 1 });
     await e.getByLabel("Current PIN").fill(PIN);
-    await e.getByLabel("New PIN", { exact: true }).fill(temp2);
-    await e.getByLabel("New PIN again").fill(temp2);
-    await e.getByRole("button", { name: "Change PIN" }).click();
+    await e.getByLabel("New PIN or password", { exact: true }).fill(temp2);
+    await e.getByLabel("Enter it again").fill(temp2);
+    await e.getByRole("button", { name: "Save", exact: true }).click();
     await e.waitForTimeout(1500); // the server has changed the PIN; the answer is held
     await e.getByRole("button", { name: "Sign out" }).click();
     await e.getByLabel("Your 13-digit member number").fill(mCode);
     await e.getByRole("button", { name: "Open" }).click();
-    await e.getByLabel("PIN", { exact: true }).fill(MPIN);
+    await e.getByLabel("PIN or password", { exact: true }).fill(MPIN);
     await e.getByRole("button", { name: "Open" }).click();
     await e.getByRole("heading", { name: "Next Person Test's card" }).waitFor();
     releasePin();

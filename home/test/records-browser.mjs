@@ -33,7 +33,7 @@ const ok = (name) => console.log(`PASS  ${name}`);
 const signInOnHome = async (p, code, pin) => {
   await p.getByLabel("13-digit code").fill(code);
   await p.getByRole("button", { name: "Continue" }).click();
-  await p.getByLabel("PIN", { exact: true }).fill(pin);
+  await p.getByLabel("PIN or password", { exact: true }).fill(pin);
   await p.getByRole("button", { name: "Sign in", exact: true }).click();
 };
 const makeCard = async (code, full_name) => {
