@@ -309,7 +309,7 @@ describe("members' PINs", () => {
   it("lets a card without a PIN choose one, once", async () => {
     const code = newCode();
     const now = Date.now();
-    // A card made by the Worker from before migration 0003: no id, no PIN.
+    // A card made by the Worker from before migration 0004: no id, no PIN.
     await env.DB.prepare("INSERT INTO cards (code, full_name, rank, dob, registered, created, updated) VALUES (?, 'Old Card', 'citizen', '2010-01-01', '2026-01-01', ?, ?)").bind(code, now, now).run();
     expect((await login(code)).json).toEqual({ needNewPin: true });
     expect((await login(code, { newPin: "short" })).status).toBe(400);
@@ -381,10 +381,11 @@ describe("master", () => {
     expect((await call("/api/admin/delete", { token: member, body: { code } })).status).toBe(403);
 
     const token = await masterToken();
-    const list = await call("/api/admin/cards", { token, body: {} });
+    const list = await call("/api/admin/cards", { token, body: { status: "" } });
     expect(list.json.cards.some((c: { code: string }) => c.code === code)).toBe(true);
     expect(list.text).not.toContain(JPEG_B64); // the list never carries photos
-    expect(list.json.rank_counts.citizen).toBeGreaterThan(0);
+    expect(list.json.cards.find((c: { code: string }) => c.code === code).status).toBe("pending"); // made publicly
+    expect(list.json.status_counts.pending).toBeGreaterThan(0);
     expect((await call("/api/admin/photo", { token, body: { code } })).json.photo).toBe(JPEG_B64);
 
     // Change rank, renewal and number; keep the photo.
@@ -460,7 +461,7 @@ describe("master", () => {
     const b = newCode();
     await call("/api/admin/save", { token, body: { ...card(a, { full_name: "Mary-Jane Quill", rank: "archivist" }), original_code: null } });
     await call("/api/admin/save", { token, body: { ...card(b, { full_name: "Percy 100% Odd_Name", rank: "archivist" }), original_code: null } });
-    const find = async (q: string, rank = "") => (await call("/api/admin/cards", { token, body: { q, rank } })).json.cards.map((c: { code: string }) => c.code);
+    const find = async (q: string, rank = "") => (await call("/api/admin/cards", { token, body: { q, rank, status: "" } })).json.cards.map((c: { code: string }) => c.code);
     expect(await find("mary jane")).toEqual([a]);
     expect(await find("MaryJane")).toEqual([a]);
     expect(await find(a.slice(4, 10))).toContain(a);
@@ -478,7 +479,7 @@ describe("master", () => {
     const longName = "Maximiliana Alexandrina Konstantina Wilhelmina Tester";
     await call("/api/admin/save", { token, body: { ...card(b, { full_name: longName }), original_code: null } });
     const find = async (q: string) => {
-      const r = await call("/api/admin/cards", { token, body: { q } });
+      const r = await call("/api/admin/cards", { token, body: { q, status: "" } });
       expect(r.status).toBe(200);
       return r.json.cards.map((c: { code: string }) => c.code);
     };
@@ -494,6 +495,61 @@ describe("master", () => {
     await call("/api/admin/save", { token, body: { ...card(a, { full_name: "Émile Durand" }), original_code: a } });
     expect(await find("emile")).toEqual([a]);
     expect(await find("angstrom")).toEqual([]);
+  });
+
+  it("makes public cards wait for approval, and lets only the master approve or reject them", async () => {
+    const token = await masterToken();
+    const pub = newCode();
+    const made = await call("/api/cards", { body: card(pub, { rank: "registrar" }) });
+    expect(made.json.card.status).toBe("pending");
+    const member = made.json.token;
+    expect((await call("/api/me", { token: member })).json.card.status).toBe("pending");
+    expect((await call("/api/login", { body: { code: pub, pin: MPIN } })).json.card.status).toBe("pending"); // still opens
+    const own = newCode();
+    expect((await call("/api/admin/save", { token, body: { ...card(own), original_code: null } })).json.card.status).toBe("approved");
+
+    // Only the master reviews; bad input and unknown numbers are refused.
+    expect((await call("/api/admin/review", { token: member, body: { code: pub, decision: "approve" } })).status).toBe(403);
+    expect((await call("/api/admin/review", { token, body: { code: pub, decision: "maybe" } })).status).toBe(400);
+    expect((await call("/api/admin/review", { token, body: { code: "12", decision: "approve" } })).status).toBe(400);
+    expect((await call("/api/admin/review", { token, body: { code: newCode(), decision: "approve" } })).status).toBe(404);
+
+    // Waiting cards: filter, counts; rank counts include approved cards only.
+    const before = await call("/api/admin/cards", { token, body: { status: "pending" } });
+    expect(before.json.cards.every((c: { status: string }) => c.status === "pending")).toBe(true);
+    expect(before.json.cards.some((c: { code: string }) => c.code === pub)).toBe(true);
+    expect(before.json.status_counts.pending).toBeGreaterThan(0);
+    const registrars = before.json.rank_counts.registrar ?? 0;
+
+    const approved = await call("/api/admin/review", { token, body: { code: pub, decision: "approve" } });
+    expect(approved.json.card.status).toBe("approved");
+    expect(approved.json.card.updated).toBeGreaterThanOrEqual(made.json.card.updated);
+    const after = await call("/api/admin/cards", { token, body: { status: "" } });
+    expect(after.json.rank_counts.registrar).toBe(registrars + 1);
+    expect(after.json.status_counts.pending).toBe(before.json.status_counts.pending - 1);
+    expect((await call("/api/me", { token: member })).json.card.status).toBe("approved");
+
+    // Reject, then change your mind; editing keeps the status.
+    expect((await call("/api/admin/review", { token, body: { code: pub, decision: "reject" } })).json.card.status).toBe("rejected");
+    expect((await call("/api/admin/cards", { token, body: { status: "rejected" } })).json.cards.map((c: { code: string }) => c.code)).toContain(pub);
+    const edited = await call("/api/admin/save", { token, body: { ...card(pub, { full_name: "Renamed Member" }), original_code: pub } });
+    expect(edited.json.card.status).toBe("rejected");
+    expect((await call("/api/admin/review", { token, body: { code: pub, decision: "approve" } })).json.card.status).toBe("approved");
+    expect((await call("/api/admin/lookup", { token, body: { codes: [pub] } })).json.cards[0].status).toBe("approved");
+  });
+
+  it("fails closed for writers and pages from before approval", async () => {
+    const token = await masterToken();
+    // A card written without a status (an older Worker during a deploy) waits for approval.
+    const raw = newCode();
+    const now = Date.now();
+    await env.DB.prepare("INSERT INTO cards (code, full_name, name_key, rank, dob, registered, created, updated) VALUES (?, 'Raw Insert', 'rawinsert', 'citizen', '2010-01-01', '2026-01-01', ?, ?)").bind(raw, now, now).run();
+    expect((await call("/api/admin/lookup", { token, body: { codes: [raw] } })).json.cards[0].status).toBe("pending");
+    // A master page from before approval sends no status: it only gets approved cards to print.
+    const old = await call("/api/admin/cards", { token, body: { q: "raw insert" } });
+    expect(old.json.cards).toEqual([]);
+    const now2 = await call("/api/admin/cards", { token, body: { q: "raw insert", status: "" } });
+    expect(now2.json.cards.map((c: { code: string }) => c.code)).toEqual([raw]);
   });
 
   it("looks cards up by number: those that still exist, as they are now", async () => {

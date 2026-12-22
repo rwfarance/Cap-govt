@@ -1,7 +1,7 @@
 // The CAP card designer page: home, designer, "my card" and the master view.
 // Only the master view offers PDF downloads (owner's rule).
 
-import { cardFace, cleanName, CODE_RE, NAME_MAX, validateFields, type CardFields, type CardRecord, type FieldErrors } from "../src/shared/card";
+import { cardFace, cleanName, CODE_RE, NAME_MAX, validateFields, type CardFields, type CardRecord, type CardStatus, type FieldErrors } from "../src/shared/card";
 import { expiresOn, formatYmd, localToday, parseYmd, toIso } from "../src/shared/dates";
 import { sheetPdf, singleCardPdf, type PrintCard } from "../src/shared/pdf";
 import { RANKS, rankOf } from "../src/shared/ranks";
@@ -305,22 +305,30 @@ function photoFor(c: CardRecord): Promise<string | null> {
 }
 
 /** A card preview canvas that redraws when its size or contents change. */
-function cardPreview(label: string, maxPixelRatio = 3): { el: HTMLCanvasElement; draw: (fields: CardFields, photo: PhotoSource, eurion: boolean) => void; dispose: () => void } {
+/** The words stamped across a card that isn't approved (none for an approved card). */
+function stampFor(status: CardStatus | undefined): string | undefined {
+  return status === "pending" ? "NOT APPROVED YET" : status === "rejected" ? "NOT APPROVED" : undefined;
+}
+
+function cardPreview(label: string, maxPixelRatio = 3): { el: HTMLCanvasElement; draw: (fields: CardFields, photo: PhotoSource, eurion: boolean, stamp?: string) => void; dispose: () => void } {
   const el = h("canvas", { class: "card-canvas", role: "img", "aria-label": label });
-  let last: [CardFields, PhotoSource, boolean] | null = null;
+  let last: [CardFields, PhotoSource, boolean, string | undefined] | null = null;
   let frame = 0;
   const paint = () => {
     frame = 0;
     if (!last || !el.isConnected) return;
     fitCanvas(el, maxPixelRatio);
-    drawCard(el, cardFace(last[0], localToday()), last[1], last[2]);
+    drawCard(el, cardFace(last[0], localToday()), last[1], last[2], last[3]);
   };
   const schedule = () => {
     if (!frame) frame = requestAnimationFrame(paint);
   };
-  const draw = (fields: CardFields, photo: PhotoSource, eurion: boolean) => {
-    last = [fields, photo, eurion];
-    el.setAttribute("aria-label", `${label}: ${fields.full_name || "no name yet"}, ${rankOf(fields.rank).title}, member number ${fields.code}`);
+  const draw = (fields: CardFields, photo: PhotoSource, eurion: boolean, stamp?: string) => {
+    last = [fields, photo, eurion, stamp];
+    el.setAttribute(
+      "aria-label",
+      `${label}: ${fields.full_name || "no name yet"}, ${rankOf(fields.rank).title}, member number ${fields.code}${stamp ? `, ${stamp.toLowerCase()}` : ""}`,
+    );
     schedule();
   };
   const resize = new ResizeObserver(schedule);
@@ -559,6 +567,10 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
   let eurion = opts.draft?.eurion ?? false;
   let photoSeq = 0; // the latest photo pick wins, even if an earlier one finishes loading later
   const cropCanvas = document.createElement("canvas");
+  // A card designed on the public page can only ever be waiting for approval, so its preview is
+  // stamped like one (a screenshot of the designer mustn't pass for a valid card). The master's
+  // editor shows the card's own status; a new master card is approved when saved.
+  const designStamp = opts.mode === "public" ? stampFor("pending") : editing ? stampFor(opts.card!.status) : undefined;
 
   const preview = cardPreview("Card preview");
   const status = statusLine();
@@ -693,7 +705,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
     } else expiresNote.textContent = "";
     const photo = sourceImg ? cropToCanvas(sourceImg, crop, cropCanvas) : null;
     // The same cleaning as when saving, so the preview is what will print.
-    preview.draw({ ...f, full_name: cleanName(f.full_name) }, photo, eurion);
+    preview.draw({ ...f, full_name: cleanName(f.full_name) }, photo, eurion, designStamp);
     setDraft({ ...opts, draft: { fields: f, sourceImg, crop, eurion, photoChanged, photoBroken: storedPhotoBroken } });
   }
   for (const el of [name, rank, dob, registered, renewed, code]) el.addEventListener("input", update);
@@ -829,7 +841,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
   };
   syncPhotoControls();
   if (storedPhotoBroken) setFieldError("photo", "The saved photo can't be opened. Choose a new picture, or press Remove photo.");
-  preview.draw({ ...start, full_name: cleanName(start.full_name) }, sourceImg ? cropToCanvas(sourceImg, crop, cropCanvas) : null, eurion);
+  preview.draw({ ...start, full_name: cleanName(start.full_name) }, sourceImg ? cropToCanvas(sourceImg, crop, cropCanvas) : null, eurion, designStamp);
   if (opts.draft) update();
   else setDraft(undefined);
   // Only real edits create a draft.
@@ -844,11 +856,20 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
   const preview = cardPreview("Your card");
   let eurion = false;
   let img: HTMLImageElement | null = null;
-  const redraw = () => preview.draw(fields, img, eurion);
+  const stamp = stampFor(card.status);
+  const redraw = () => preview.draw(fields, img, eurion, stamp);
   const exp = expiresOn(parseYmd(card.registered)!, parseYmd(card.renewed));
-  const notice = justSaved
-    ? h("p", { class: "notice", id: "saved-note" }, `Card saved. Write down your member number, ${card.code}, and remember your PIN: you'll need both to open the card again.`)
-    : null;
+  const statusText =
+    card.status === "pending"
+      ? "Waiting for approval. The Founder's office checks every new card. It isn't valid until it's approved."
+      : card.status === "rejected"
+        ? "This card wasn't approved. Ask the Founder's office."
+        : "";
+  const savedText = justSaved ? `Card saved. Write down your member number, ${card.code}, and remember your PIN: you'll need both to open the card again.` : "";
+  const notice =
+    savedText || statusText
+      ? h("p", { class: `notice${card.status === "rejected" ? " notice-error" : ""}`, id: "saved-note" }, [savedText, statusText].filter(Boolean).join(" "))
+      : null;
   const heading = h("h1", {}, `${card.full_name}'s card`);
   if (notice) heading.setAttribute("aria-describedby", "saved-note");
 
@@ -921,8 +942,27 @@ async function renderMaster(message = ""): Promise<void> {
   const listEl = h("ul", { class: "card-list", "aria-label": "All cards", tabindex: "-1" });
   const search = h("input", { type: "search", id: "m-search", placeholder: "Name or number", autocomplete: "off" });
   const rankFilter = h("select", { id: "m-rank" }, h("option", { value: "" }, "All ranks"), ...RANKS.map((r) => h("option", { value: r.key }, r.title)));
+  const statusFilter = h(
+    "select",
+    { id: "m-status" },
+    h("option", { value: "" }, "All"),
+    h("option", { value: "pending" }, "Waiting for approval"),
+    h("option", { value: "approved" }, "Approved"),
+    h("option", { value: "rejected" }, "Rejected"),
+  );
   const count = h("p", { class: "hint", "aria-live": "polite" });
-  let list: CardList = { cards: [], matched: 0, truncated: false, rank_counts: {} };
+  // "3 waiting for approval": a button that shows just those cards.
+  const waiting = h("button", { type: "button", class: "waiting-pill", hidden: true });
+  waiting.addEventListener("click", () => {
+    // Every waiting card: the other filters are cleared too.
+    clearTimeout(debounce);
+    search.value = "";
+    rankFilter.value = "";
+    statusFilter.value = "pending";
+    statusFilter.focus(); // the button hides itself now; focus goes to the filter it set
+    void load();
+  });
+  let list: CardList = { cards: [], matched: 0, truncated: false, rank_counts: {}, status_counts: { pending: 0, approved: 0, rejected: 0 } };
   const items = new Map<string, MasterItem>(); // `${code}:${updated}` -> list item, reused across searches
 
   // Thumbnails are drawn (and their photos fetched) only once they scroll into view, at 1x pixel ratio.
@@ -937,11 +977,12 @@ async function renderMaster(message = ""): Promise<void> {
   const drawItem = (item: MasterItem) => {
     item.drawn = true;
     const fields = fieldsOf(item.card);
-    item.preview.draw(fields, null, false);
+    const stamp = stampFor(item.card.status);
+    item.preview.draw(fields, null, false, stamp);
     if (item.card.has_photo) {
       photoFor(item.card)
         .then((b64) => imageFromBase64(b64))
-        .then((img) => img && item.preview.draw(fields, img, false))
+        .then((img) => img && item.preview.draw(fields, img, false, stamp))
         .catch(() => undefined);
     }
   };
@@ -970,6 +1011,38 @@ async function renderMaster(message = ""): Promise<void> {
       t.countEl.textContent = `${n} member${n === 1 ? "" : "s"}`;
       t.btn.setAttribute("aria-pressed", String(rankFilter.value === t.r.key));
     }
+  };
+
+  /** Approve (and, for a waiting card, Reject) buttons. Afterwards the list reloads with the card's new state. */
+  const reviewButtons = (c: CardRecord, itemStatus: HTMLElement): HTMLButtonElement[] => {
+    const make = (decision: "approve" | "reject") => {
+      const btn = h("button", { type: "button", class: decision === "approve" ? "btn small primary" : "btn small danger" }, decision === "approve" ? "Approve" : "Reject");
+      btn.addEventListener("click", () =>
+        busy(btn, async () => {
+          if (decision === "reject" && !confirm(`Reject ${c.full_name}'s card (${c.code})? It stays on the list as rejected until you delete it.`)) return;
+          const epoch = sessionEpoch;
+          try {
+            const res = await api.review(c.code, decision);
+            // Reviewing gives the card a new version: an unsaved edit of it moves along.
+            const draft = designerDrafts.masterEdit.get(editKey(c));
+            if (draft) {
+              designerDrafts.masterEdit.delete(editKey(c));
+              designerDrafts.masterEdit.set(editKey(res.card), { ...draft, card: res.card });
+            }
+            if (!listEl.isConnected || epoch !== sessionEpoch) return;
+            setStatus(status, `${decision === "approve" ? "Approved" : "Rejected"} ${res.card.full_name}'s card.`);
+            await load();
+            // Keep focus on this card (its new list item), or the list.
+            const next = items.get(editKey(res.card))?.li.querySelector("button");
+            (next ?? listEl).focus();
+          } catch (e) {
+            if (listEl.isConnected) handleMasterError(e, itemStatus, epoch);
+          }
+        }),
+      );
+      return btn;
+    };
+    return c.status === "pending" ? [make("approve"), make("reject")] : [make("approve")];
   };
 
   const itemFor = (c: CardRecord): MasterItem => {
@@ -1009,7 +1082,8 @@ async function renderMaster(message = ""): Promise<void> {
           const idx = list.cards.findIndex((x) => x.code === c.code);
           list.cards = list.cards.filter((x) => x.code !== c.code);
           list.matched--;
-          list.rank_counts[c.rank] = Math.max(0, (list.rank_counts[c.rank] ?? 1) - 1);
+          if (c.status === "approved") list.rank_counts[c.rank] = Math.max(0, (list.rank_counts[c.rank] ?? 1) - 1);
+          list.status_counts[c.status] = Math.max(0, list.status_counts[c.status] - 1);
           items.get(key)?.preview.dispose();
           items.delete(key);
           renderList();
@@ -1046,10 +1120,18 @@ async function renderMaster(message = ""): Promise<void> {
       h(
         "div",
         { class: "card-meta" },
-        h("p", { class: "name" }, c.full_name),
+        h("p", { class: "name" }, c.full_name, c.status === "approved" ? null : h("span", { class: `badge badge-${c.status}` }, c.status === "pending" ? "Waiting for approval" : "Rejected")),
         h("p", { class: "hint" }, h("span", { class: "mono" }, c.code), ` · ${rankOf(c.rank).title} · expires ${formatYmd(exp)}`),
       ),
-      h("div", { class: "actions" }, edit, downloadButtons(() => fields, () => photoFor(c), itemStatus), reset, del),
+      h(
+        "div",
+        { class: "actions" },
+        ...(c.status === "approved" ? [] : reviewButtons(c, itemStatus)),
+        edit,
+        c.status === "approved" ? downloadButtons(() => fields, () => photoFor(c), itemStatus) : null,
+        reset,
+        del,
+      ),
       itemStatus,
     );
     const item: MasterItem = { li, card: c, drawn: false, preview };
@@ -1071,11 +1153,14 @@ async function renderMaster(message = ""): Promise<void> {
     const shown = list.cards.length;
     count.textContent = list.truncated
       ? `Showing the first ${shown.toLocaleString()} of ${list.matched.toLocaleString()} matching cards. Search to narrow it down.`
-      : `${shown} card${shown === 1 ? "" : "s"}${search.value.trim() || rankFilter.value ? " match" : ""}`;
+      : `${shown} card${shown === 1 ? "" : "s"}${search.value.trim() || rankFilter.value || statusFilter.value ? " match" : ""}`;
     for (const [b, eurion] of [[allWith, true], [allPlain, false]] as const) {
       const which = list.truncated ? `Download the first ${shown.toLocaleString()}` : "Download all";
       b.textContent = `${which}, ${eurion ? "with" : "no"} EURion`;
     }
+    const pending = list.status_counts.pending;
+    waiting.hidden = !pending || statusFilter.value === "pending";
+    waiting.textContent = `${pending.toLocaleString()} waiting for approval`;
     syncRanks();
   };
 
@@ -1084,7 +1169,7 @@ async function renderMaster(message = ""): Promise<void> {
     const seq = ++loadSeq;
     const epoch = sessionEpoch;
     try {
-      const res = await api.allCards(search.value.trim(), rankFilter.value);
+      const res = await api.allCards(search.value.trim(), rankFilter.value, statusFilter.value);
       if (seq !== loadSeq || epoch !== sessionEpoch) return; // a newer search answered first, or signed out
       list = res;
       renderList();
@@ -1098,6 +1183,7 @@ async function renderMaster(message = ""): Promise<void> {
     debounce = window.setTimeout(load, 250);
   });
   rankFilter.addEventListener("change", () => void load());
+  statusFilter.addEventListener("change", () => void load());
 
   /** Shows a request's error, unless it was made in an earlier sign-in (`epoch`, noted before it was sent). */
   const handleMasterError = (e: unknown, where: HTMLElement, epoch: number) => {
@@ -1110,9 +1196,11 @@ async function renderMaster(message = ""): Promise<void> {
     const b = h("button", { type: "button", class: eurion ? "btn primary" : "btn" }, eurion ? "Download all, with EURion" : "Download all, no EURion");
     b.addEventListener("click", () =>
       busy(b, async () => {
-        const shown = list.cards;
-        const missing = list.truncated ? list.matched - shown.length : 0;
-        if (!shown.length) return setStatus(status, "No cards to download.", "error");
+        // Only approved cards are printed.
+        const shown = list.cards.filter((c) => c.status === "approved");
+        const notApproved = list.cards.length - shown.length;
+        const missing = list.truncated ? list.matched - list.cards.length : 0;
+        if (!shown.length) return setStatus(status, notApproved ? "None of these cards is approved yet, so there's nothing to print." : "No cards to download.", "error");
         const epoch = sessionEpoch;
         const left = () => epoch !== sessionEpoch || !status.isConnected; // signed out, or left the list
         type Photo = Awaited<ReturnType<typeof printablePhoto>>;
@@ -1149,8 +1237,14 @@ async function renderMaster(message = ""): Promise<void> {
           const current = new Map(now.cards.map((c) => [c.code, c]));
           const print: Array<{ card: CardRecord; photo: Photo }> = [];
           const gone: CardRecord[] = [];
+          const unapproved: CardRecord[] = []; // approval taken back meanwhile
           for (const [i, c] of shown.entries()) {
-            const cur = current.get(c.code);
+            const found = current.get(c.code);
+            if (found && found.status !== "approved") {
+              unapproved.push(found);
+              continue;
+            }
+            const cur = found;
             let photo = photos[i] ?? null;
             if (cur && photo && cur.updated !== c.updated) photo = await photoOrGone(cur);
             if (!cur || !photo) gone.push(c);
@@ -1158,7 +1252,13 @@ async function renderMaster(message = ""): Promise<void> {
           }
           if (left()) return;
           const goneNames = gone.map((c) => c.full_name).join(", ");
-          if (!print.length) return setStatus(status, `No cards to download: ${goneNames} no longer found (deleted, or given a new number).`, "error");
+          if (!print.length) {
+            const why = [
+              gone.length ? `${goneNames} no longer found (deleted, or given a new number)` : "",
+              unapproved.length ? `${unapproved.map((c) => c.full_name).join(", ")} no longer approved` : "",
+            ].filter(Boolean);
+            return setStatus(status, `No cards to download: ${why.join("; ")}.`, "error");
+          }
           setStatus(status, "Making the PDF…");
           const bad = new Set(print.filter((p) => p.photo.bad).map((p) => p.card.code));
           const bytes = await sheetPdf(
@@ -1172,6 +1272,7 @@ async function renderMaster(message = ""): Promise<void> {
             status,
             `Downloaded ${print.length.toLocaleString()} card${print.length === 1 ? "" : "s"}, 8 per page.` +
               (missing ? ` ${missing.toLocaleString()} more matching card${missing === 1 ? " isn't" : "s aren't"} in it: search or pick a rank to print the rest.` : "") +
+              (notApproved + unapproved.length ? ` Left out because not approved: ${(notApproved + unapproved.length).toLocaleString()}.` : "") +
               (gone.length ? ` No longer found (deleted, or given a new number), so left out: ${goneNames}.` : "") +
               (badNames.length ? ` These photos couldn't be printed, so their frames are empty: ${badNames.join(", ")}.` : ""),
             badNames.length || gone.length || missing ? "error" : "info",
@@ -1199,7 +1300,9 @@ async function renderMaster(message = ""): Promise<void> {
         { class: "toolbar panel" },
         h("div", { class: "field" }, h("label", { for: "m-search" }, "Search"), search),
         h("div", { class: "field" }, h("label", { for: "m-rank" }, "Rank"), rankFilter),
+        h("div", { class: "field" }, h("label", { for: "m-status" }, "Status"), statusFilter),
         h("div", { class: "actions" }, newBtn, allWith, allPlain),
+        waiting,
         count,
         status,
       ),

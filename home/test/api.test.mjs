@@ -119,6 +119,7 @@ test("a pass signs the member in on that site, once, and only in the browser tha
   const won = both.filter(Boolean);
   assert.equal(won.length, 1, "used once");
   assert.equal(won[0].code, code);
+  assert.equal(won[0].status, "pending", "made publicly, not approved yet");
   assert.match(won[0].card_id, /^[0-9a-f]{32}$/);
   const { ref } = won[0];
   assert.equal((await sso("check", "records", ref)).code, code);

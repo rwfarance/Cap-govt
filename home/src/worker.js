@@ -88,7 +88,8 @@ export class Sso extends WorkerEntrypoint {
     return who ? { ref: row.ref, ...who } : null;
   }
 
-  /** Who a carried-over sign-in belongs to, or null once it has ended. Ask on every request. */
+  /** Who a carried-over sign-in belongs to, or null once it has ended. Ask on every request.
+   *  `status` is pending, approved or rejected: give powers to approved cards only. */
   async check(site, ref) {
     if (!TOKEN_RE.test(ref ?? "")) return null;
     const s = await this.env.DB.prepare(
@@ -97,7 +98,7 @@ export class Sso extends WorkerEntrypoint {
       .bind(ref, site, Date.now())
       .first();
     const card = s && (await sessionCard(this.env, s));
-    return card ? { card_id: s.card_id, code: card.code, full_name: card.full_name, rank: card.rank, until: s.until } : null;
+    return card ? { card_id: s.card_id, code: card.code, full_name: card.full_name, rank: card.rank, status: card.status, until: s.until } : null;
   }
 
   /** Signs out everywhere. */
@@ -275,7 +276,7 @@ async function masterPinVer(env) {
   return Number(row?.v) || 1;
 }
 
-const CARD_COLUMNS = "c.code, c.full_name, c.rank, c.dob, c.registered, c.renewed, c.has_photo, c.created, c.updated";
+const CARD_COLUMNS = "c.code, c.full_name, c.rank, c.dob, c.registered, c.renewed, c.status, c.has_photo, c.created, c.updated";
 const toCard = (r) => ({ ...r, has_photo: !!r.has_photo });
 
 /** The card a member session opens, while it exists and its PIN is still the one that was used. */

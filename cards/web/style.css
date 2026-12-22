@@ -91,6 +91,13 @@ input[aria-invalid=true], select[aria-invalid=true] { border-color: var(--danger
 /* Empty status regions stay in the page (so later messages are announced) but take no space. */
 .status:empty { margin: 0; min-height: 0; }
 .notice { background: #eef3ef; border: 1px solid #b7cbbf; border-radius: 10px; padding: 10px 14px; margin: 0 0 16px; }
+.notice-error { background: #fbeeec; border-color: #e3b4ae; color: var(--danger); }
+/* Card status in the master list */
+.badge { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; font-size: .78rem; font-weight: 700; vertical-align: middle; }
+.badge-pending { background: #fff4d6; color: #6b4e00; border: 1px solid #e7c96b; }
+.badge-rejected { background: #fbeeec; color: var(--danger); border: 1px solid #e3b4ae; }
+.waiting-pill { font: inherit; font-weight: 700; justify-self: start; align-self: start; min-height: 40px; padding: 6px 14px; border-radius: 999px; cursor: pointer; background: #fff4d6; color: #6b4e00; border: 1px solid #e7c96b; }
+.waiting-pill:hover { background: #ffecb8; }
 .linklike { font: inherit; color: var(--green); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; font-weight: 700; min-height: 24px; }
 
 /* Home */
@@ -116,7 +123,7 @@ input[aria-invalid=true], select[aria-invalid=true] { border-color: var(--danger
 
 /* Master */
 .toolbar { display: grid; gap: 0 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); align-items: end; margin-bottom: 16px; }
-.toolbar .actions, .toolbar .hint, .toolbar .status { grid-column: 1 / -1; }
+.toolbar .actions, .toolbar .hint, .toolbar .status, .toolbar .waiting-pill { grid-column: 1 / -1; }
 .toolbar .actions { margin-bottom: 8px; }
 .card-list { list-style: none; padding: 0; margin: 0 0 20px; display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
 .card-item { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; display: flex; flex-direction: column; gap: 10px; }

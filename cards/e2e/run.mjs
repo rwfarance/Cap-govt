@@ -132,9 +132,12 @@ try {
   await a.getByLabel("Show the EURion pattern").check();
   await a.waitForTimeout(400);
   await a.screenshot({ path: join(OUT, "designer.png"), fullPage: true });
+  check("the public designer's preview is stamped NOT APPROVED YET", ((await a.locator("canvas.card-canvas").first().getAttribute("aria-label")) ?? "").includes("not approved yet"));
   await a.getByRole("button", { name: "Save card" }).click();
   await a.getByRole("heading", { name: `${name}'s card` }).waitFor();
   check("saved card opens", true);
+  check("a new public card waits for approval", ((await a.locator("#saved-note").textContent()) ?? "").includes("Waiting for approval"));
+  check("its preview is stamped NOT APPROVED YET", ((await a.locator("canvas.card-canvas").first().getAttribute("aria-label")) ?? "").includes("not approved yet"));
   await a.waitForTimeout(400);
   await a.screenshot({ path: join(OUT, "my-card.png"), fullPage: true });
   check("card creator gets no download buttons", (await a.getByRole("button", { name: /Letter PDF|Download/ }).count()) === 0);
@@ -177,6 +180,7 @@ try {
   await c.getByRole("button", { name: "Open" }).click();
   await c.getByRole("heading", { name: `${name}'s card` }).waitFor();
   check("member opens own card (spaces allowed)", true);
+  check("opening a waiting card says so", ((await c.locator("#saved-note").textContent()) ?? "").includes("Waiting for approval"));
   await c.waitForTimeout(500);
   await c.screenshot({ path: join(OUT, "phone-card.png"), fullPage: true });
   check("member gets no download buttons", (await c.getByRole("button", { name: /Letter PDF|Download/ }).count()) === 0);
@@ -210,6 +214,25 @@ try {
   await d.waitForTimeout(600);
   await d.waitForTimeout(600);
   await d.screenshot({ path: join(OUT, "master.png"), fullPage: true });
+
+  // The new card waits for approval: the "waiting" button shows every waiting card (clearing other
+  // filters), and the card has no PDF buttons yet.
+  await d.getByLabel("Rank", { exact: true }).selectOption("founder");
+  await d.getByRole("button", { name: /waiting for approval/ }).click();
+  await d.getByText(/^\d+ cards? match$/).waitFor(); // the filtered list has arrived
+  check("the waiting button clears the other filters", (await d.getByLabel("Rank", { exact: true }).inputValue()) === "" && (await d.getByLabel("Status").inputValue()) === "pending");
+  await cardsList.getByRole("listitem").filter({ hasText: code }).waitFor();
+  check("the master's Waiting filter shows the new card", (await cardsList.getByText("Waiting for approval").count()) === (await cardsList.getByRole("listitem").count()));
+  check("a waiting card has no PDF buttons", (await cardsList.getByRole("listitem").filter({ hasText: code }).getByRole("button", { name: /Letter PDF/ }).count()) === 0);
+  await cardsList.getByRole("listitem").filter({ hasText: code }).getByRole("button", { name: "Approve" }).click();
+  await d.getByText(`Approved ${name}'s card.`).waitFor();
+  await d.getByLabel("Status").selectOption("");
+  await cardsList.getByRole("listitem").filter({ hasText: code }).getByRole("button", { name: "Letter PDF, with EURion" }).waitFor();
+  check("approving a card gives it PDF buttons", true);
+  await c.reload();
+  await c.getByRole("heading", { name: `${name}'s card` }).waitFor();
+  await c.waitForTimeout(500);
+  check("the member sees the card approved after reloading", (await c.locator("#saved-note").count()) === 0);
 
   // Only the master downloads: one card, both versions.
   {
@@ -342,6 +365,8 @@ try {
     await d.getByRole("heading", { name: "All cards" }).waitFor();
     await d.getByLabel("Search").fill("Broken Photo Test");
     await bItem.waitFor();
+    await bItem.getByRole("button", { name: "Approve" }).click();
+    await d.getByText("Approved Broken Photo Test's card.").waitFor();
     await Promise.all([d.waitForEvent("download"), bItem.getByRole("button", { name: "Letter PDF, no EURion" }).click()]);
     await bItem.getByText("couldn't be printed").waitFor();
     check("a PDF of that card reports the photo", true);
@@ -440,10 +465,18 @@ try {
     await g.goBack();
     await g.getByRole("heading", { name: "Late Save Test's card" }).waitFor({ timeout: 10_000 });
     check("a save finished after Back still shows the new card's number", ((await g.locator("#saved-note").textContent()) ?? "").includes(lCode));
-    await ctxG.close();
     await d.getByLabel("Search").fill(lCode);
     const lItem = cardsList.getByRole("listitem").filter({ hasText: lCode });
     await lItem.waitFor();
+    await lItem.getByRole("button", { name: "Reject" }).click();
+    await d.getByText("Rejected Late Save Test's card.").waitFor();
+    check("a rejected card is marked in the list", (await lItem.getByText("Rejected").count()) === 1);
+    await g.unroute("**/api/cards");
+    await g.reload();
+    await g.getByRole("heading", { name: "Late Save Test's card" }).waitFor();
+    check("the member sees the card wasn't approved", ((await g.locator("#saved-note").textContent()) ?? "").includes("wasn't approved"));
+    check("a rejected card is stamped NOT APPROVED", ((await g.locator("canvas.card-canvas").first().getAttribute("aria-label")) ?? "").includes("not approved"));
+    await ctxG.close();
     await lItem.getByRole("button", { name: "Delete" }).click();
     await d.getByText("Deleted Late Save Test's card.").waitFor();
     await d.getByLabel("Search").fill("");

@@ -1,6 +1,6 @@
 // Calls to the Worker's JSON API. The sign-in token lives in sessionStorage, so closing the tab signs out.
 
-import type { CardFields, CardRecord, FieldErrors } from "../src/shared/card";
+import type { CardFields, CardRecord, CardStatus, FieldErrors } from "../src/shared/card";
 
 const TOKEN_KEY = "cap-cards-token";
 
@@ -58,7 +58,9 @@ export interface CardList {
   cards: CardRecord[];
   matched: number;
   truncated: boolean;
+  /** Approved cards per rank. */
   rank_counts: Record<string, number>;
+  status_counts: Record<CardStatus, number>;
 }
 
 export type LoginResult = { needPin: true } | { needNewPin: true } | { role: "master"; token: string } | { role: "member"; token: string; card: CardRecord };
@@ -75,7 +77,8 @@ export const api = {
     call<{ role: "member"; token: string; card: CardRecord }>("POST", "/api/cards", { ...fields, photo, pin }),
   changeMyPin: (current: string, next: string) => call<{ token: string }>("POST", "/api/me/pin", { current, next }),
   resetPin: (code: string) => call<{ reset: string }>("POST", "/api/admin/reset-pin", { code }),
-  allCards: (q = "", rank = "") => call<CardList>("POST", "/api/admin/cards", { q, rank }),
+  allCards: (q = "", rank = "", status = "") => call<CardList>("POST", "/api/admin/cards", { q, rank, status }),
+  review: (code: string, decision: "approve" | "reject") => call<{ card: CardRecord }>("POST", "/api/admin/review", { code, decision }),
   lookup: (codes: string[]) => call<{ cards: CardRecord[] }>("POST", "/api/admin/lookup", { codes }),
   photoOf: (code: string) => call<{ photo: string | null }>("POST", "/api/admin/photo", { code }),
   save: (originalCode: string | null, fields: CardFields, photo: string | null | undefined) =>

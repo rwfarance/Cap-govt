@@ -14,7 +14,12 @@ export interface CardFields {
   renewed: string | null; // YYYY-MM-DD or null
 }
 
+/** pending: made on the public page, waiting for the master; approved: valid; rejected: not approved. */
+export type CardStatus = "pending" | "approved" | "rejected";
+export const CARD_STATUSES: readonly CardStatus[] = ["pending", "approved", "rejected"];
+
 export interface CardRecord extends CardFields {
+  status: CardStatus;
   has_photo: boolean;
   created: number;
   updated: number;

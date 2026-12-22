@@ -83,6 +83,8 @@ function j(t) {
     const d = Y(), l = Math.round((U(r) - U(d)) / 864e5);
     ee(d, r) > 0 ? i = { label: "Expired", kind: "bad" } : l <= 30 && (i = { label: l <= 0 ? "Expires today" : `Renew soon \xB7 ${l} ${l === 1 ? "day" : "days"} left`, kind: "warn" });
   }
+  if (t.status === "pending") i = { label: "Waiting for approval", kind: "warn" };
+  if (t.status === "rejected") i = { label: "Not approved", kind: "bad" };
   return { dob: s, issued: n, renewed: a, expires: r, status: i };
 }
 function H(t) {
@@ -323,7 +325,7 @@ function de() {
 function ue(t, s) {
   return t.length ? e("div", { class: "table-wrap" }, e("table", {}, e("caption", { class: "sr-only" }, "Member accounts"), e("thead", {}, e("tr", {}, e("th", { scope: "col" }, "Member"), e("th", { scope: "col" }, "Rank"), e("th", { scope: "col" }, "Code"), e("th", { scope: "col" }, "Issued"), e("th", { scope: "col" }, "Expires"))), e("tbody", {}, t.map((n) => {
     const a = F(n.rank), r = j(n);
-    return e("tr", {}, e("td", {}, e("div", { class: "who-cell" }, n.has_photo ? e("img", { class: "thumb", src: `/api/admin/photo?code=${n.code}&v=${n.updated}`, alt: "", loading: "lazy" }) : e("span", { class: "thumb", "aria-hidden": "true" }, z(n.full_name)), e("span", {}, e("strong", {}, n.full_name), R(n.created, s) ? [" ", J()] : null))), e("td", {}, e("span", { class: "chip", style: "padding:2px 10px;font-size:14px" }, e("span", { class: "dot", style: `background:${a.dot}` }), a.title)), e("td", { class: "mono" }, H(n.code)), e("td", {}, r.issued ? S(r.issued) : "\u2014"), e("td", {}, r.expires ? S(r.expires) : "\u2014", " ", e("span", { class: `pill ${r.status.kind}` }, r.status.kind === "ok" ? "Active" : r.status.kind === "bad" ? "Expired" : "Renew soon")));
+    return e("tr", {}, e("td", {}, e("div", { class: "who-cell" }, n.has_photo ? e("img", { class: "thumb", src: `/api/admin/photo?code=${n.code}&v=${n.updated}`, alt: "", loading: "lazy" }) : e("span", { class: "thumb", "aria-hidden": "true" }, z(n.full_name)), e("span", {}, e("strong", {}, n.full_name), R(n.created, s) ? [" ", J()] : null))), e("td", {}, e("span", { class: "chip", style: "padding:2px 10px;font-size:14px" }, e("span", { class: "dot", style: `background:${a.dot}` }), a.title)), e("td", { class: "mono" }, H(n.code)), e("td", {}, r.issued ? S(r.issued) : "\u2014"), e("td", {}, r.expires ? S(r.expires) : "\u2014", " ", e("span", { class: `pill ${r.status.kind}` }, /^(Waiting|Not)/.test(r.status.label) ? r.status.label : r.status.kind === "ok" ? "Active" : r.status.kind === "bad" ? "Expired" : "Renew soon")));
   })))) : e("p", { class: "empty" }, "No accounts match.");
 }
 readRequest();

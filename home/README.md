@@ -17,9 +17,11 @@ Everyone signs in here once, with their CAP code and PIN. Other CAP sites send p
 3. The site's Worker calls `HOME.redeem(site, pass, verifier)` and keeps the `ref` it gets.
 4. On every request the site calls `HOME.check(site, ref)`. Signing out anywhere, changing or resetting the PIN, or deleting the card ends it at once.
 
+`check` also says whether the card is approved. Give powers to approved cards only.
+
 Never give powers for a card's `rank`: anyone can choose any rank when they make a card. Tie them to `card_id`, not to the code, which can be changed or reused.
 
-Bindings: `DB` (cap-home), `CARDS_DB` (cap-cards) and `CARDS` (the `cards` Worker). Cards must be deployed, with its migration 0003, before Home.
+Bindings: `DB` (cap-home), `CARDS_DB` (cap-cards) and `CARDS` (the `cards` Worker). Cards must be deployed, with its migration 0004, before Home is of any use; but Home must exist with its `Sso` entrypoint before Cards can bind to it, so on a first deploy upload Home and then Cards straight after.
 
 ## Test
 
