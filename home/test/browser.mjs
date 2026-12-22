@@ -2,7 +2,7 @@
 //   npm run test:browser
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { CARDS, HOME, start } from "./setup.mjs";
+import { CARDS, HOME, MASTER, MASTER_PIN, start } from "./setup.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const { mf } = await start();
@@ -82,6 +82,70 @@ try {
   assert.ok(!urls.some((u) => /pass=|\d{13}/.test(u)), "no pass or code in any address a server sees");
   assert.deepEqual(errors, []);
   ok("no pass or code reaches a server log, and no page errors");
+
+  // ---- clicking a photo opens the card ----
+  const maker = await open();
+  await maker.goto(CARDS);
+  const photo = await maker.evaluate(() => {
+    const c = Object.assign(document.createElement("canvas"), { width: 624, height: 800 });
+    const g = c.getContext("2d");
+    g.fillStyle = "#c81e1e", g.fillRect(0, 0, 624, 800);
+    return c.toDataURL("image/jpeg", 0.9).split(",")[1];
+  });
+  const withPhoto = { code: "3000000000002", full_name: "Photo Person", rank: "governor", dob: "2001-02-03", registered: "2026-12-01", renewed: null, pin: "photo-pin-01", photo };
+  assert.equal((await mf.dispatchFetch(`${CARDS}/api/cards`, { method: "POST", body: JSON.stringify(withPhoto) })).status, 201);
+  // The middle of the photo frame and of the card's background, as drawn on the open card.
+  const drawn = (page) => page.locator("dialog canvas").evaluate((c) => {
+    const at = (x, y) => [...c.getContext("2d").getImageData(Math.round((c.width * x) / 243), Math.round((c.height * y) / 153), 1, 1).data];
+    return { photo: at(35, 45), background: at(125, 145), width: c.clientWidth };
+  });
+  const isRed = ([r, g, b]) => r > 170 && g < 70 && b < 70;
+  const redPhoto = async (page) => {
+    for (let i = 0; i < 40; i++) {
+      if (isRed((await drawn(page)).photo)) return true;
+      await page.waitForTimeout(50);
+    }
+    return false;
+  };
+
+  const desk = await open();
+  await desk.goto(HOME);
+  await signInOnHome(desk, MASTER, MASTER_PIN);
+  const opener = desk.getByRole("button", { name: "Open Photo Person's card" });
+  await opener.click();
+  await desk.getByRole("dialog", { name: "Photo Person's card" }).waitFor();
+  assert.ok(await redPhoto(desk), "the card shows the member's photo");
+  const seen = await drawn(desk);
+  assert.equal(seen.background[3], 255, "the card itself is drawn");
+  assert.ok(seen.width >= 600, `the card is large (${seen.width})`);
+  if (process.env.SHOTS) await desk.screenshot({ path: `${process.env.SHOTS}/home-open-card.png` });
+  await desk.keyboard.press("Escape");
+  await desk.locator("dialog").waitFor({ state: "detached" });
+  assert.ok(await opener.evaluate((el) => el === document.activeElement), "focus returns to the photo");
+  await desk.getByRole("button", { name: "Open Shared Person's card" }).click();
+  await desk.getByRole("dialog", { name: "Shared Person's card" }).waitFor();
+  assert.ok(!isRed((await drawn(desk)).photo));
+  if (process.env.SHOTS) await desk.screenshot({ path: `${process.env.SHOTS}/home-open-card-no-photo.png` });
+  await desk.mouse.click(5, 5);
+  await desk.locator("dialog").waitFor({ state: "detached" });
+  if (process.env.SHOTS) await desk.screenshot({ path: `${process.env.SHOTS}/home-founder.png`, fullPage: true });
+  ok("on the founder's page, a member's photo or initials open their card");
+
+  const own = await open();
+  await own.setViewportSize({ width: 390, height: 780 });
+  await own.goto(HOME);
+  await signInOnHome(own, withPhoto.code, withPhoto.pin);
+  await own.getByRole("button", { name: "Open your card" }).click();
+  await own.getByRole("dialog", { name: "Photo Person's card" }).waitFor();
+  assert.ok(await redPhoto(own));
+  const fits = await own.locator("dialog").evaluate((d) => { const r = d.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; });
+  assert.ok(fits, "the open card fits a phone screen");
+  if (process.env.SHOTS) await own.screenshot({ path: `${process.env.SHOTS}/home-own-card-phone.png` });
+  await own.getByRole("button", { name: "Close" }).click();
+  await own.locator("dialog").waitFor({ state: "detached" });
+  if (process.env.SHOTS) await own.screenshot({ path: `${process.env.SHOTS}/home-own-phone.png` });
+  ok("a member's own photo opens their card, also on a phone");
+  assert.deepEqual(errors, []);
 } catch (e) {
   failed = true;
   console.log("FAIL ", e.message, errors);

@@ -1,4 +1,6 @@
-"use strict";
+import { cardFace } from "../../cards/src/shared/card";
+import { drawCard, fitCanvas, loadCardFonts, stampFor } from "../../cards/web/canvas";
+
 const N = "https://cards.capgov.workers.dev/", pe = 12096e5, A = [{ key: "founder", tier: "I", title: "Founder", dot: "#fbbf24" }, { key: "governor", tier: "II", title: "Governor", dot: "#059669" }, { key: "chancellor", tier: "III", title: "Chancellor", dot: "#0284c7" }, { key: "magistrate", tier: "IV", title: "Magistrate", dot: "#6366f1" }, { key: "bureau-director", tier: "V", title: "Bureau Director", dot: "#0d9488" }, { key: "treasurer", tier: "VI", title: "Treasurer", dot: "#ca8a04" }, { key: "registrar", tier: "VII", title: "Registrar", dot: "#f43f5e" }, { key: "archivist", tier: "VIII", title: "Archivist", dot: "#78716c" }, { key: "schoolmaster", tier: "IX", title: "Schoolmaster", dot: "#0891b2" }, { key: "chartered-member", tier: "X", title: "Chartered Member", dot: "#8b5cf6" }, { key: "citizen", tier: "XI", title: "Citizen", dot: "#94a3b8" }, { key: "resident", tier: "XII", title: "Resident", dot: "#d4d4d8" }], K = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], q = ["#1d4593", "#1d7446", "#8a3ffc", "#b3261e", "#0e7490", "#9a5b00", "#5b4ec2", "#2f6f4f"], x = document.getElementById("app"), M = document.getElementById("signout"), B = document.getElementById("who");
 function e(t, s = {}, ...n) {
   const a = document.createElement(t);
@@ -163,6 +165,35 @@ async function carryOn() {
   location.replace(url);
 }
 
+// ---------- a member's card, opened from their photo ----------
+/** Opens a large picture of the card, drawn exactly as CAP Cards draws it. `photoUrl` is null without a photo. */
+function openCard(card, photoUrl) {
+  const canvas = e("canvas", { class: "card-canvas", role: "img", "aria-label": `Card of ${card.full_name}, ${F(card.rank).title}, code ${card.code}` });
+  const note = e("p", { class: "status", role: "status" });
+  const box = e("dialog", { class: "card-dialog", "aria-labelledby": "card-dialog-h" }, e("h2", { id: "card-dialog-h" }, `${card.full_name}'s card`), canvas, note, e("button", { class: "btn", type: "button", onclick: () => box.close() }, "Close"));
+  let img = null;
+  const draw = () => {
+    if (!box.isConnected) return;
+    fitCanvas(canvas);
+    drawCard(canvas, cardFace(card, Y()), img, false, stampFor(card.status));
+  };
+  const resize = new ResizeObserver(draw);
+  box.addEventListener("click", (ev) => ev.target === box && box.close()); // the backdrop
+  box.addEventListener("close", () => { resize.disconnect(), box.remove(); });
+  x.append(box); // inside the page's view, so signing out takes it away too
+  box.showModal();
+  resize.observe(canvas);
+  loadCardFonts().then(draw);
+  if (!photoUrl) return;
+  const loading = new Image();
+  loading.src = photoUrl;
+  loading.decode().then(() => { img = loading, draw(); }, () => b(note, "Couldn't load the photo. Close this and try again.", "error"));
+}
+/** The member's photo (or initials) as a button that opens their card. */
+function photoButton(card, photoUrl, cls, label) {
+  return e("button", { class: `photo-open ${cls}`, type: "button", "aria-label": label, title: label, onclick: () => openCard(card, photoUrl) }, photoUrl ? e("img", { src: photoUrl, alt: "", loading: "lazy" }) : z(card.full_name));
+}
+
 function P(t = "", s = "error") {
   _(null), document.title = "Cap Government \xB7 Home";
   const field = (label, input, hint) => {
@@ -221,7 +252,7 @@ function ie(t) {
   _(t);
   const s = t.card, n = F(s.rank), a = j(s);
   document.title = `${s.full_name} \xB7 Cap Government`;
-  const r = s.has_photo ? e("img", { class: "idcard-photo", src: `/api/me/photo?v=${s.updated}`, alt: "" }) : e("div", { class: "idcard-photo" }, z(s.full_name)), i = e("div", { class: "idcard", "aria-hidden": "true" }, e("div", { class: "idcard-top" }, e("span", {}, "\u2605 Cap Government"), e("span", {}, "Member card")), e("div", { class: "idcard-body" }, r, e("div", {}, e("div", { class: "idcard-name" }, s.full_name), e("div", { class: "idcard-rank" }, e("span", { class: "dot", style: `background:${n.dot}` }), `${n.title} \xB7 Tier ${n.tier}`))), e("div", { class: "idcard-num" }, e("div", {}, e("small", {}, "Member code"), L(s.code)), e("div", {}, e("small", {}, "Expires"), a.expires ? S(a.expires) : "\u2014"))), d = e("span", { class: "mono" }, L(s.code)), l = e("button", { class: "linkish", type: "button", "aria-pressed": "false" }, "Show");
+  const r = photoButton(s, s.has_photo ? `/api/me/photo?v=${s.updated}` : null, "idcard-photo", "Open your card"), i = e("div", { class: "idcard" }, e("div", { class: "idcard-top", "aria-hidden": "true" }, e("span", {}, "\u2605 Cap Government"), e("span", {}, "Member card")), e("div", { class: "idcard-body" }, r, e("div", { "aria-hidden": "true" }, e("div", { class: "idcard-name" }, s.full_name), e("div", { class: "idcard-rank" }, e("span", { class: "dot", style: `background:${n.dot}` }), `${n.title} \xB7 Tier ${n.tier}`))), e("div", { class: "idcard-num", "aria-hidden": "true" }, e("div", {}, e("small", {}, "Member code"), L(s.code)), e("div", {}, e("small", {}, "Expires"), a.expires ? S(a.expires) : "\u2014"))), d = e("span", { class: "mono" }, L(s.code)), l = e("button", { class: "linkish", type: "button", "aria-pressed": "false" }, "Show");
   l.addEventListener("click", () => {
     const o = l.getAttribute("aria-pressed") === "true";
     d.textContent = o ? L(s.code) : H(s.code), l.textContent = o ? "Show" : "Hide", l.setAttribute("aria-pressed", String(!o));
@@ -325,7 +356,7 @@ function de() {
 function ue(t, s) {
   return t.length ? e("div", { class: "table-wrap" }, e("table", {}, e("caption", { class: "sr-only" }, "Member accounts"), e("thead", {}, e("tr", {}, e("th", { scope: "col" }, "Member"), e("th", { scope: "col" }, "Rank"), e("th", { scope: "col" }, "Code"), e("th", { scope: "col" }, "Issued"), e("th", { scope: "col" }, "Expires"))), e("tbody", {}, t.map((n) => {
     const a = F(n.rank), r = j(n);
-    return e("tr", {}, e("td", {}, e("div", { class: "who-cell" }, n.has_photo ? e("img", { class: "thumb", src: `/api/admin/photo?code=${n.code}&v=${n.updated}`, alt: "", loading: "lazy" }) : e("span", { class: "thumb", "aria-hidden": "true" }, z(n.full_name)), e("span", {}, e("strong", {}, n.full_name), R(n.created, s) ? [" ", J()] : null))), e("td", {}, e("span", { class: "chip", style: "padding:2px 10px;font-size:14px" }, e("span", { class: "dot", style: `background:${a.dot}` }), a.title)), e("td", { class: "mono" }, H(n.code)), e("td", {}, r.issued ? S(r.issued) : "\u2014"), e("td", {}, r.expires ? S(r.expires) : "\u2014", " ", e("span", { class: `pill ${r.status.kind}` }, /^(Waiting|Not)/.test(r.status.label) ? r.status.label : r.status.kind === "ok" ? "Active" : r.status.kind === "bad" ? "Expired" : "Renew soon")));
+    return e("tr", {}, e("td", {}, e("div", { class: "who-cell" }, photoButton(n, n.has_photo ? `/api/admin/photo?code=${n.code}&v=${n.updated}` : null, "thumb", `Open ${n.full_name}'s card`), e("span", {}, e("strong", {}, n.full_name), R(n.created, s) ? [" ", J()] : null))), e("td", {}, e("span", { class: "chip", style: "padding:2px 10px;font-size:14px" }, e("span", { class: "dot", style: `background:${a.dot}` }), a.title)), e("td", { class: "mono" }, H(n.code)), e("td", {}, r.issued ? S(r.issued) : "\u2014"), e("td", {}, r.expires ? S(r.expires) : "\u2014", " ", e("span", { class: `pill ${r.status.kind}` }, /^(Waiting|Not)/.test(r.status.label) ? r.status.label : r.status.kind === "ok" ? "Active" : r.status.kind === "bad" ? "Expired" : "Renew soon")));
   })))) : e("p", { class: "empty" }, "No accounts match.");
 }
 readRequest();

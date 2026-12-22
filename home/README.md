@@ -7,7 +7,7 @@ Everyone signs in here once, with their CAP code and PIN. Other CAP sites send p
 - `src/worker.js`: the server, and the `Sso` entrypoint other CAP Workers use through a service binding. It isn't reachable from the web.
 - `src/app.js`, `src/app.css`: the page. Recovered from the live site after the original source was lost, so most names in them are still minified.
 - `migrations/`: the tables in `cap-home`.
-- `build.mjs`: puts the modules to deploy in `dist/`.
+- `build.mjs`: puts the modules to deploy in `dist/`. It bundles the page with the card drawing from `../cards`, so a card opened from a photo looks the same as in CAP Cards. Redeploy Home when that drawing changes.
 - `test/`: Home and the real Cards and Records Workers run together.
 
 ## How a sign-in is carried to another site

@@ -2,7 +2,7 @@
 // Text is placed one character at a time at the Helvetica/Courier widths, in Arimo and Cousine
 // (same widths), so the preview matches the printed card.
 
-import type { CardFace } from "../src/shared/card";
+import type { CardFace, CardStatus } from "../src/shared/card";
 import { CARD_H, CARD_RADIUS, CARD_W, cardOps, rrectPath, type PathSeg } from "../src/shared/layout";
 import { charWidth, type FontId } from "../src/shared/metrics";
 import { HALO_WIDTH } from "../src/shared/pdf";
@@ -29,6 +29,11 @@ export function loadCardFonts(): Promise<void> {
 }
 
 export type PhotoSource = HTMLImageElement | HTMLCanvasElement | ImageBitmap | null;
+
+/** The words stamped across a card that isn't approved (none for an approved card). */
+export function stampFor(status: CardStatus | undefined): string | undefined {
+  return status === "pending" ? "NOT APPROVED YET" : status === "rejected" ? "NOT APPROVED" : undefined;
+}
 
 /** Draws the card filling the canvas (which should have the card's 243:153 shape). */
 /**

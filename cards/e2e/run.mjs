@@ -247,6 +247,25 @@ try {
     check("master downloads one card", names[0] === `CAP-card-${code}-eurion.pdf` && names[1] === `CAP-card-${code}.pdf`, names.join(", "));
   }
 
+  // Clicking a card's picture opens it large, with the photo; Escape and a click outside close it.
+  {
+    const open = d.getByRole("button", { name: `Open ${name}'s card` });
+    await open.click();
+    const dialog = d.getByRole("dialog", { name: `${name}'s card` });
+    await dialog.waitFor();
+    await d.waitForTimeout(600); // the photo
+    const w = await dialog.locator("canvas").evaluate((el) => el.clientWidth);
+    check("clicking a card's picture opens it large", w >= 600, `${w} px`);
+    await d.screenshot({ path: join(OUT, "open-card.png") });
+    await d.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    check("closing the open card returns to its picture", await open.evaluate((el) => el === document.activeElement));
+    await open.click();
+    await d.mouse.click(5, 5);
+    await dialog.waitFor({ state: "detached" });
+    check("a click outside closes the open card", true);
+  }
+
   // Edit: change rank and renewal.
   const item = cardsList.getByRole("listitem").filter({ hasText: code });
   await item.getByRole("button", { name: "Edit" }).click();

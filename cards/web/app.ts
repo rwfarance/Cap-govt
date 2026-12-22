@@ -6,7 +6,7 @@ import { expiresOn, formatYmd, localToday, parseYmd, toIso } from "../src/shared
 import { sheetPdf, singleCardPdf, type PrintCard } from "../src/shared/pdf";
 import { RANKS, rankOf } from "../src/shared/ranks";
 import { api, ApiError, getToken, setToken, type CardList } from "./api";
-import { drawCard, fitCanvas, loadCardFonts, type PhotoSource } from "./canvas";
+import { drawCard, fitCanvas, loadCardFonts, stampFor, type PhotoSource } from "./canvas";
 import { base64ToBytes, canvasToJpegBase64, cropToCanvas, DEFAULT_CROP, loadImage, type Crop } from "./photo";
 
 // ---------- tiny DOM helper ----------
@@ -305,11 +305,6 @@ function photoFor(c: CardRecord): Promise<string | null> {
 }
 
 /** A card preview canvas that redraws when its size or contents change. */
-/** The words stamped across a card that isn't approved (none for an approved card). */
-function stampFor(status: CardStatus | undefined): string | undefined {
-  return status === "pending" ? "NOT APPROVED YET" : status === "rejected" ? "NOT APPROVED" : undefined;
-}
-
 function cardPreview(label: string, maxPixelRatio = 3): { el: HTMLCanvasElement; draw: (fields: CardFields, photo: PhotoSource, eurion: boolean, stamp?: string) => void; dispose: () => void } {
   const el = h("canvas", { class: "card-canvas", role: "img", "aria-label": label });
   let last: [CardFields, PhotoSource, boolean, string | undefined] | null = null;
@@ -930,6 +925,31 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
 
 // ---------- master ----------
 
+/** Opens a large picture of a card over the list. It lives in the view, so leaving the view closes it. */
+function openCardPicture(c: CardRecord): void {
+  const preview = cardPreview("Card");
+  const fields = fieldsOf(c);
+  const stamp = stampFor(c.status);
+  const status = statusLine();
+  const close = h("button", { type: "button", class: "btn" }, "Close");
+  const box = h("dialog", { class: "card-dialog", "aria-labelledby": "card-dialog-h" }, h("h2", { id: "card-dialog-h" }, `${c.full_name}'s card`), preview.el, status, close);
+  close.addEventListener("click", () => box.close());
+  box.addEventListener("click", (e) => {
+    if (e.target === box) box.close(); // the backdrop: the dialog itself has no padding of its own to click
+  });
+  box.addEventListener("close", () => {
+    preview.dispose();
+    box.remove();
+  });
+  app.append(box);
+  box.showModal();
+  preview.draw(fields, null, false, stamp);
+  photoFor(c)
+    .then((b64) => imageFromBase64(b64))
+    .then((img) => img && preview.draw(fields, img, false, stamp))
+    .catch(() => box.isConnected && setStatus(status, "Couldn't load the photo. Close this and try again.", "error"));
+}
+
 interface MasterItem {
   li: HTMLLIElement;
   card: CardRecord;
@@ -1033,7 +1053,7 @@ async function renderMaster(message = ""): Promise<void> {
             setStatus(status, `${decision === "approve" ? "Approved" : "Rejected"} ${res.card.full_name}'s card.`);
             await load();
             // Keep focus on this card (its new list item), or the list.
-            const next = items.get(editKey(res.card))?.li.querySelector("button");
+            const next = items.get(editKey(res.card))?.li.querySelector<HTMLButtonElement>(".actions button");
             (next ?? listEl).focus();
           } catch (e) {
             if (listEl.isConnected) handleMasterError(e, itemStatus, epoch);
@@ -1090,7 +1110,7 @@ async function renderMaster(message = ""): Promise<void> {
           setStatus(status, `Deleted ${c.full_name}'s card.`);
           // Keep keyboard focus in the list: the next card's Edit, or the list itself.
           const next = list.cards[Math.min(idx, list.cards.length - 1)];
-          const nextBtn = next ? items.get(`${next.code}:${next.updated}`)?.li.querySelector("button") : null;
+          const nextBtn = next ? items.get(`${next.code}:${next.updated}`)?.li.querySelector<HTMLButtonElement>(".actions button") : null;
           (nextBtn ?? listEl).focus();
           void load(); // bring counts and the list back in line with the server
         } catch (e) {
@@ -1113,10 +1133,12 @@ async function renderMaster(message = ""): Promise<void> {
         }
       }),
     );
+    const open = h("button", { type: "button", class: "card-open", "aria-label": `Open ${c.full_name}'s card` }, preview.el);
+    open.addEventListener("click", () => openCardPicture(c));
     const li = h(
       "li",
       { class: "card-item" },
-      preview.el,
+      open,
       h(
         "div",
         { class: "card-meta" },
