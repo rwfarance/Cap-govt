@@ -38,6 +38,7 @@ const ONCE_MS = 7 * DAY * 1000;   // a one-time sign-in link works once, within 
 const ONCE_MAX = 20;              // unused one-time links per official at a time
 const NEW_LIMIT = 30;             // new records (and Notary book lines) each official other than a Founder may start per 24 hours
 const STORE_MAX = 16 << 20;       // all records together, history and earlier versions included: every visitor loads them
+const FOLDERS_MAX = 200;           // folders on the Registry
 const FULL = 'The records database is full. Delete drafts that are no longer needed, or ask the site\'s maintainer to raise the limit.';
 const BUILD = '__BUILD__';        // changes with every release, so lists cached by browsers are fetched again
 const CHANGED = 'This record changed while you were saving. Try again.';
@@ -166,6 +167,11 @@ async function schema(env) {
     'CREATE TABLE IF NOT EXISTS link_tokens (hash TEXT PRIMARY KEY, official TEXT NOT NULL, created INTEGER NOT NULL, until INTEGER NOT NULL, used INTEGER, by TEXT NOT NULL)',
     'CREATE INDEX IF NOT EXISTS link_tokens_official ON link_tokens (official)',
     'CREATE INDEX IF NOT EXISTS made_by_at ON made (by, at)',
+    // Folders on the Registry. Which folder a record is in is kept here and not in the record, so putting a sealed
+    // record in a folder changes neither the record nor its fingerprint. `key` keeps two names from being alike.
+    'CREATE TABLE IF NOT EXISTS folders (id TEXT PRIMARY KEY, name TEXT NOT NULL, key TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, by TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS places (doc TEXT PRIMARY KEY, folder TEXT NOT NULL)',
+    'CREATE INDEX IF NOT EXISTS places_folder ON places (folder)',
   ].map(s => env.DB.prepare(s)));
   // Tables made by earlier versions lack these columns.
   for (const [t, c, type] of [['officials', 'sess', 'TEXT'], ['files', 'sha', 'TEXT'], ['files', 'by', 'TEXT'], ['files', 'kept', 'INTEGER'], ['files', 'priv', 'INTEGER'],
@@ -644,11 +650,11 @@ async function writeDoc(env, me, cur, body, method, id, now) {
     return res;
   }
   const input = {};
-  for (const k of Object.keys(body)) if (!SERVER_OWNED.includes(k) && k !== 'from' && k !== 'seen') input[k] = body[k];
+  for (const k of Object.keys(body)) if (!SERVER_OWNED.includes(k) && k !== 'from' && k !== 'seen' && k !== 'folder') input[k] = body[k];
 
   if (!cur) {
     if (method !== 'PUT') no('No such record.', 404);
-    if (/^(registry|notary-book|officials|edit-)/i.test(id) || id.includes('~')) no('That record id is reserved.', 400);
+    if (/^(registry|notary-book|officials|edit-|folder-)/i.test(id) || id.includes('~')) no('That record id is reserved.', 400);
     const d = input;
     vobj(d, DOC, 'record', ['format', 'status']);
     for (const k of ['notary', 'amend', 'a4']) if (d[k] != null) no('A new record cannot already be notarized, amended or have an A4 PDF.');
@@ -843,6 +849,68 @@ const HIDDEN = {
 };
 const shown = (col, me) => me || !own(HIDDEN, col) ? '' : ` AND NOT COALESCE(${HIDDEN[col]}, 0)`;
 
+/* ---------- folders ---------- */
+// Everyone else sees a folder only while it holds a record they can see, and is never told that a private record is
+// in one. So a folder's name stays with the officials until a public record is put in it.
+async function folderList(env, me) {
+  const [fs, ps] = await env.DB.batch([
+    env.DB.prepare('SELECT id, name FROM folders ORDER BY key'),
+    env.DB.prepare(`SELECT places.doc, places.folder FROM places JOIN records ON records.col = 'docs' AND records.id = places.doc WHERE 1${shown('docs', me)}`),
+  ]);
+  const used = new Set(ps.results.map(p => p.folder));
+  return { folders: fs.results.filter(f => me || used.has(f.id)), places: Object.fromEntries(ps.results.map(p => [p.doc, p.folder])) };
+}
+function folderName(v) {
+  const name = typeof v === 'string' ? v.replace(/[\s\x00-\x1f\x7f]+/g, ' ').trim() : '';
+  if (!name) no('Give the folder a name.', 400);
+  if (name.length > 80) no('The name is too long (at most 80 characters).', 400);
+  return { name, key: name.normalize('NFKC').toLowerCase() };
+}
+function folderDocs(v) {
+  if (!Array.isArray(v) || v.length > 1000 || v.some(x => typeof x !== 'string' || !ID.test(x))) no('The records to move must be a list of record ids.', 400);
+  return JSON.stringify(v);
+}
+const PLACE = "INSERT INTO places (doc, folder) SELECT r.id, f.id FROM records r JOIN folders f ON f.id = ? WHERE r.col = 'docs' AND r.id IN (SELECT value FROM json_each(?)) ON CONFLICT (doc) DO UPDATE SET folder = excluded.folder";
+async function folders(req, env, me, id) {
+  const m = req.method;
+  if ((m === 'GET' || m === 'HEAD') && !id) return json(await folderList(env, me));
+  if (!can(me, 'draft') && !can(me, 'file')) return bad(`You need the “${PERM_NAMES.draft}” or “${PERM_NAMES.file}” permission to change folders.`, 403);
+  const TAKEN = 'There is already a folder with that name.', GONE = 'That folder is gone. Reload the page.';
+  try {
+    if (m === 'POST' && !id) {   // a new folder, with the given records in it
+      const b = await readJSON(req, 262144), { name, key } = folderName(b.name), docs = folderDocs(b.docs ?? []), fid = rand().slice(0, 12);
+      const r = await env.DB.batch([
+        env.DB.prepare('INSERT INTO folders (id, name, key, created, by) SELECT ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM folders) < ?').bind(fid, name, key, Date.now(), me.name, FOLDERS_MAX),
+        env.DB.prepare(PLACE).bind(fid, docs),
+      ]);
+      if (!r[0].meta.changes) return bad(`There can be at most ${FOLDERS_MAX} folders. Delete one first.`, 409);
+      return json({ id: fid, ...await folderList(env, me) });
+    }
+    if (m === 'POST' && id === 'move') {   // into a folder, or out of any (folder: '')
+      const b = await readJSON(req, 262144), docs = folderDocs(b.docs);
+      if (b.folder === '') await env.DB.prepare('DELETE FROM places WHERE doc IN (SELECT value FROM json_each(?))').bind(docs).run();
+      else {
+        if (typeof b.folder !== 'string' || !await env.DB.prepare('SELECT 1 AS x FROM folders WHERE id = ?').bind(b.folder).first()) return bad(GONE, 404);
+        await env.DB.prepare(PLACE).bind(b.folder, docs).run();
+      }
+      return json(await folderList(env, me));
+    }
+    if (m === 'PATCH' && id) {
+      const { name, key } = folderName((await readJSON(req, 4096)).name);
+      const r = await env.DB.prepare('UPDATE folders SET name = ?, key = ? WHERE id = ?').bind(name, key, id).run();
+      return r.meta.changes ? json(await folderList(env, me)) : bad(GONE, 404);
+    }
+    if (m === 'DELETE' && id) {   // the records in it stay, in no folder
+      await env.DB.batch([env.DB.prepare('DELETE FROM places WHERE folder = ?').bind(id), env.DB.prepare('DELETE FROM folders WHERE id = ?').bind(id)]);
+      return json(await folderList(env, me));
+    }
+  } catch (e) {
+    if (/UNIQUE/i.test(e.message)) return bad(TAKEN, 409);
+    throw e;
+  }
+  return bad('Method not allowed.', 405);
+}
+
 /* ---------- registration records ---------- */
 // One unsigned draft for every CAP card that is not rejected, readable by officials only. It holds the name, the
 // rank and the dates on the card, never the member number (it signs people in) or the date of birth. The id comes
@@ -925,6 +993,7 @@ async function record(req, env, me, col, id) {
     const r = await env.DB.batch([
       env.DB.prepare("INSERT INTO meta (k, v) SELECT ?, '1' WHERE EXISTS (SELECT 1 FROM records WHERE col = ? AND id = ? AND data = ?)").bind(flag, col, id, row.data),
       mine('DELETE FROM records WHERE col = ? AND id = ? AND %MINE%', col, id),
+      ...(col === 'docs' ? [mine('DELETE FROM places WHERE doc = ? AND %MINE%', id)] : []),
       addBytes(-row.data.length),
       gen(col),
       unflag,
@@ -951,6 +1020,8 @@ async function record(req, env, me, col, id) {
     row ? mine('UPDATE records SET data = ?, updated = ? WHERE col = ? AND id = ? AND %MINE%', s, now, col, id)
       : mine('INSERT INTO records (col, id, data, updated) SELECT ?, ?, ?, ? WHERE %MINE%', col, id, s, now),
   ];
+  // A new record can start in a folder (in none, if that folder was deleted meanwhile).
+  if (!row && col === 'docs' && typeof body.folder === 'string' && body.folder) st.push(mine('INSERT OR REPLACE INTO places (doc, folder) SELECT ?, id FROM folders WHERE id = ? AND %MINE%', id, body.folder));
   // The sealed version goes into the history.
   if (w.version) st.push(mine(`INSERT OR REPLACE INTO records (col, id, data, updated) SELECT 'versions', ?, ?, ? WHERE %MINE%`, w.version.id, vs, now), gen('versions'));
   // Files the record now uses are marked, so the clean-up of unused uploads never looks at them again.
@@ -991,6 +1062,7 @@ async function handle(req, env) {
     if (m = /^\/_blob\/([a-f0-9]{32})$/.exec(p)) return blob(req, env, m[1]);
     if (p === '/api/session') return json(await identify(req, env));
     if (p === '/api/registrations') return registrations(req, env, await session(req, env));
+    if (p === '/api/folders') return folders(req, env, await session(req, env));
     if (p === '/api/officials') return officials(req, env, await session(req, env));
     if (m = /^\/api\/col\/([a-z]+)$/.exec(p)) {
       if (!COLS.has(m[1])) return bad('Unknown collection.', 404);
@@ -1029,6 +1101,7 @@ async function handle(req, env) {
   if (m = /^\/api\/officials\/([a-z0-9]{1,40})$/.exec(p)) return officials(req, env, me, m[1]);
   if (m = /^\/api\/officials\/([a-z0-9]{1,40})\/links$/.exec(p)) return onceLinks(req, env, me, m[1]);
   if (p === '/api/registrations') return registrations(req, env, me);
+  if (m = /^\/api\/folders(?:\/([a-z0-9]{1,40}))?$/.exec(p)) return folders(req, env, me, m[1]);
   if (p === '/api/upload' && method === 'POST') return upload(req, env, me);
   if (m = /^\/api\/lock\/([^/]+)$/.exec(p)) {
     const id = decodeURIComponent(m[1]);
