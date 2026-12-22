@@ -205,6 +205,15 @@
   };
   /* registration records: one for each CAP account, made by a Founder */
   const registrations = { status: async () => api('GET', '/api/registrations'), make: async () => { const r = await api('POST', '/api/registrations', {}); C('docs').gen++; await load('docs'); return r; } };
+  /* folders: everyone may see the ones holding records they can see; officials who draft or file change them */
+  const FO = '/api/folders';
+  const folders = {
+    list: async () => api('GET', FO),
+    make: async (name, docs = []) => api('POST', FO, { name, docs }),
+    move: async (docs, folder) => api('POST', FO + '/move', { docs, folder }),
+    rename: async (id, name) => api('PATCH', FO + '/' + encodeURIComponent(id), { name }),
+    remove: async id => api('DELETE', FO + '/' + encodeURIComponent(id)),
+  };
   /* editing locks: one official edits a draft at a time */
   const locks = {
     acquire: async id => { await tabReady; return api('POST', '/api/lock/' + encodeURIComponent(id), {}); },
@@ -212,7 +221,7 @@
     // When the page is closed: let go of the lock at once rather than when it lapses.
     releaseOnExit: id => { try { fetch('/api/lock/' + encodeURIComponent(id), { method: 'DELETE', credentials: 'same-origin', headers: H, keepalive: true }); } catch {} },
   };
-  window.claude = { use: async n => { const s = await sess; return ({ db, user, downloads, officials, registrations: s.me?.founder ? registrations : null, assets: s.me ? assets : null, locks: s.me ? locks : null })[n] ?? null; } };
+  window.claude = { use: async n => { const s = await sess; return ({ db, user, downloads, officials, folders, registrations: s.me?.founder ? registrations : null, assets: s.me ? assets : null, locks: s.me ? locks : null })[n] ?? null; } };
 
   /* ---- editor sign-in ---- */
   function signIn(fromLink, me, once, member) {

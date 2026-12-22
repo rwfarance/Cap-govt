@@ -314,3 +314,55 @@ test("a private record's files, earlier versions and Notary book lines are priva
   assert.equal((await pub(RECORDS, "/api/doc/versions/privfile~v1")).data.exists, false);
   assert.equal((await list(pub)).some((x) => x.id === "pubfile"), true);
 });
+
+test("folders: made, filled, renamed and deleted by officials, without touching the records", async () => {
+  const { b, o } = await connected({ perms: ["draft"] });
+  const h = { "x-cg-me": o.id };
+  const put = async (id, d) => { const r = await b(RECORDS, `/api/doc/docs/${id}`, d, { method: "PUT", headers: h }); assert.equal(r.status, 200, r.text); };
+  const call = (path, body, method) => b(RECORDS, `/api/folders${path}`, body, { method, headers: h });
+  const stored = (id) => w.records.prepare("SELECT data FROM records WHERE col = 'docs' AND id = ?").bind(id).first("data");
+  await put("fo-open", plain({ name: "Open note" }));
+  await put("fo-priv", plain({ name: "Private note", private: true }));
+  const before = [await stored("fo-open"), await stored("fo-priv")];
+
+  // A folder with only a private record in it, or none, is not shown to the public, by name, id or place.
+  const made = await call("", { name: "  Secret\n plans ", docs: ["fo-priv", "no-such-record"] });
+  assert.equal(made.status, 200, made.text);
+  const id = made.data.id;
+  assert.deepEqual(made.data.folders.find((f) => f.id === id), { id, name: "Secret plans" });
+  assert.equal(made.data.places["fo-priv"], id);
+  assert.ok(!("no-such-record" in made.data.places));
+  const visitor = browser(), member = browser();
+  await capSignIn(member, await makeCard("Folder Member"));
+  for (const x of [visitor, member]) assert.deepEqual((await x(RECORDS, "/api/folders")).data, { folders: [], places: {} });
+
+  // Once a public record is in it, the public sees the folder and that record, still not the private one.
+  assert.equal((await call("/move", { docs: ["fo-open"], folder: id })).status, 200);
+  assert.deepEqual((await visitor(RECORDS, "/api/folders")).data, { folders: [{ id, name: "Secret plans" }], places: { "fo-open": id } });
+  assert.deepEqual([await stored("fo-open"), await stored("fo-priv")], before);
+
+  // A record is in one folder at a time, and a new one can start in a folder.
+  const two = (await call("", { name: "Second" })).data.id;
+  assert.equal((await call("/move", { docs: ["fo-open"], folder: two })).data.places["fo-open"], two);
+  await put("fo-new", { ...plain({ name: "Started inside" }), folder: two });
+  assert.equal((await call("")).data.places["fo-new"], two);
+  assert.ok(!(await stored("fo-new")).includes(two));
+
+  for (const [path, body, method, status] of [
+    ["", { name: "SECRET PLANS" }, "POST", 409], ["", { name: " " }, "POST", 400], ["", { name: "x".repeat(81) }, "POST", 400], ["", { name: "ok", docs: [1] }, "POST", 400],
+    [`/${two}`, { name: "secret plans" }, "PATCH", 409], ["/gone", { name: "x" }, "PATCH", 404], ["/move", { docs: ["fo-open"], folder: "gone" }, "POST", 404],
+  ]) assert.equal((await call(path, body, method)).status, status, `${method} ${path} ${JSON.stringify(body)}`);
+  assert.equal((await call(`/${two}`, { name: "Renamed" }, "PATCH")).data.folders.find((f) => f.id === two).name, "Renamed");
+
+  // Only officials who draft or file may change folders.
+  const { b: other, o: oo } = await connected({ perms: ["notarize"] });
+  assert.equal((await other(RECORDS, "/api/folders", { name: "No" }, { headers: { "x-cg-me": oo.id } })).status, 403);
+  for (const x of [visitor, member]) assert.equal((await x(RECORDS, `/api/folders/${two}`, undefined, { method: "DELETE" })).status, 401);
+
+  // Deleting a record forgets its place; deleting a folder keeps its records.
+  assert.equal((await b(RECORDS, "/api/doc/docs/fo-new", undefined, { method: "DELETE", headers: h })).status, 200);
+  assert.equal((await w.records.prepare("SELECT COUNT(*) AS n FROM places WHERE doc = 'fo-new'").first()).n, 0);
+  const left = await call(`/${two}`, undefined, "DELETE");
+  assert.ok(!left.data.folders.some((f) => f.id === two) && !("fo-open" in left.data.places));
+  assert.equal(await stored("fo-open"), before[0]);
+});

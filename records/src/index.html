@@ -81,6 +81,13 @@ h1{font:400 clamp(32px,5vw,48px)/1.05 Tinos,'Times New Roman',serif;margin:0 0 1
 .pick input{width:24px;height:24px;min-height:0;padding:0;margin:0;cursor:pointer;accent-color:#2f6bd8;box-shadow:0 0 0 2px #fff,0 1px 6px rgb(0 0 0/.5);border-radius:3px}
 .selbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px}
 .selbar[hidden]{display:none}
+.folders{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:10px;list-style:none;margin:0;padding:22px 0 0}
+.folders:empty{display:none}
+.folders a{display:flex;align-items:center;gap:12px;min-height:60px;padding:8px 14px;border-radius:10px;background:rgb(255 255 255/.13);color:#fff;text-decoration:none}
+.folders a:hover{background:rgb(255 255 255/.22)}
+.folders svg{flex:none;width:30px;height:30px;color:#ffd479}
+.folders b{display:block;font-weight:600;line-height:1.25;overflow-wrap:anywhere}
+.folders span span{display:block;font-size:14px;opacity:.85}
 #printout{display:none}
 .card{display:flex;flex-direction:column;text-decoration:none;color:#fff}
 .thumb{position:relative;aspect-ratio:1/1.13;background:light-dark(#fff,#eceae4);border-radius:3px;overflow:hidden;box-shadow:0 1px 0 rgb(0 0 0/.25),0 16px 30px -14px rgb(0 0 0/.6);transition:transform .15s}
@@ -224,6 +231,7 @@ dialog p{margin:0 0 8px}
     </nav>
     <div class="acts" id="macts" hidden>
       <button type="button" class="pri" id="bnew">Create a file</button>
+      <button type="button" id="bfold">New folder</button>
       <button type="button" id="bfile">File a PDF</button>
     </div>
   </div>
@@ -257,7 +265,7 @@ const titleCase=s=>String(s||'').toLowerCase().split(' ').map((w,i)=>i&&SMALL.te
 const dispName=d=>d.name||titleCase(lines(d.title).join(' ').replace(/\{[^}]*\}/g,'').trim())||'Untitled document';
 const roman=n=>{let r='';for(const[v,s]of[[50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']])while(n>=v){r+=s;n-=v}return r};
 
-const S={me:null,locks:null,offs:null,offList:[],offState:'loading',offErr:'',docs:new Map(),notary:[],off:{founders:['','',''],notary:'',state:'',county:'',nbLink:''},ready:false,slow:false,dead:false,err:'',db:null,regs:null,regMissing:0,assets:null,dl:null};
+const S={me:null,locks:null,offs:null,offList:[],offState:'loading',offErr:'',docs:new Map(),notary:[],off:{founders:['','',''],notary:'',state:'',county:'',nbLink:''},ready:false,slow:false,dead:false,err:'',db:null,regs:null,regMissing:0,fold:null,folders:new Map(),places:{},foldGen:0,foldOk:false,assets:null,dl:null};
 let cur={v:'registry'},E=null,restored=null;
 const filt={q:'',k:'',s:'all'};
 const VERS=new Map(),VRES=new Map();
@@ -607,7 +615,7 @@ const a4offer=d=>!S.me?.founder&&!a4Stale(d)&&!!VRES.get(d.id)?.a4bad&&!d.a4?.di
 const a4ok=d=>d.format!=='file'&&!!S.assets&&!a4Behind(d)&&(d.status==='sealed'?(can('seal')||can('notarize'))&&(S.me.founder||a4Stale(d)||a4offer(d)):d.status==='template'?false:can(edPerm(d)));
 const myNotary=()=>S.me?.role==='Notary Public'?S.me.name:notaryName();
 const dupNum=(num,id)=>num&&[...S.docs.values()].find(x=>x.id!==id&&txt(x.num).toUpperCase()===txt(num).toUpperCase());
-const newId=num=>{const s=(num||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');return s&&!S.docs.has(s)&&!/^(registry|notary-book|officials|edit-)/.test(s)?s:'d-'+rid()};
+const newId=num=>{const s=(num||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');return s&&!S.docs.has(s)&&!/^(registry|notary-book|officials|edit-|folder-)/.test(s)?s:'d-'+rid()};
 function suggest(d,id){
   const stop=/^(THE|OF|AND|FOR|A|AN|TO|IN|ON)$/i,l0=lines(d.lead)[0]||'';
   let base=l0.replace(/^(PROJECT|SUBJECT)\s*:\s*/i,'');
@@ -639,10 +647,50 @@ function openDlg(html,onSubmit,wide){
 const ferr=(f,t)=>{$('.err',f).textContent=t;return false};
 const FOOT=(ok,cls='pri')=>`<p class="err" role="alert"></p><div class="dfoot"><button value="cancel" formnovalidate>Cancel</button><button class="${cls}" value="ok">${ok}</button></div>`;
 
+/* folders: which one a record is in is kept beside the records, so moving a sealed record leaves it untouched */
+const folderOf=id=>{const f=S.places[id];return S.folders.has(f)?f:''};
+const canFold=()=>!!S.fold&&(can('draft')||can('file'));
+const inFolder=()=>cur.v==='registry'&&S.folders.has(cur.f)?cur.f:'';
+const folderSel=()=>S.folders.size&&canFold()?`<label for="nfold">Folder</label><select id="nfold"><option value="">No folder</option>${[...S.folders].map(([id,n])=>`<option value="${esc(id)}"${id===inFolder()?' selected':''}>${esc(n)}</option>`).join('')}</select>`:'';
+const folderPut=f=>{const v=$('#nfold',f)?.value;return v?{folder:v}:{}};
+function setFolders(r){S.foldGen++;S.foldOk=true;S.folders=new Map(r.folders.map(f=>[f.id,f.name]));S.places=r.places}
+async function loadFolders(){
+  if(!S.fold)return;const gen=S.foldGen;
+  try{const r=await S.fold.list();if(gen!==S.foldGen)return;const was=JSON.stringify([[...S.folders],S.places,S.foldOk]);setFolders(r);if(was!==JSON.stringify([[...S.folders],S.places,S.foldOk]))schedule()}catch{}
+}
+const nFiles=n=>`${n} file${n===1?'':'s'}`;
+// Enter in the name box makes the folder; on its own it would press the first button, Cancel.
+const nameBox=f=>{const i=$('#foname',f);i.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();f.requestSubmit($('button[value=ok]',f))}});i.select();i.focus()};
+function openFolder(){
+  const ids=cur.v==='registry'?[...SEL].filter(id=>S.docs.has(id)):[];
+  const f=openDlg(`<h2>New folder</h2><label for="foname">Name</label><input id="foname" maxlength="80" autocomplete="off">${ids.length?`<label class="chk"><input type="checkbox" id="fosel" checked> Put the ${ids.length===1?'ticked file':ids.length+' ticked files'} in it</label>`:''}<p class="hint">The public sees a folder only when it holds a file they can see.</p>${FOOT('Make folder')}`,async f=>{
+    const name=$('#foname',f).value.trim();if(!name)return ferr(f,'Give the folder a name.');
+    const put=!!$('#fosel',f)?.checked,r=await S.fold.make(name,put?ids:[]);setFolders(r);if(put)SEL.clear();
+    location.hash='folder-'+r.id;
+  });
+  nameBox(f);
+}
+function openMove(ids){
+  const here=new Set(ids.map(folderOf)),one=here.size===1?[...here][0]:null;
+  openDlg(`<h2>Move ${ids.length===1?esc(dispName(S.docs.get(ids[0])||{})):nFiles(ids.length)}</h2><p>${S.folders.size?'Choose a folder. The public can see its name once it holds a file they can see.':'There are no folders yet. Press New folder at the top of the page to make one.'}</p><div class="tpls">${[...S.folders].filter(([id])=>id!==one).map(([id,n])=>`<button value="f:${esc(id)}"><b>${esc(n)}</b></button>`).join('')}${one===''?'':'<button value="f:"><b>No folder</b><span>Back to the main list</span></button>'}</div><p class="err" role="alert"></p><div class="dfoot"><button value="cancel" formnovalidate>Cancel</button></div>`,async(f,sub)=>{
+    setFolders(await S.fold.move(ids,sub.value.slice(2)));for(const id of ids)SEL.delete(id);schedule();
+  });
+}
+function openRename(id){
+  const f=openDlg(`<h2>Rename the folder</h2><label for="foname">Name</label><input id="foname" maxlength="80" autocomplete="off" value="${esc(S.folders.get(id))}">${FOOT('Rename')}`,async f=>{
+    const name=$('#foname',f).value.trim();if(!name)return ferr(f,'Give the folder a name.');
+    setFolders(await S.fold.rename(id,name));schedule();
+  });
+  nameBox(f);
+}
+function openRmFolder(id){
+  openDlg(`<h2>Delete the folder ${esc(S.folders.get(id))}?</h2><p>The files in it are kept. They go back to the main list.</p>${FOOT('Delete folder')}`,async()=>{setFolders(await S.fold.remove(id));location.hash='registry'});
+}
+
 function openNew(){
-  openDlg(`<h2>Create a file</h2><p>Choose what to start from. Text in {braces} stays highlighted until you replace it.</p><label class="chk"><input type="checkbox" id="npriv"> Officials only: hide it from the public. This can’t be changed later.</label><div class="tpls">${Object.entries(TPL).map(([k,t])=>`<button value="${k}"><b>${esc(t.label)}</b><span>${esc(t.note)}</span></button>`).join('')}</div><p class="err" role="alert"></p><div class="dfoot"><button value="cancel" formnovalidate>Cancel</button></div>`,async(f,sub)=>{
+  openDlg(`<h2>Create a file</h2><p>Choose what to start from. Text in {braces} stays highlighted until you replace it.</p><label class="chk"><input type="checkbox" id="npriv"> Officials only: hide it from the public. This can’t be changed later.</label>${folderSel()}<div class="tpls">${Object.entries(TPL).map(([k,t])=>`<button value="${k}"><b>${esc(t.label)}</b><span>${esc(t.note)}</span></button>`).join('')}</div><p class="err" role="alert"></p><div class="dfoot"><button value="cancel" formnovalidate>Cancel</button></div>`,async(f,sub)=>{
     const t=TPL[sub.value];if(!t)return;const id='d-'+rid();
-    await S.db.doc('docs/'+id).set({format:'drafted',status:'draft',from:t.label,name:'',drive:'',...($('#npriv',f).checked?{private:true}:{}),...t.d(S.off)});
+    await S.db.doc('docs/'+id).set({format:'drafted',status:'draft',from:t.label,name:'',drive:'',...($('#npriv',f).checked?{private:true}:{}),...folderPut(f),...t.d(S.off)});loadFolders();
     location.hash='edit-'+id;
   });
 }
@@ -665,7 +713,7 @@ function openFile(){
   infoCache=null;
   const f=openDlg(`<h2>File a PDF</h2><p>Store an executed document in the registry. The details below fill in from the PDF's first page; check them before filing.</p>
 <label for="fp">PDF file</label><input type="file" id="fp" accept="application/pdf,.pdf">
-<p class="hint" id="fprog"></p>${fileFields()}
+<p class="hint" id="fprog"></p>${fileFields()}${folderSel()}
 ${can('seal')?'<label class="chk"><input type="checkbox" id="fseal" checked> Seal on filing (locks the record)</label>':''}
 <p class="hint">Filed by ${esc(who())}.</p>
 ${FOOT('File it')}`,async f=>{
@@ -688,7 +736,7 @@ ${FOOT('File it')}`,async f=>{
     const id=newId(num),drive=v('fu');
     const d={format:'file',kind:$('#fk',f).value,name:v('fn'),title:$('#ft',f).value.trim(),numLabel:v('fl')||'ACT NO.',num,lead:$('#fs',f).value.trim(),date:$('#fd',f).value,drive,
       file:{asset:up.id,name:pdfName(file.name),size:file.size,sha:fsha,thumb,pages:info?.pages||0,a4:info?info.a4:null},status:$('#fseal',f)?.checked?'sealed':'draft'};
-    prog('Saving the record…');await S.db.doc('docs/'+id).set(d);
+    prog('Saving the record…');await S.db.doc('docs/'+id).set({...d,...folderPut(f)});loadFolders();
     location.hash=id;
   });
   $('#fp',f).addEventListener('change',async e=>{
@@ -793,18 +841,22 @@ const deadView=()=>`<div class="wrap empty"><h2>The records can't be opened here
 
 /* registry */
 function mountRegistry(){
-  app.innerHTML=`<div class="wrap"><div class="head"><h1>Official records</h1><p class="lede" id="rcount">The acts, agreements, charters and authorizations of the Capital Government.</p>
+  app.innerHTML=`<div class="wrap"><div class="head">${cur.f?'<a class="back" href="#registry">← All records</a>':''}<h1 id="regh">Official records</h1><p class="lede" id="rcount">The acts, agreements, charters and authorizations of the Capital Government.</p>
 <div class="tools onblue"><label class="sr" for="q">Search records</label><input id="q" type="search" placeholder="Search by number, name, party or text" value="${esc(filt.q)}">
 <label class="sr" for="fkind">Kind</label><select id="fkind"><option value="">All kinds</option>${KINDS.map(k=>`<option${filt.k===k?' selected':''}>${k}</option>`).join('')}</select>
 <div class="chips" role="group" aria-label="Status">${[['all','All'],['sealed','Sealed'],['draft','Drafts'],['notarized','Notarized'],['template','Templates']].map(([k,l])=>`<button type="button" class="chip" data-st="${k}" aria-pressed="${filt.s===k}">${l}</button>`).join('')}</div></div>
-<div class="selbar onblue" role="group" aria-label="Print records"><button type="button" class="chip" data-sel="all">Select all shown</button><button type="button" class="chip" data-sel="none">Clear selection</button><button type="button" class="pri" data-sel="print">Print selected</button><span id="selmsg" role="status"></span></div>
+<div class="selbar onblue" role="group" aria-label="Print records"><button type="button" class="chip" data-sel="all">Select all shown</button><button type="button" class="chip" data-sel="none">Clear selection</button><button type="button" class="pri" data-sel="print">Print selected</button><button type="button" data-sel="move" hidden>Move to folder</button><span id="selmsg" role="status"></span></div>
 <div class="selbar onblue" id="regbar" hidden><button type="button" id="regmake"></button><span id="regmsg" role="status"></span></div></div>
+<div class="selbar onblue" id="fobar" hidden><button type="button" data-fo="rename">Rename folder</button><button type="button" data-fo="remove">Delete folder</button></div>
+<ul id="folders" class="folders" aria-label="Folders"></ul>
 <div id="grid" class="grid"></div></div>`;
+  $('#fobar').addEventListener('click',e=>{const k=e.target.closest('[data-fo]')?.dataset.fo,id=inFolder();if(k&&id)(k==='rename'?openRename:openRmFolder)(id)});
   $('#q').addEventListener('input',e=>{filt.q=e.target.value;updRegistry()});
   $('#fkind').addEventListener('change',e=>{filt.k=e.target.value;updRegistry()});
   app.querySelector('.chips').addEventListener('click',e=>{const b=e.target.closest('[data-st]');if(!b)return;filt.s=b.dataset.st;for(const c of app.querySelectorAll('[data-st]'))c.setAttribute('aria-pressed',c===b);updRegistry()});
   app.querySelector('[data-sel]').parentElement.addEventListener('click',e=>{const k=e.target.closest('[data-sel]')?.dataset.sel;if(!k)return;
     if(k==='print'){printSel();return}
+    if(k==='move'){const ids=[...SEL].filter(id=>S.docs.has(id));if(ids.length)openMove(ids);return}
     if(k==='none')SEL.clear();else for(const d of sorted().filter(matches))SEL.add(d.id);
     for(const c of app.querySelectorAll('[data-pick]'))c.checked=SEL.has(c.dataset.pick);updSel()});
   $('#grid').addEventListener('change',e=>{const id=e.target.dataset.pick;if(!id)return;if(e.target.checked)SEL.add(id);else SEL.delete(id);updSel()});
@@ -826,8 +878,8 @@ function updSel(){
   const el=$('#selmsg');if(!el)return;
   if(S.ready)for(const id of [...SEL])if(!S.docs.has(id))SEL.delete(id);
   const n=SEL.size,hid=[...SEL].filter(id=>!matches(S.docs.get(id)||{})).length;
-  el.textContent=n?`${n} selected${hid?` (${hid} hidden by the filters)`:''}`:'Tick the records to print.';
-  $('[data-sel=print]').disabled=!n;$('[data-sel=none]').disabled=!n;
+  el.textContent=n?`${n} selected${hid?` (${hid} hidden by the filters)`:''}`:canFold()?'Tick files to print or move them.':'Tick the records to print.';
+  $('[data-sel=print]').disabled=!n;{const mv=$('[data-sel=move]');mv.hidden=!canFold();mv.disabled=!n}$('[data-sel=none]').disabled=!n;
 }
 function printClear(){printRun++;document.body.classList.remove('pset');$('#printout')?.remove();for(const u of printUrls)URL.revokeObjectURL(u);printUrls=[]}
 async function printSel(){
@@ -858,7 +910,10 @@ async function printSel(){
   }catch(x){if(live()){$('#prmsg',f).textContent='Nothing was printed.';ferr(f,msg(x))}}
 }
 const roGrid=new ResizeObserver(()=>{const g=$('#grid'),t=g&&$('.thumb',g);if(t)g.style.setProperty('--k',(t.clientWidth/794).toFixed(4))});
+const filtering=()=>!!(filt.q.trim()||filt.k||filt.s!=='all');
+// The main list shows the folders and the files in none; searching or filtering there looks in every folder.
 function matches(d){
+  const fo=folderOf(d.id);if(cur.f?fo!==cur.f:fo&&!filtering())return false;
   const st=d.status;if(filt.k&&d.kind!==filt.k)return false;
   if(filt.s==='sealed'&&st!=='sealed'||filt.s==='draft'&&st!=='draft'&&st!=='amending'||filt.s==='notarized'&&!d.notary?.name||filt.s==='template'&&st!=='template')return false;
   const q=filt.q.trim().toLowerCase();
@@ -867,18 +922,23 @@ function matches(d){
 function card(d){
   const st=d.status||'draft';
   const vis=d.format==='file'?(d.file?.thumb?`<img src="/_blob/${esc(d.file.thumb)}" alt="" loading="lazy">`:`<div class="cover"><p>CAPITAL GOVERNMENT</p>${lines(d.title).map(l=>`<p>${esc(l)}</p>`).join('')}</div>`):`<div class="mini">${docHTML(d)}</div>`;
-  return `<div class="cardw"><label class="pick"><input type="checkbox" data-pick="${esc(d.id)}"${SEL.has(d.id)?' checked':''}><span class="sr">Select ${esc(d.num||'')} ${esc(dispName(d))} to print</span></label><a class="card" href="#${esc(d.id)}"><div class="thumb">${vis}${d.notary?.name?`<span class="nseal">${sealSVG(RING_NOT,'NOTARY')}</span>`:''}<span class="stamp ${esc(st)}">${esc(STATUS[st]||st)}</span></div><div class="meta"><span class="num">${esc(d.num||'Unnumbered')}</span><span class="ttl">${esc(dispName(d))}</span><span class="sub">${esc(d.kind||'Document')}${d.date?' · '+esc(fmtDate(d.date)):''}${d.private?' · Officials only':''}</span></div></a></div>`;
+  return `<div class="cardw"><label class="pick"><input type="checkbox" data-pick="${esc(d.id)}"${SEL.has(d.id)?' checked':''}><span class="sr">Select ${esc(d.num||'')} ${esc(dispName(d))} to print</span></label><a class="card" href="#${esc(d.id)}"><div class="thumb">${vis}${d.notary?.name?`<span class="nseal">${sealSVG(RING_NOT,'NOTARY')}</span>`:''}<span class="stamp ${esc(st)}">${esc(STATUS[st]||st)}</span></div><div class="meta"><span class="num">${esc(d.num||'Unnumbered')}</span><span class="ttl">${esc(dispName(d))}</span><span class="sub">${esc(d.kind||'Document')}${d.date?' · '+esc(fmtDate(d.date)):''}${d.private?' · Officials only':''}${!cur.f&&folderOf(d.id)?' · In '+esc(S.folders.get(folderOf(d.id))):''}</span></div></a></div>`;
 }
 function updRegistry(){
   const g=$('#grid');if(!g)return;
   updSel();
   if(!S.ready&&!S.docs.size){g.innerHTML=`<p class="loadnote">${S.slow?'Still connecting to the registry…':'Opening the registry…'}</p>`;return}
   if(S.err&&!S.docs.size){g.innerHTML=`<p class="loadnote">The records could not be loaded: ${esc(S.err)}</p>`;return}
-  const all=sorted(),list=all.filter(matches);
+  const fid=cur.f||'',every=sorted(),all=fid?every.filter(d=>folderOf(d.id)===fid):every,list=all.filter(matches);
+  $('#fobar').hidden=!fid||!S.folders.has(fid)||!canFold();
+  if(fid)$('#regh').textContent=S.folders.get(fid)||(S.foldOk?'Folder not found':'Opening the folder…');
+  {const n={};for(const d of every){const f=folderOf(d.id);if(f)n[f]=(n[f]||0)+1}
+    $('#folders').innerHTML=fid||filtering()?'':[...S.folders].map(([id,name])=>`<li><a href="#folder-${esc(id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 5.5A1.5 1.5 0 0 1 4.5 4h4.6a1.5 1.5 0 0 1 1.1.5L11.8 6.2h7.7A1.5 1.5 0 0 1 21 7.7v10.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></svg><span><b>${esc(name)}</b><span>${nFiles(n[id]||0)}</span></span></a></li>`).join('')}
   const sealed=all.filter(d=>d.status==='sealed').length,nz=all.filter(d=>d.notary?.name).length,dr=all.filter(d=>d.status==='draft'||d.status==='amending').length;
-  $('#rcount').textContent=all.length?`${all.length} record${all.length===1?'':'s'} · ${sealed} sealed · ${nz} notarized${dr?` · ${dr} in draft`:''}`:'The acts, agreements, charters and authorizations of the Capital Government.';
+  $('#rcount').textContent=all.length?`${all.length} record${all.length===1?'':'s'} · ${sealed} sealed · ${nz} notarized${dr?` · ${dr} in draft`:''}`:fid?'':'The acts, agreements, charters and authorizations of the Capital Government.';
+  if(fid&&!all.length){g.innerHTML=!S.foldOk?'':S.folders.has(fid)?`<div class="empty" style="grid-column:1/-1"><h2>This folder is empty</h2>${canFold()?`<p>Make a file here, or go to <a href="#registry" style="color:inherit">All records</a>, tick the files you want and press Move to folder.</p>${can('draft')?'<div class="row onblue"><button type="button" class="pri" data-go="new">Create a file</button></div>':''}`:''}</div>`:'<p class="loadnote" style="grid-column:1/-1">It was deleted, or nothing in it is open to the public.</p>';return}
   if(!all.length){g.innerHTML=`<div class="empty" style="grid-column:1/-1"><h2>No records yet</h2><p>${can('draft')||can('file')?'Draft a new document in the house format, or file an executed PDF.':'Nothing has been filed yet.'}</p>${can('draft')||can('file')?`<div class="row onblue">${can('draft')?'<button type="button" class="pri" data-go="new">Create a file</button>':''}${can('file')&&S.assets?'<button type="button" data-go="file">File a PDF</button>':''}</div>`:''}</div>`;return}
-  g.innerHTML=list.length?list.map(card).join(''):`<p class="loadnote" style="grid-column:1/-1">No records match. <button type="button" class="chip" data-go="clear">Clear the filters</button></p>`;
+  g.innerHTML=list.length?list.map(card).join(''):!fid&&!filtering()?'<p class="loadnote" style="grid-column:1/-1">Every file is in a folder.</p>':`<p class="loadnote" style="grid-column:1/-1">No records match. <button type="button" class="chip" data-go="clear">Clear the filters</button></p>`;
   const t=$('.thumb',g);if(t)g.style.setProperty('--k',(t.clientWidth/794).toFixed(4));
 }
 
@@ -901,7 +961,7 @@ function updDoc(){
 function recordHTML(d){
   const st=d.status||'draft',s=d.seal,vr=VRES.get(d.id),edit=d.format==='file'?'file':'draft';
   const kv=(k,v)=>`<dt>${k}</dt><dd>${v}</dd>`;
-  let h=`<section class="panel"><div class="status ${esc(st)}">${esc(STATUS[st]||st)}</div><dl class="kv">${kv('Number',esc(d.num||'None'))}${kv('Kind',esc(d.kind||''))}${kv('Effective',esc(fmtDate(d.date)||'Not set'))}${d.private?kv('Visible to','Officials only'):''}`;
+  let h=`<section class="panel"><div class="status ${esc(st)}">${esc(STATUS[st]||st)}</div><dl class="kv">${kv('Number',esc(d.num||'None'))}${kv('Kind',esc(d.kind||''))}${kv('Effective',esc(fmtDate(d.date)||'Not set'))}${d.private?kv('Visible to','Officials only'):''}${folderOf(d.id)?kv('Folder',`<a href="#folder-${esc(folderOf(d.id))}" style="color:inherit">${esc(S.folders.get(folderOf(d.id)))}</a>`):''}`;
   if(s)h+=kv(st==='sealed'?'Sealed':'Last sealed',esc(fmtTs(s.at)))+kv('Sealed by',esc(s.by||''))+kv('Version',esc(+s.v>1?'Amendment '+(s.v-1):'Original'))+kv('Fingerprint',`<code title="SHA-256 ${esc(s.hash)}">${esc((s.hash||'').slice(0,16))}…</code>`);
   h+='</dl>';
   if(s&&st==='sealed')h+=`<div class="row"><button type="button" data-a="verify">Check integrity</button></div>${vr?`<p class="${vr.ok?'ok':'bad'}" role="status">${esc(vr.t)}</p>`:'<p class="hint">Recomputes the fingerprint and compares it with the one stored at sealing.</p>'}`;
@@ -910,6 +970,7 @@ function recordHTML(d){
     if(st==='sealed'){if(!d.notary?.name&&can('notarize'))b.push('<button type="button" class="pri" data-a="notarize">Notarize</button>');if(can('amend'))b.push('<button type="button" data-a="amend">Amend</button>')}
     if(st==='template'&&can('draft'))b.push('<button type="button" class="pri" data-go="new">Start a new document</button>');
     if(st==='draft'&&can(edit))b.push('<button type="button" data-a="del">Delete draft</button>');
+    if(canFold()&&S.folders.size)b.push('<button type="button" data-a="move">Move to folder</button>');
     if(b.length)h+=`<div class="row">${b.join('')}</div>`;
   }
   h+='</section>';
@@ -960,7 +1021,7 @@ const ACT={
     catch(x){VRES.set(d.id,{ok:false,t:'Could not check: '+msg(x)})}
     const n=S.docs.get(d.id);if(n&&cur.id===d.id)$('#rec').innerHTML=recordHTML(n);
   },
-  seal:openSeal,notarize:openNotarize,amend:openAmend,del:openDelete,replace:openReplace,
+  move:d=>openMove([d.id]),seal:openSeal,notarize:openNotarize,amend:openAmend,del:openDelete,replace:openReplace,
   dropbk(d){backupDropAll(d.id);$('#rec').innerHTML=recordHTML(d)},
   ver(d,b){const v=(VERS.get(d.id)||[]).find(x=>x.v===+b.dataset.v);if(v)openVersion(d,v)},
   async dlpdf(d){const m=$('#fmsg');try{const blob=await(await fetch('/_blob/'+d.file.asset)).blob();await S.dl.save({filename:pdfName(d.file.name||d.num||dispName(d)),data:blob});m.textContent='Saved.'}catch(x){m.textContent=x?.code==='declined'?'':'Could not save: '+msg(x)}},
@@ -1373,7 +1434,7 @@ ${F?`<section class="panel narrow"><h2>Add an official</h2><form id="ofadd" auto
 function updOfficials(){fillSettings();if(!document.activeElement?.closest('#ofl, #ofadd'))renderOfficials()}
 
 /* ---------- routing and updates ---------- */
-const route=()=>{const h=decodeURIComponent(location.hash.slice(1));if(!h||h==='registry')return{v:'registry'};if(h==='notary-book')return{v:'notary'};if(h==='officials')return{v:'officials'};if(h.startsWith('edit-'))return{v:'edit',id:h.slice(5)};return{v:'doc',id:h}};
+const route=()=>{const h=decodeURIComponent(location.hash.slice(1));if(!h||h==='registry')return{v:'registry'};if(h==='notary-book')return{v:'notary'};if(h==='officials')return{v:'officials'};if(h.startsWith('folder-'))return{v:'registry',f:h.slice(7)};if(h.startsWith('edit-'))return{v:'edit',id:h.slice(5)};return{v:'doc',id:h}};
 function go(){
   const r=route();
   if(E&&!(r.v==='edit'&&r.id===E.id)){const ed=E;E=null;closeEditor(ed)}
@@ -1405,6 +1466,7 @@ app.addEventListener('click',e=>{
   const b=e.target.closest('[data-a]');if(!b||cur.v!=='doc')return;const d=S.docs.get(cur.id);if(d)ACT[b.dataset.a]?.(d,b);
 });
 $('#bnew').addEventListener('click',openNew);
+$('#bfold').addEventListener('click',openFolder);
 $('#bfile').addEventListener('click',()=>{if(S.assets)openFile()});
 addEventListener('beforeunload',()=>{if(E){backupSet(E);if(E.dirty)flush(E)}});
 addEventListener('pageshow',e=>{if(e.persisted&&E&&!E.stopped)beat(E)});
@@ -1419,10 +1481,11 @@ if(hot?.ready)hot.ready(start);else start(hot?.data??{});
   const c=window.claude;
   if(!c?.use){S.dead=true;go();return}
   const use=n=>Promise.resolve().then(()=>c.use(n)).catch(()=>null);
-  const[db,assets,dl,offs,locks,regs]=await Promise.all([use('db'),use('assets'),use('downloads'),use('officials'),use('locks'),use('registrations')]);
-  S.db=db;S.assets=assets;S.dl=dl;S.offs=offs;S.locks=locks;S.regs=regs;
+  const[db,assets,dl,offs,locks,regs,fold]=await Promise.all([use('db'),use('assets'),use('downloads'),use('officials'),use('locks'),use('registrations'),use('folders')]);
+  S.db=db;S.assets=assets;S.dl=dl;S.offs=offs;S.locks=locks;S.regs=regs;S.fold=fold;
   S.me=offs?await offs.me().catch(()=>null):null;
-  $('#macts').hidden=!(can('draft')||(can('file')&&assets));$('#bnew').hidden=!can('draft');$('#bfile').hidden=!(assets&&can('file'));
+  $('#macts').hidden=!(can('draft')||(can('file')&&assets));$('#bnew').hidden=!can('draft');$('#bfile').hidden=!(assets&&can('file'));$('#bfold').hidden=!canFold();
+  loadFolders();setInterval(()=>{if(document.visibilityState==='visible')loadFolders()},30000);
   loadOfficials();
   if(!db){S.dead=true;go();return}
   const tm=setTimeout(()=>{S.slow=true;schedule()},10000);
