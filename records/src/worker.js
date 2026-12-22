@@ -1,6 +1,6 @@
 // Capital Government Records — Cloudflare Worker.
 // Serves the page, its records (D1 table `records`) and its files (D1 tables `files` + `file_chunks`).
-// Anyone can read. Each official signs in with their own code (D1 table `officials`); Founders see
+// Anyone can read, except records marked private, which only signed-in officials see. Each official signs in with their own code (D1 table `officials`); Founders see
 // every code and set everyone's permissions. The secret EDITOR_PASSCODE is a Founder-level recovery key.
 // Members can also sign in with CAP (home.capgov.workers.dev, through the HOME service binding). That gives
 // the powers of an official only to the CAP card a Founder's one-time link connected to that official.
@@ -23,7 +23,7 @@ const HEX32 = /^[a-f0-9]{32}$/, HEX64 = /^[a-f0-9]{64}$/, YMD = /^\d{4}-\d{2}-\d
 const PERMS = ['draft', 'file', 'seal', 'notarize', 'amend'];
 const ROLES = ['Founder', 'Notary Public', 'Official'];
 const PERM_NAMES = { draft: 'Draft documents', file: 'File PDFs', seal: 'Seal records', notarize: 'Notarize', amend: 'Open amendments' };
-const TEMPLATES = ['Act', 'Act of Recognition', 'Agreement', 'Authorization', 'Charter', 'Law', 'Blank'];
+const TEMPLATES = ['Act', 'Act of Recognition', 'Agreement', 'Authorization', 'Charter', 'Law', 'Blank', 'Plain file'];
 // Stored file types and the bytes each must start with: [offset, bytes].
 const TYPES = { 'application/pdf': [[0, '%PDF-']], 'image/jpeg': [[0, '\xff\xd8\xff']], 'image/png': [[0, '\x89PNG\r\n\x1a\n']], 'image/webp': [[0, 'RIFF'], [8, 'WEBP']] };
 const CHUNK = 1 << 20;            // 1 MiB per stored chunk
@@ -133,6 +133,7 @@ const DOC = {
   nb: vo({ on: vbool, state: vstr(200), county: vstr(200) }), drive: vurl,
   file: vnull(vo(FILE, ['asset', 'sha'])), a4: vnull(vo(A4, ['asset', 'sha', 'pages'])),
   notary: vnull(vo(NOTARY, ['name', 'date'])), seal: vnull(vo(SEAL, ['hash', 'v'])), amend: vnull(vo(AMEND, ['method'])),
+  private: vbool,   // only signed-in officials may see it; set when the record is made and never changed
   log: varr(vo({ at: vint, what: vstr(4000), by: vstr(200), file: vhex32 }, ['at', 'what']), 5000), created: vint, updated: vint,
 };
 const NOTE = { notary: vstr(200), doc: vstr(200), docId: vid, date: vdate, note: vstr(2000), created: vint, by: vstr(200) };
@@ -167,7 +168,7 @@ async function schema(env) {
     'CREATE INDEX IF NOT EXISTS made_by_at ON made (by, at)',
   ].map(s => env.DB.prepare(s)));
   // Tables made by earlier versions lack these columns.
-  for (const [t, c, type] of [['officials', 'sess', 'TEXT'], ['files', 'sha', 'TEXT'], ['files', 'by', 'TEXT'], ['files', 'kept', 'INTEGER'],
+  for (const [t, c, type] of [['officials', 'sess', 'TEXT'], ['files', 'sha', 'TEXT'], ['files', 'by', 'TEXT'], ['files', 'kept', 'INTEGER'], ['files', 'priv', 'INTEGER'],
     // The CAP card connected to an official: its permanent id, the PIN it was connected under, and the name on it.
     ['officials', 'card_id', 'TEXT'], ['officials', 'card_pin', 'TEXT'], ['officials', 'card_name', 'TEXT']]) {
     try { await env.DB.prepare(`SELECT ${c} FROM ${t} LIMIT 1`).all(); }
@@ -467,7 +468,7 @@ async function officials(req, env, me, id) {
 }
 
 /* ---------- files ---------- */
-async function fileRow(env, id) { return HEX32.test(id || '') ? env.DB.prepare('SELECT type, size, chunks, sha FROM files WHERE id = ?').bind(id).first() : null; }
+async function fileRow(env, id) { return HEX32.test(id || '') ? env.DB.prepare('SELECT type, size, chunks, sha, priv FROM files WHERE id = ?').bind(id).first() : null; }
 async function fileSha(env, id) {
   const f = await fileRow(env, id);
   if (!f) return null;
@@ -503,9 +504,9 @@ async function sweep(env, now) {
     env.DB.prepare('UPDATE files SET kept = 1 WHERE id = ?1').bind(id),
   ]);
 }
-async function blob(env, id) {
+async function blob(req, env, id) {
   const f = await fileRow(env, id);
-  if (!f) return new Response('Not found', { status: 404, headers: SEC });
+  if (!f || (f.priv && !await session(req, env))) return new Response('Not found', { status: 404, headers: SEC });
   const { readable, writable } = new FixedLengthStream(f.size);
   (async () => {
     const w = writable.getWriter();
@@ -517,7 +518,7 @@ async function blob(env, id) {
       await w.close();
     } catch (e) { await w.abort(e); }
   })();
-  return new Response(readable, { headers: { 'content-type': f.type, 'cache-control': 'public, max-age=31536000, immutable', 'content-disposition': 'inline', ...SEC } });
+  return new Response(readable, { headers: { 'content-type': f.type, 'cache-control': f.priv ? 'private, no-store' : 'public, max-age=31536000, immutable', 'content-disposition': 'inline', ...SEC } });
 }
 async function upload(req, env, me) {
   if (!me.founder && !me.perms.length) return bad('Your code has no permissions, so you cannot store files.', 403);
@@ -832,12 +833,73 @@ function writeConfig(me, cur, body, method, id) {
   return { out };
 }
 
+/* ---------- records only officials may see ---------- */
+// What each list leaves out for anyone who is not signed in as an official: private records, their earlier
+// versions, and the Notary book's lines about them.
+const HIDDEN = {
+  docs: "json_extract(data, '$.private') = 1",
+  versions: "json_extract(data, '$.snap.private') = 1",
+  notary: "EXISTS (SELECT 1 FROM records d WHERE d.col = 'docs' AND d.id = json_extract(records.data, '$.docId') AND json_extract(d.data, '$.private') = 1)",
+};
+const shown = (col, me) => me || !own(HIDDEN, col) ? '' : ` AND NOT COALESCE(${HIDDEN[col]}, 0)`;
+
+/* ---------- registration records ---------- */
+// One unsigned draft for every CAP card that is not rejected, readable by officials only. It holds the name, the
+// rank and the dates on the card, never the member number (it signs people in) or the date of birth. The id comes
+// from the card's permanent id, so running this again only adds the cards that have no record yet.
+const RANKS = { founder: 'Founder', governor: 'Governor', chancellor: 'Chancellor', magistrate: 'Magistrate', 'bureau-director': 'Bureau Director', treasurer: 'Treasurer', registrar: 'Registrar', archivist: 'Archivist', schoolmaster: 'Schoolmaster', 'chartered-member': 'Chartered Member', citizen: 'Citizen', resident: 'Resident' };
+const REG_BATCH = 40;
+const longDate = s => new Date(s + 'T00:00:00Z').toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' });
+async function registrations(req, env, me) {
+  if (!me?.founder) return bad('Only a Founder can make registration records.', 403);
+  if (!env.CARDS_DB) return bad('The CAP cards are not connected to this site yet.', 503);
+  // Read before the records, so any change made meanwhile makes the write below fail instead of repeating a number.
+  const gen = (await env.DB.prepare("SELECT v FROM meta WHERE k = 'gen:docs'").first())?.v || '0';
+  const cards = (await env.CARDS_DB.prepare("SELECT card_id, full_name, rank, registered, renewed FROM cards WHERE status != 'rejected' AND card_id IS NOT NULL ORDER BY registered, created, card_id").all()).results;
+  const rows = (await env.DB.prepare("SELECT id, json_extract(data, '$.num') AS num FROM records WHERE col = 'docs'").all()).results;
+  const have = new Set(rows.map(r => r.id)), missing = [];
+  for (const c of cards) { const id = 'reg-' + (await sha('cg-reg:' + c.card_id)).slice(0, 20); if (!have.has(id)) missing.push([id, c]); }
+  if (req.method === 'GET' || req.method === 'HEAD') return json({ accounts: cards.length, missing: missing.length });
+  if (req.method !== 'POST') return bad('Method not allowed.', 405);
+  if (!missing.length) return json({ made: 0, missing: 0 });
+  let n = Math.max(0, ...rows.map(r => +(/^CG-REG-(\d{1,9})$/i.exec(r.num || '')?.[1] || 0)));
+  const now = Date.now(), todo = missing.slice(0, REG_BATCH).map(([id, c]) => {
+    const name = c.full_name.replace(/[*_{}\s]+/g, ' ').trim(), rank = RANKS[c.rank] || c.rank;
+    const d = {
+      format: 'drafted', status: 'draft', private: true, kind: 'Registration', name: `${name}, registration`, title: 'RECORD OF REGISTRATION',
+      numLabel: 'REGISTRATION NO.', num: `CG-REG-${String(++n).padStart(3, '0')}`, lead: name, date: c.registered,
+      summary: 'This record enters the account named below in the register of the Capital Government.',
+      body: `# ACCOUNT\nName: **${name}**\nRank on the CAP card: **${rank}**\nDate registered: **${longDate(c.registered)}**${c.renewed ? `\nDate last renewed: **${longDate(c.renewed)}**` : ''}`,
+      bold: false, hb: false, signers: [], nb: { on: false, state: '', county: '' }, drive: '',
+      log: [{ at: now, what: 'Registration record made from the CAP card', by: me.name }], created: now, updated: now,
+    };
+    vobj(d, DOC, 'record', ['format', 'status']);
+    return [id, JSON.stringify(d)];
+  });
+  const flag = 'w:' + rand(), size = todo.reduce((a, [, t]) => a + t.length, 0), MINE = 'EXISTS (SELECT 1 FROM meta WHERE k = ?)';
+  const r = await env.DB.batch([   // all of them or none, as in record() below
+    env.DB.prepare("INSERT INTO meta (k, v) SELECT ?, '1' WHERE COALESCE((SELECT v FROM meta WHERE k = 'gen:docs'), '0') = ? AND (SELECT CAST(v AS INTEGER) FROM meta WHERE k = 'bytes') + ? <= ?").bind(flag, gen, size, STORE_MAX),
+    ...todo.map(([id, t]) => env.DB.prepare(`INSERT INTO records (col, id, data, updated) SELECT 'docs', ?, ?, ? WHERE ${MINE}`).bind(id, t, now, flag)),
+    env.DB.prepare(`UPDATE meta SET v = CAST(CAST(v AS INTEGER) + ? AS TEXT) WHERE k = 'bytes' AND ${MINE}`).bind(size, flag),
+    env.DB.prepare(`INSERT INTO meta (k, v) SELECT 'gen:docs', '1' WHERE ${MINE} ON CONFLICT (k) DO UPDATE SET v = CAST(CAST(v AS INTEGER) + 1 AS TEXT)`).bind(flag),
+    env.DB.prepare('DELETE FROM meta WHERE k = ?').bind(flag),
+  ]);
+  if (!r[0].meta.changes) {
+    const b = await env.DB.prepare("SELECT CAST(v AS INTEGER) AS n FROM meta WHERE k = 'bytes'").first();
+    return (b?.n ?? 0) + size > STORE_MAX ? bad(FULL, 413) : bad('The records changed at the same moment. Try again.', 409);
+  }
+  return json({ made: todo.length, missing: missing.length - todo.length });
+}
+
 /* ---------- records ---------- */
 async function record(req, env, me, col, id) {
   const row = await env.DB.prepare('SELECT data FROM records WHERE col = ? AND id = ?').bind(col, id).first();
   const cur = row ? JSON.parse(row.data) : null;
   const m = req.method;
-  if (m === 'GET' || m === 'HEAD') return json(cur ? { exists: true, data: cur } : { exists: false });
+  if (m === 'GET' || m === 'HEAD') {
+    const seen = row && await env.DB.prepare(`SELECT 1 AS x FROM records WHERE col = ? AND id = ?${shown(col, me)}`).bind(col, id).first();
+    return json(seen ? { exists: true, data: cur } : { exists: false });
+  }
   if (!['PUT', 'PATCH', 'DELETE'].includes(m)) return bad('Method not allowed.', 405);
   const body = m === 'DELETE' ? null : await readJSON(req, CONTENT_MAX + 65536);
   if (col === 'docs' && cur && (cur.status === 'draft' || cur.status === 'amending')) await notLocked(env, me, req, id);
@@ -893,6 +955,11 @@ async function record(req, env, me, col, id) {
   if (w.version) st.push(mine(`INSERT OR REPLACE INTO records (col, id, data, updated) SELECT 'versions', ?, ?, ? WHERE %MINE%`, w.version.id, vs, now), gen('versions'));
   // Files the record now uses are marked, so the clean-up of unused uploads never looks at them again.
   const used = col === 'docs' ? [w.out.file?.asset, w.out.file?.thumb, w.out.a4?.asset, ...(w.keep || [])].filter(x => HEX32.test(x || '')) : [];
+  // A private record's files are private too. A file another record uses cannot be taken over that way.
+  if (used.length && w.out.private) {
+    for (const a of used) if (!row?.data.includes(a) && await env.DB.prepare('SELECT 1 AS x FROM records WHERE instr(data, ?) > 0 LIMIT 1').bind(a).first()) return bad('That file belongs to another record. Upload it again.', 409);
+    st.push(mine(`UPDATE files SET priv = 1 WHERE id IN (${used.map(() => '?').join(', ')}) AND %MINE%`, ...used));
+  }
   if (used.length) st.push(mine(`UPDATE files SET kept = 1 WHERE id IN (${used.map(() => '?').join(', ')}) AND %MINE%`, ...used));
   st.push(addBytes(delta), gen(col));
   if (limited) st.push(env.DB.prepare('DELETE FROM made WHERE by = ? AND at <= ?').bind(me.id, since), mine('INSERT INTO made (by, at) SELECT ?, ? WHERE %MINE%', me.id, now));
@@ -921,24 +988,26 @@ async function handle(req, env) {
     if (p === '/a4.js') return new Response(A4SRC, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', ...SEC } });
     if (p === '/a4worker.js') return new Response(A4WORKER, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', ...SEC } });
     if (own(LIBS, p)) return new Response(LIBS[p], { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'public, max-age=31536000, immutable', ...SEC } });
-    if (m = /^\/_blob\/([a-f0-9]{32})$/.exec(p)) return blob(env, m[1]);
+    if (m = /^\/_blob\/([a-f0-9]{32})$/.exec(p)) return blob(req, env, m[1]);
     if (p === '/api/session') return json(await identify(req, env));
+    if (p === '/api/registrations') return registrations(req, env, await session(req, env));
     if (p === '/api/officials') return officials(req, env, await session(req, env));
     if (m = /^\/api\/col\/([a-z]+)$/.exec(p)) {
       if (!COLS.has(m[1])) return bad('Unknown collection.', 404);
       // The page asks again every 30 seconds; it gets the list only when something in it changed. The counter
       // is read before the records, so a change in between makes the next request fetch the list again.
+      const viewer = own(HIDDEN, m[1]) ? await session(req, env) : null;
       const g = await env.DB.prepare('SELECT v FROM meta WHERE k = ?').bind('gen:' + m[1]).first();
-      const tag = `"${BUILD}.${m[1]}.${g?.v || 0}"`, h = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', etag: tag, ...SEC };
+      const tag = `"${BUILD}.${m[1]}.${g?.v || 0}${viewer ? '.o' : ''}"`, h = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', etag: tag, ...SEC };
       if (req.headers.get('if-none-match') === tag) return new Response(null, { status: 304, headers: h });
-      const rs = await env.DB.prepare('SELECT id, data FROM records WHERE col = ? ORDER BY id').bind(m[1]).all();
+      const rs = await env.DB.prepare(`SELECT id, data FROM records WHERE col = ?${shown(m[1], viewer)} ORDER BY id`).bind(m[1]).all();
       // The stored text is already JSON, so the list is put together without parsing it again.
       return new Response('{"docs":[' + rs.results.map(r => `{"id":${JSON.stringify(r.id)},"data":${r.data}}`).join(',') + ']}', { headers: h });
     }
     if (m = /^\/api\/doc\/([a-z]+)\/([^/]+)$/.exec(p)) {
       const id = decodeURIComponent(m[2]);
       if (!COLS.has(m[1]) || !ID.test(id)) return bad('Unknown record.', 404);
-      return record(req, env, null, m[1], id);
+      return record(req, env, await session(req, env), m[1], id);
     }
     if (p === '/favicon.ico') return new Response(null, { status: 204 });
     return new Response('Not found', { status: 404, headers: SEC });
@@ -959,6 +1028,7 @@ async function handle(req, env) {
   if (p === '/api/officials' && method === 'POST') return officials(req, env, me);
   if (m = /^\/api\/officials\/([a-z0-9]{1,40})$/.exec(p)) return officials(req, env, me, m[1]);
   if (m = /^\/api\/officials\/([a-z0-9]{1,40})\/links$/.exec(p)) return onceLinks(req, env, me, m[1]);
+  if (p === '/api/registrations') return registrations(req, env, me);
   if (p === '/api/upload' && method === 'POST') return upload(req, env, me);
   if (m = /^\/api\/lock\/([^/]+)$/.exec(p)) {
     const id = decodeURIComponent(m[1]);
