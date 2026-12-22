@@ -76,6 +76,12 @@ h1{font:400 clamp(32px,5vw,48px)/1.05 Tinos,'Times New Roman',serif;margin:0 0 1
 .chip[aria-pressed=true]{background:#fff!important;color:#163876!important}
 
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,200px),1fr));gap:26px 22px;padding-block:22px 64px}
+.cardw{position:relative}
+.pick{position:absolute;left:0;top:0;z-index:1;width:48px;height:48px;display:grid;place-items:center;margin:0;cursor:pointer}
+.pick input{width:24px;height:24px;min-height:0;padding:0;margin:0;cursor:pointer;accent-color:#2f6bd8;box-shadow:0 0 0 2px #fff,0 1px 6px rgb(0 0 0/.5);border-radius:3px}
+.selbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px}
+.selbar[hidden]{display:none}
+#printout{display:none}
 .card{display:flex;flex-direction:column;text-decoration:none;color:#fff}
 .thumb{position:relative;aspect-ratio:1/1.13;background:light-dark(#fff,#eceae4);border-radius:3px;overflow:hidden;box-shadow:0 1px 0 rgb(0 0 0/.25),0 16px 30px -14px rgb(0 0 0/.6);transition:transform .15s}
 .card:hover .thumb,.card:focus-visible .thumb{transform:translateY(-3px)}
@@ -170,6 +176,8 @@ dialog p{margin:0 0 8px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 @media print{body{background:#fff;color:#000;display:block;min-height:0}.mast,.foot,#dvhead,.rec,.head,dialog,.loadnote{display:none!important}.wrap{max-width:none;padding:0}.dv{display:block;padding:0}.pages{display:block}}
+@page scan{size:A4;margin:0}
+@media print{body.pset>*{display:none!important}body.pset>#printout{display:block!important}#printout section+section{break-before:page}.scan{page:scan}.pimg{display:block;width:100%;aspect-ratio:210/296.5;object-fit:contain;break-inside:avoid}.pimg+.pimg{break-before:page}}
 </style>
 <style id="paper-css">
 .paper{--paper:light-dark(#fff,#eceae4);background:var(--paper);color:#111;font:16px/1.42 Tinos,'Times New Roman',Times,serif;width:100%;max-width:794px;min-height:min(1123px,141.4vw);margin:0 auto;padding:clamp(28px,12%,96px) clamp(20px,12%,96px) clamp(36px,12%,96px);box-shadow:0 1px 0 rgb(0 0 0/.25),0 18px 40px -16px rgb(0 0 0/.6);border-radius:2px;text-align:left}
@@ -214,7 +222,7 @@ dialog p{margin:0 0 8px}
       <a href="#officials" data-nav="officials">Officials</a>
     </nav>
     <div class="acts" id="macts" hidden>
-      <button type="button" class="pri" id="bnew">New document</button>
+      <button type="button" class="pri" id="bnew">Create a file</button>
       <button type="button" id="bfile">File a PDF</button>
     </div>
   </div>
@@ -241,14 +249,14 @@ const safeUrl=u=>typeof u==='string'&&u.length<=2000&&/^https:\/\/[^\s"'<>]+$/i.
 const kb=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round((n||0)/1024))+' KB';
 const rid=()=>Math.random().toString(36).slice(2,10);
 const msg=x=>x?.message||x?.code||String(x);
-const KINDS=['Act','Act of Recognition','Agreement','Authorization','Charter','Law','Template','Other'];
+const KINDS=['Act','Act of Recognition','Agreement','Authorization','Charter','Law','Registration','File','Template','Other'];
 const STATUS={draft:'Draft',sealed:'Sealed',amending:'Being amended',template:'Template'};
 const SMALL=/^(of|and|the|for|a|an|to|in|on|or|by)$/;
 const titleCase=s=>String(s||'').toLowerCase().split(' ').map((w,i)=>i&&SMALL.test(w)?w:w.replace(/^([^a-z]*)([a-z])/,(m,p,c)=>p+c.toUpperCase())).join(' ');
 const dispName=d=>d.name||titleCase(lines(d.title).join(' ').replace(/\{[^}]*\}/g,'').trim())||'Untitled document';
 const roman=n=>{let r='';for(const[v,s]of[[50,'L'],[40,'XL'],[10,'X'],[9,'IX'],[5,'V'],[4,'IV'],[1,'I']])while(n>=v){r+=s;n-=v}return r};
 
-const S={me:null,locks:null,offs:null,offList:[],offState:'loading',offErr:'',docs:new Map(),notary:[],off:{founders:['','',''],notary:'',state:'',county:'',nbLink:''},ready:false,slow:false,dead:false,err:'',db:null,assets:null,dl:null};
+const S={me:null,locks:null,offs:null,offList:[],offState:'loading',offErr:'',docs:new Map(),notary:[],off:{founders:['','',''],notary:'',state:'',county:'',nbLink:''},ready:false,slow:false,dead:false,err:'',db:null,regs:null,regMissing:0,assets:null,dl:null};
 let cur={v:'registry'},E=null,restored=null;
 const filt={q:'',k:'',s:'all'};
 const VERS=new Map(),VRES=new Map();
@@ -473,7 +481,9 @@ const ORD=['ONE','TWO','THREE','FOUR','FIVE','SIX','SEVEN','EIGHT','NINE','TEN']
 const F3=()=>{const f=founders();return(f.length?f:['','','']).map((n,i)=>sgn('FOUNDER '+(ORD[i]||i+1),n))};
 const P2=b=>[sgn('FOR THE CAPITAL GOVERNMENT'),sgn('FOR '+b)];
 const NB=o=>({on:true,state:o.state||'',county:o.county||''});
+const nextNum=p=>p+String(Math.max(0,...[...S.docs.values()].map(d=>{const n=txt(d.num);return n.toUpperCase().startsWith(p)&&/^\d{1,9}$/.test(n.slice(p.length))?+n.slice(p.length):0}))+1).padStart(3,'0');
 const TPL={
+ file:{label:'Plain file',note:'A page to write anything on. It gets a file number, and has no signature block.',d:o=>({kind:'File',title:'{TITLE}',numLabel:'FILE NO.',num:nextNum('CG-FILE-'),lead:'',date:today(),summary:'',body:'',bold:false,hb:false,signers:[],nb:{on:false,state:o.state||'',county:o.county||''}})},
  act:{label:'Act',note:'A general bill: preamble, enactment and articles, as in the Document Formatting template.',d:o=>({kind:'Act',title:'{TITLE}',numLabel:'ACT NO.',lead:'PROJECT: {PROJECT}',summary:'AN ACT to {summary of what this Act does}.',bold:false,hb:false,body:
 `# PREAMBLE
 WHEREAS, {first reason};
@@ -629,9 +639,9 @@ const ferr=(f,t)=>{$('.err',f).textContent=t;return false};
 const FOOT=(ok,cls='pri')=>`<p class="err" role="alert"></p><div class="dfoot"><button value="cancel" formnovalidate>Cancel</button><button class="${cls}" value="ok">${ok}</button></div>`;
 
 function openNew(){
-  openDlg(`<h2>New document</h2><p>Start from the house format. Text in {braces} stays highlighted until you replace it.</p><div class="tpls">${Object.entries(TPL).map(([k,t])=>`<button value="${k}"><b>${esc(t.label)}</b><span>${esc(t.note)}</span></button>`).join('')}</div><p class="err" role="alert"></p><div class="dfoot"><button value="cancel" formnovalidate>Cancel</button></div>`,async(f,sub)=>{
+  openDlg(`<h2>Create a file</h2><p>Choose what to start from. Text in {braces} stays highlighted until you replace it.</p><label class="chk"><input type="checkbox" id="npriv"> Officials only: hide it from the public. This can’t be changed later.</label><div class="tpls">${Object.entries(TPL).map(([k,t])=>`<button value="${k}"><b>${esc(t.label)}</b><span>${esc(t.note)}</span></button>`).join('')}</div><p class="err" role="alert"></p><div class="dfoot"><button value="cancel" formnovalidate>Cancel</button></div>`,async(f,sub)=>{
     const t=TPL[sub.value];if(!t)return;const id='d-'+rid();
-    await S.db.doc('docs/'+id).set({format:'drafted',status:'draft',from:t.label,name:'',drive:'',...t.d(S.off)});
+    await S.db.doc('docs/'+id).set({format:'drafted',status:'draft',from:t.label,name:'',drive:'',...($('#npriv',f).checked?{private:true}:{}),...t.d(S.off)});
     location.hash='edit-'+id;
   });
 }
@@ -785,12 +795,66 @@ function mountRegistry(){
   app.innerHTML=`<div class="wrap"><div class="head"><h1>Official records</h1><p class="lede" id="rcount">The acts, agreements, charters and authorizations of the Capital Government.</p>
 <div class="tools onblue"><label class="sr" for="q">Search records</label><input id="q" type="search" placeholder="Search by number, name, party or text" value="${esc(filt.q)}">
 <label class="sr" for="fkind">Kind</label><select id="fkind"><option value="">All kinds</option>${KINDS.map(k=>`<option${filt.k===k?' selected':''}>${k}</option>`).join('')}</select>
-<div class="chips" role="group" aria-label="Status">${[['all','All'],['sealed','Sealed'],['draft','Drafts'],['notarized','Notarized'],['template','Templates']].map(([k,l])=>`<button type="button" class="chip" data-st="${k}" aria-pressed="${filt.s===k}">${l}</button>`).join('')}</div></div></div>
+<div class="chips" role="group" aria-label="Status">${[['all','All'],['sealed','Sealed'],['draft','Drafts'],['notarized','Notarized'],['template','Templates']].map(([k,l])=>`<button type="button" class="chip" data-st="${k}" aria-pressed="${filt.s===k}">${l}</button>`).join('')}</div></div>
+<div class="selbar onblue" role="group" aria-label="Print records"><button type="button" class="chip" data-sel="all">Select all shown</button><button type="button" class="chip" data-sel="none">Clear selection</button><button type="button" class="pri" data-sel="print">Print selected</button><span id="selmsg" role="status"></span></div>
+<div class="selbar onblue" id="regbar" hidden><button type="button" id="regmake"></button><span id="regmsg" role="status"></span></div></div>
 <div id="grid" class="grid"></div></div>`;
   $('#q').addEventListener('input',e=>{filt.q=e.target.value;updRegistry()});
   $('#fkind').addEventListener('change',e=>{filt.k=e.target.value;updRegistry()});
   app.querySelector('.chips').addEventListener('click',e=>{const b=e.target.closest('[data-st]');if(!b)return;filt.s=b.dataset.st;for(const c of app.querySelectorAll('[data-st]'))c.setAttribute('aria-pressed',c===b);updRegistry()});
-  roGrid.observe($('#grid'));updRegistry();
+  app.querySelector('[data-sel]').parentElement.addEventListener('click',e=>{const k=e.target.closest('[data-sel]')?.dataset.sel;if(!k)return;
+    if(k==='print'){printSel();return}
+    if(k==='none')SEL.clear();else for(const d of sorted().filter(matches))SEL.add(d.id);
+    for(const c of app.querySelectorAll('[data-pick]'))c.checked=SEL.has(c.dataset.pick);updSel()});
+  $('#grid').addEventListener('change',e=>{const id=e.target.dataset.pick;if(!id)return;if(e.target.checked)SEL.add(id);else SEL.delete(id);updSel()});
+  $('#regmake').addEventListener('click',makeRegs);
+  roGrid.observe($('#grid'));updRegistry();loadRegs();
+}
+/* registration records: a Founder makes one for every CAP account that has none */
+function updRegs(){const b=$('#regbar');if(!b)return;const n=S.regMissing;$('#regmake').hidden=!n;$('#regmake').textContent=`Make ${n} registration record${n===1?'':'s'}`;b.hidden=!n&&!$('#regmsg').textContent}
+async function loadRegs(){if(!S.regs)return;try{S.regMissing=(await S.regs.status()).missing}catch{S.regMissing=0}updRegs()}
+async function makeRegs(){
+  const b=$('#regmake'),say=t=>{const m=$('#regmsg');if(m)m.textContent=t};b.disabled=true;say('Making the records…');let made=0;
+  try{for(;;){const r=await S.regs.make();made+=r.made;S.regMissing=r.missing;if(!r.missing||!r.made)break}say(`Made ${made} registration record${made===1?'':'s'}. They are unsigned drafts that only officials can see.`)}
+  catch(x){say((made?`Made ${made}, then stopped: `:'That did not work: ')+msg(x))}
+  b.disabled=false;updRegs();
+}
+/* printing the selected records together: drafted ones as text in the house format, filed PDFs page by page */
+const SEL=new Set();let printUrls=[],printRun=0;
+function updSel(){
+  const el=$('#selmsg');if(!el)return;
+  if(S.ready)for(const id of [...SEL])if(!S.docs.has(id))SEL.delete(id);
+  const n=SEL.size,hid=[...SEL].filter(id=>!matches(S.docs.get(id)||{})).length;
+  el.textContent=n?`${n} selected${hid?` (${hid} hidden by the filters)`:''}`:'Tick the records to print.';
+  $('[data-sel=print]').disabled=!n;$('[data-sel=none]').disabled=!n;
+}
+function printClear(){printRun++;document.body.classList.remove('pset');$('#printout')?.remove();for(const u of printUrls)URL.revokeObjectURL(u);printUrls=[]}
+async function printSel(){
+  printClear();const run=printRun,list=sorted().filter(d=>SEL.has(d.id));if(!list.length)return;
+  const f=openDlg(`<h2>Print ${list.length} record${list.length===1?'':'s'}</h2><p id="prmsg" role="status">Getting the pages ready…</p><p class="err" role="alert"></p><div class="dfoot"><button value="cancel" formnovalidate>Cancel</button></div>`,async()=>{});
+  const live=()=>printRun===run&&dlg.open&&f.isConnected,out=Object.assign(document.createElement('div'),{id:'printout'});
+  try{
+    for(const[i,d]of list.entries()){
+      $('#prmsg',f).textContent=`Getting ${dispName(d)} ready (${i+1} of ${list.length})…`;
+      const box=document.createElement('section');out.append(box);
+      if(d.format!=='file'||!d.file?.asset){box.innerHTML=docHTML(d);continue}
+      let pdf;box.className='scan';
+      try{
+        pdf=await openPdf(await fetchBytes('/_blob/'+d.file.asset));
+        for(let p=1;p<=pdf.numPages;p++){
+          if(!live())return;
+          const c=await renderPage(await pdf.getPage(p),1654),b=await new Promise(r=>c.toBlob(r,'image/jpeg',.92));c.width=c.height=0;
+          if(!b)throw new Error('a page could not be drawn');
+          if(!live())return;
+          const img=new Image();img.className='pimg';img.alt='';const u=URL.createObjectURL(b);printUrls.push(u);img.src=u;await img.decode();box.append(img);
+        }
+      }catch(x){throw new Error(`${d.num||dispName(d)}: ${msg(x)}`)}finally{pdf?.destroy()}
+    }
+    if(!live())return;
+    await document.fonts?.ready;
+    dlg.close();document.body.append(out);document.body.classList.add('pset');
+    window.print();
+  }catch(x){if(live()){$('#prmsg',f).textContent='Nothing was printed.';ferr(f,msg(x))}}
 }
 const roGrid=new ResizeObserver(()=>{const g=$('#grid'),t=g&&$('.thumb',g);if(t)g.style.setProperty('--k',(t.clientWidth/794).toFixed(4))});
 function matches(d){
@@ -802,16 +866,17 @@ function matches(d){
 function card(d){
   const st=d.status||'draft';
   const vis=d.format==='file'?(d.file?.thumb?`<img src="/_blob/${esc(d.file.thumb)}" alt="" loading="lazy">`:`<div class="cover"><p>CAPITAL GOVERNMENT</p>${lines(d.title).map(l=>`<p>${esc(l)}</p>`).join('')}</div>`):`<div class="mini">${docHTML(d)}</div>`;
-  return `<a class="card" href="#${esc(d.id)}"><div class="thumb">${vis}${d.notary?.name?`<span class="nseal">${sealSVG(RING_NOT,'NOTARY')}</span>`:''}<span class="stamp ${esc(st)}">${esc(STATUS[st]||st)}</span></div><div class="meta"><span class="num">${esc(d.num||'Unnumbered')}</span><span class="ttl">${esc(dispName(d))}</span><span class="sub">${esc(d.kind||'Document')}${d.date?' · '+esc(fmtDate(d.date)):''}</span></div></a>`;
+  return `<div class="cardw"><label class="pick"><input type="checkbox" data-pick="${esc(d.id)}"${SEL.has(d.id)?' checked':''}><span class="sr">Select ${esc(d.num||'')} ${esc(dispName(d))} to print</span></label><a class="card" href="#${esc(d.id)}"><div class="thumb">${vis}${d.notary?.name?`<span class="nseal">${sealSVG(RING_NOT,'NOTARY')}</span>`:''}<span class="stamp ${esc(st)}">${esc(STATUS[st]||st)}</span></div><div class="meta"><span class="num">${esc(d.num||'Unnumbered')}</span><span class="ttl">${esc(dispName(d))}</span><span class="sub">${esc(d.kind||'Document')}${d.date?' · '+esc(fmtDate(d.date)):''}${d.private?' · Officials only':''}</span></div></a></div>`;
 }
 function updRegistry(){
   const g=$('#grid');if(!g)return;
+  updSel();
   if(!S.ready&&!S.docs.size){g.innerHTML=`<p class="loadnote">${S.slow?'Still connecting to the registry…':'Opening the registry…'}</p>`;return}
   if(S.err&&!S.docs.size){g.innerHTML=`<p class="loadnote">The records could not be loaded: ${esc(S.err)}</p>`;return}
   const all=sorted(),list=all.filter(matches);
   const sealed=all.filter(d=>d.status==='sealed').length,nz=all.filter(d=>d.notary?.name).length,dr=all.filter(d=>d.status==='draft'||d.status==='amending').length;
   $('#rcount').textContent=all.length?`${all.length} record${all.length===1?'':'s'} · ${sealed} sealed · ${nz} notarized${dr?` · ${dr} in draft`:''}`:'The acts, agreements, charters and authorizations of the Capital Government.';
-  if(!all.length){g.innerHTML=`<div class="empty" style="grid-column:1/-1"><h2>No records yet</h2><p>${can('draft')||can('file')?'Draft a new document in the house format, or file an executed PDF.':'Nothing has been filed yet.'}</p>${can('draft')||can('file')?`<div class="row onblue">${can('draft')?'<button type="button" class="pri" data-go="new">New document</button>':''}${can('file')&&S.assets?'<button type="button" data-go="file">File a PDF</button>':''}</div>`:''}</div>`;return}
+  if(!all.length){g.innerHTML=`<div class="empty" style="grid-column:1/-1"><h2>No records yet</h2><p>${can('draft')||can('file')?'Draft a new document in the house format, or file an executed PDF.':'Nothing has been filed yet.'}</p>${can('draft')||can('file')?`<div class="row onblue">${can('draft')?'<button type="button" class="pri" data-go="new">Create a file</button>':''}${can('file')&&S.assets?'<button type="button" data-go="file">File a PDF</button>':''}</div>`:''}</div>`;return}
   g.innerHTML=list.length?list.map(card).join(''):`<p class="loadnote" style="grid-column:1/-1">No records match. <button type="button" class="chip" data-go="clear">Clear the filters</button></p>`;
   const t=$('.thumb',g);if(t)g.style.setProperty('--k',(t.clientWidth/794).toFixed(4));
 }
@@ -835,7 +900,7 @@ function updDoc(){
 function recordHTML(d){
   const st=d.status||'draft',s=d.seal,vr=VRES.get(d.id),edit=d.format==='file'?'file':'draft';
   const kv=(k,v)=>`<dt>${k}</dt><dd>${v}</dd>`;
-  let h=`<section class="panel"><div class="status ${esc(st)}">${esc(STATUS[st]||st)}</div><dl class="kv">${kv('Number',esc(d.num||'None'))}${kv('Kind',esc(d.kind||''))}${kv('Effective',esc(fmtDate(d.date)||'Not set'))}`;
+  let h=`<section class="panel"><div class="status ${esc(st)}">${esc(STATUS[st]||st)}</div><dl class="kv">${kv('Number',esc(d.num||'None'))}${kv('Kind',esc(d.kind||''))}${kv('Effective',esc(fmtDate(d.date)||'Not set'))}${d.private?kv('Visible to','Officials only'):''}`;
   if(s)h+=kv(st==='sealed'?'Sealed':'Last sealed',esc(fmtTs(s.at)))+kv('Sealed by',esc(s.by||''))+kv('Version',esc(+s.v>1?'Amendment '+(s.v-1):'Original'))+kv('Fingerprint',`<code title="SHA-256 ${esc(s.hash)}">${esc((s.hash||'').slice(0,16))}…</code>`);
   h+='</dl>';
   if(s&&st==='sealed')h+=`<div class="row"><button type="button" data-a="verify">Check integrity</button></div>${vr?`<p class="${vr.ok?'ok':'bad'}" role="status">${esc(vr.t)}</p>`:'<p class="hint">Recomputes the fingerprint and compares it with the one stored at sealing.</p>'}`;
@@ -1311,7 +1376,7 @@ const route=()=>{const h=decodeURIComponent(location.hash.slice(1));if(!h||h==='
 function go(){
   const r=route();
   if(E&&!(r.v==='edit'&&r.id===E.id)){const ed=E;E=null;closeEditor(ed)}
-  roGrid.disconnect();cur=r;nav();
+  roGrid.disconnect();cur=r;nav();printClear();
   if(r.v==='doc'&&S.db)S.db.collection('docs').get().catch(()=>{});   // show the latest state of the record
   if(S.dead){app.innerHTML=deadView();return}
   ({registry:mountRegistry,doc:mountDoc,edit:mountEdit,notary:mountNotary,officials:mountOfficials})[r.v]();
@@ -1353,8 +1418,8 @@ if(hot?.ready)hot.ready(start);else start(hot?.data??{});
   const c=window.claude;
   if(!c?.use){S.dead=true;go();return}
   const use=n=>Promise.resolve().then(()=>c.use(n)).catch(()=>null);
-  const[db,assets,dl,offs,locks]=await Promise.all([use('db'),use('assets'),use('downloads'),use('officials'),use('locks')]);
-  S.db=db;S.assets=assets;S.dl=dl;S.offs=offs;S.locks=locks;
+  const[db,assets,dl,offs,locks,regs]=await Promise.all([use('db'),use('assets'),use('downloads'),use('officials'),use('locks'),use('registrations')]);
+  S.db=db;S.assets=assets;S.dl=dl;S.offs=offs;S.locks=locks;S.regs=regs;
   S.me=offs?await offs.me().catch(()=>null):null;
   $('#macts').hidden=!(can('draft')||(can('file')&&assets));$('#bnew').hidden=!can('draft');$('#bfile').hidden=!(assets&&can('file'));
   loadOfficials();

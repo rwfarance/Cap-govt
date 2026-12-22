@@ -4,7 +4,7 @@
 
 `node build.mjs` puts the modules to deploy in `dist/`: it fills in the hashes of the page's inline scripts and a new build id. The tests are in `../home/test/records*.mjs` and run the real Home, Cards and Records Workers together (`npm test` and `npm run test:browser` in `home/`).
 
-Bindings: `DB` (cap-records), `HOME` (service binding to the Worker `home`, entrypoint `Sso`) and the secrets `EDITOR_PASSCODE` and `SESSION_KEY`. Any redeploy must keep both secrets. The server adds missing tables and columns itself.
+Bindings: `DB` (cap-records), `CARDS_DB` (cap-cards, only read), `HOME` (service binding to the Worker `home`, entrypoint `Sso`) and the secrets `EDITOR_PASSCODE` and `SESSION_KEY`. Any redeploy must keep both secrets. The server adds missing tables and columns itself.
 
 ## Signing in
 
@@ -13,3 +13,9 @@ Bindings: `DB` (cap-records), `HOME` (service binding to the Worker `home`, entr
 - **Connecting a card.** A Founder presses **Copy one-time link** on the Officials page. The official opens it, signs in with CAP and confirms. The link is then used up. One card belongs to one official.
 - **After a PIN reset** the card must be connected again with a new link, because whoever has the member number chooses the next PIN. Changing your own PIN keeps the connection.
 - **The older ways** (an official's code, a permanent link, the recovery key) still work until every official has moved.
+
+## Registration records, private records and printing
+
+- **Registration records.** A Founder presses **Make registration records** on the Registry. Every CAP card that isn't rejected gets one unsigned draft with the name, rank and dates on the card. Member numbers and birth dates are never copied. The record's id comes from the card's permanent id, so pressing it again only adds new cards.
+- **Officials only.** A record with `private: true` is left out of everything the server sends to anyone who isn't a signed-in official: the lists, its files, its earlier versions and the Notary book's lines that link to it. It is chosen when the record is made and can't be changed. Registration records always have it.
+- **Printing.** Tick records on the Registry and press **Print selected**. Drafted records print as text and filed PDFs as page images, in one print job.

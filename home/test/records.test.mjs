@@ -237,3 +237,80 @@ test("connected officials can draft, under the permissions Founders set", async 
   const again = await b(RECORDS, "/api/doc/docs/testdoc2", doc, { method: "PUT", headers: h });
   assert.equal(again.status, 403, again.text);
 });
+
+const plain = (over = {}) => ({ format: "drafted", status: "draft", kind: "File", name: "Note", title: "NOTE", numLabel: "FILE NO.", num: "", lead: "", date: "2026-12-01", summary: "", body: "Text", bold: false, hb: false, signers: [], nb: { on: false, state: "", county: "" }, drive: "", ...over });
+const list = async (b, col = "docs") => (await b(RECORDS, `/api/col/${col}`)).data.docs;
+
+test("a Founder makes one unsigned registration record per card, and only officials can see them", async () => {
+  await makeCard("Reg Person");
+  const rejected = await makeCard("Rejected Person");
+  await setStatus(rejected, "rejected");
+  const { b: official, o } = await connected({ perms: [] });
+  const cards = (await w.cards.prepare("SELECT code, card_id, dob FROM cards WHERE status != 'rejected'").all()).results;
+  assert.equal((await browser()(RECORDS, "/api/registrations")).status, 403);
+  assert.equal((await official(RECORDS, "/api/registrations", {}, { headers: { "x-cg-me": o.id } })).status, 403);
+  assert.deepEqual((await boss(RECORDS, "/api/registrations")).data, { accounts: cards.length, missing: cards.length });
+  const [one, two] = await Promise.all([boss(RECORDS, "/api/registrations", {}), boss(RECORDS, "/api/registrations", {})]);
+  assert.ok([one, two].some((r) => r.status === 200), one.text + two.text);
+  while ((await boss(RECORDS, "/api/registrations", {})).data.missing !== 0);
+  assert.deepEqual((await boss(RECORDS, "/api/registrations", {})).data, { made: 0, missing: 0 });
+
+  const regs = (await list(boss)).filter((d) => d.data.kind === "Registration");
+  assert.equal(regs.length, cards.length);
+  assert.equal(new Set(regs.map((d) => d.data.num)).size, cards.length);
+  assert.ok(!JSON.stringify(regs).includes("Rejected Person"));
+  for (const { data } of regs) {
+    assert.equal(data.status, "draft");
+    assert.equal(data.private, true);
+    assert.deepEqual([data.signers, data.nb.on, data.notary, data.seal], [[], false, undefined, undefined]);
+  }
+  for (const c of cards) for (const secret of [c.code, c.card_id, c.dob]) assert.ok(!JSON.stringify(regs).includes(secret), "no member number, card id or birth date");
+  const bytes = async () => [Number((await w.records.prepare("SELECT v FROM meta WHERE k = 'bytes'").first()).v), (await w.records.prepare("SELECT SUM(length(data)) AS n FROM records").first()).n];
+  assert.equal(...(await bytes()));
+
+  assert.equal((await list(official)).filter((d) => d.data.private).length, cards.length);
+  const member = browser();
+  await capSignIn(member, await makeCard("Plain Member"));
+  for (const b of [browser(), member]) {
+    assert.ok(!(await b(RECORDS, "/api/col/docs")).text.includes("Reg Person"));
+    assert.deepEqual((await b(RECORDS, `/api/doc/docs/${regs[0].id}`)).data, { exists: false });
+  }
+  assert.equal((await boss(RECORDS, "/api/registrations")).data.missing, 1);
+  // The list cached for the public is not taken for the officials' list, or the other way round.
+  const tag = (await w.mf.dispatchFetch(`${RECORDS}/api/col/docs`)).headers.get("etag");
+  assert.equal((await boss(RECORDS, "/api/col/docs", undefined, { headers: { "if-none-match": tag } })).status, 200);
+});
+
+test("a private record's files, earlier versions and Notary book lines are private, and it stays private", async () => {
+  const send = async (id, d, method = "PUT") => { const r = await boss(RECORDS, `/api/doc/docs/${id}`, d, { method }); assert.equal(r.status, 200, r.text); return r.data.data; };
+  const upload = async (text) => {
+    const cookie = (await (await w.mf.dispatchFetch(`${RECORDS}/api/login`, { method: "POST", headers: { "x-cg": "1", "content-type": "application/json", "CF-Connecting-IP": "192.0.2.77" }, body: JSON.stringify({ code: RECOVERY }) })).headers.getSetCookie())[0].split(";")[0];
+    return (await w.mf.dispatchFetch(`${RECORDS}/api/upload`, { method: "POST", headers: { "x-cg": "1", cookie, "content-type": "application/pdf" }, body: "%PDF-1.4 " + text })).json();
+  };
+  const f = await upload("private"), g = await upload("public");
+  const file = (u) => ({ asset: u.id, name: "a.pdf", size: u.sizeBytes, sha: u.sha, thumb: null, pages: 1, a4: true });
+  let d = await send("privfile", plain({ format: "file", private: true, name: "Secret file", file: file(f) }));
+  await send("pubfile", plain({ format: "file", name: "Open file", file: file(g) }));
+  const pub = browser();
+  assert.equal((await pub(RECORDS, `/_blob/${f.id}`)).status, 404);
+  assert.equal((await boss(RECORDS, `/_blob/${f.id}`)).status, 200);
+  assert.equal((await pub(RECORDS, `/_blob/${g.id}`)).status, 200);
+  assert.equal((await boss(RECORDS, "/api/doc/docs/thief", plain({ format: "file", private: true, file: file(g) }), { method: "PUT" })).status, 409);
+  assert.equal((await pub(RECORDS, `/_blob/${g.id}`)).status, 200);
+  assert.equal((await boss(RECORDS, "/api/doc/docs/privfile", { private: false, seen: d.updated }, { method: "PATCH" })).status, 403);
+
+  d = await send("privfile", { status: "sealed", seen: d.updated }, "PATCH");
+  assert.equal(d.private, true);
+  const line = await boss(RECORDS, "/api/doc/notary/line1", { notary: "N", doc: "Secret file", docId: "privfile", date: "2026-12-02", note: "" }, { method: "PUT" });
+  assert.equal(line.status, 200, line.text);
+  await boss(RECORDS, "/api/doc/notary/line2", { notary: "N", doc: "Paper", date: "2026-12-02", note: "" }, { method: "PUT" });
+  assert.deepEqual((await list(pub, "notary")).map((x) => x.id), ["line1", "line2"].slice(1));
+  assert.equal((await list(boss, "notary")).length, 2);
+  assert.equal((await pub(RECORDS, "/api/doc/notary/line1")).data.exists, false);
+  const founders = (await boss(RECORDS, "/api/officials")).data.officials.filter((o) => o.role === "Founder" && o.active).map((o) => o.name);
+  await send("privfile", { status: "amending", amend: { method: "formal", approvers: founders, executor: "X", reason: "Y" }, seen: d.updated }, "PATCH");
+  assert.equal((await list(boss, "versions")).length, 1);
+  assert.equal((await list(pub, "versions")).length, 0);
+  assert.equal((await pub(RECORDS, "/api/doc/versions/privfile~v1")).data.exists, false);
+  assert.equal((await list(pub)).some((x) => x.id === "pubfile"), true);
+});

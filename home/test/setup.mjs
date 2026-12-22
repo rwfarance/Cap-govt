@@ -48,7 +48,7 @@ export async function start(extra = {}) {
           ...["worker.js", "a4.js"].map((path) => ({ type: "ESModule", path, contents: read(`../../records/dist/${path}`) })),
           ...["index.html", "shim.txt", "a4.txt", "a4worker.txt", "lib-pdf.txt", "lib-pdf-lib.txt", "lib-pdf-worker.txt"].map((path) => ({ type: "Text", path, contents: read(`../../records/dist/${path}`) })),
         ],
-        d1Databases: { DB: "records" },
+        d1Databases: { DB: "records", CARDS_DB: "cards" },
         bindings: { SESSION_KEY: "test-records-key-not-secret", EDITOR_PASSCODE: RECOVERY },
         serviceBindings: { HOME: { name: "home", entrypoint: "Sso" } },
         routes: ["cap-records.capgov.workers.dev/*"],

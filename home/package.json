@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "description": "CAP home portal served at home.capgov.workers.dev",
-  "scripts": { "build": "node build.mjs", "test": "node build.mjs && node --test test/api.test.mjs test/records.test.mjs", "test:browser": "node build.mjs && node test/browser.mjs && node test/records-browser.mjs" },
+  "scripts": { "build": "node build.mjs", "test": "node build.mjs && node --test test/api.test.mjs test/records.test.mjs", "test:browser": "node build.mjs && node test/browser.mjs && node test/records-browser.mjs && node test/records-files-browser.mjs" },
   "devDependencies": { "miniflare": "^4.20260101.0" }
 }
