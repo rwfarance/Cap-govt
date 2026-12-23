@@ -886,7 +886,7 @@ function renderVerify(code: string, pin: string, email: string): void {
         clearMasterDrafts();
         session = { role: "member", card: res.card };
         updateHeader();
-        go("card", () => renderMyCard(res.card, undefined, true), true);
+        go("card", () => renderMyCard(res.card, undefined, "new"), true);
       } catch (e) {
         if (at !== nav) return;
         setStatus(status, e instanceof ApiError ? e.message : "Something went wrong.", "error");
@@ -919,14 +919,87 @@ function renderVerify(code: string, pin: string, email: string): void {
 
 // ---------- my card ----------
 
-async function renderMyCard(card: CardRecord, photoB64?: string | null, justSaved = false): Promise<void> {
+/** Add or change your photo. `show` draws the pick on the card's preview, or null to go back to the saved one. */
+function photoPanel(hasPhoto: boolean, show: (photo: PhotoSource) => void): HTMLElement {
+  const status = statusLine();
+  const file = h("input", { type: "file", accept: "image/*", id: "my-photo", "aria-describedby": "my-photo-hint" });
+  const slider = (min: number, value: number) => h("input", { type: "range", min, max: min === 1 ? 3 : 1, step: 0.01, value });
+  const zoom = slider(1, DEFAULT_CROP.zoom);
+  const panX = slider(-1, DEFAULT_CROP.x);
+  const panY = slider(-1, DEFAULT_CROP.y);
+  const sliders = h("div", { class: "sliders", hidden: true }, h("label", {}, "Zoom", zoom), h("label", {}, "Left / right", panX), h("label", {}, "Up / down", panY));
+  const save = h("button", { type: "button", class: "btn primary", hidden: true }, "Save photo");
+  const canvas = document.createElement("canvas");
+  let img: HTMLImageElement | null = null;
+  let seq = 0; // the latest pick wins, even if an earlier one finishes loading later
+  const cropped = () => cropToCanvas(img!, { zoom: Number(zoom.value), x: Number(panX.value), y: Number(panY.value) }, canvas);
+  const sync = () => {
+    sliders.hidden = save.hidden = !img;
+    show(img ? cropped() : null);
+  };
+  for (const r of [zoom, panX, panY]) r.addEventListener("input", sync);
+  file.addEventListener("change", async () => {
+    const picked = file.files?.[0];
+    const mine = ++seq;
+    img = null;
+    setStatus(status, "");
+    if (picked) {
+      try {
+        if (!picked.type.startsWith("image/")) throw new Error("Choose a picture file (JPEG, PNG, HEIC…).");
+        if (picked.size > 25 * 1024 * 1024) throw new Error("That picture is over 25 MB. Choose a smaller one.");
+        const loaded = await loadImage(picked);
+        if (mine !== seq) return;
+        img = loaded;
+        zoom.value = String(DEFAULT_CROP.zoom);
+        panX.value = String(DEFAULT_CROP.x);
+        panY.value = String(DEFAULT_CROP.y);
+      } catch (e) {
+        if (mine !== seq) return;
+        setStatus(status, e instanceof Error ? e.message : "Couldn't open that picture.", "error");
+      }
+    }
+    sync();
+  });
+  save.addEventListener("click", () =>
+    busy(save, async () => {
+      if (!img) return;
+      const navAt = nav;
+      const epoch = sessionEpoch;
+      setStatus(status, "Saving…");
+      try {
+        const b64 = await canvasToJpegBase64(cropped());
+        const { card } = await api.setMyPhoto(b64);
+        if (epoch !== sessionEpoch) return; // signed out meanwhile
+        session = { role: "member", card };
+        if (navAt === nav) go("card", () => renderMyCard(card, b64, "Your photo is on your card."), true);
+      } catch (e) {
+        if (navAt !== nav || epoch !== sessionEpoch) return;
+        setStatus(status, e instanceof Error ? e.message : "Couldn't save the photo.", "error");
+        if (e instanceof ApiError && e.status === 401) signOutSoon(epoch);
+      }
+    }),
+  );
+  return h(
+    "div",
+    { class: "field photo-panel" },
+    h("label", { for: "my-photo" }, hasPhoto ? "Change your photo" : "Add your photo"),
+    h("p", { class: "hint", id: "my-photo-hint" }, `${hasPhoto ? "" : "Your card has no photo yet. "}A head-and-shoulders picture works best. Check how it looks on the card, then press Save photo.`),
+    file,
+    sliders,
+    save,
+    status,
+  );
+}
+
+async function renderMyCard(card: CardRecord, photoB64?: string | null, saved = "", toPhoto = false): Promise<void> {
   const status = statusLine();
   const fields = fieldsOf(card);
   const preview = cardPreview("Your card");
   let eurion = false;
-  let img: HTMLImageElement | null = null;
+  let img: HTMLImageElement | null = null; // the saved photo
+  let picked: PhotoSource = null; // one being chosen, not saved yet
   const stamp = stampFor(card.status);
-  const redraw = () => preview.draw(fields, img, eurion, stamp);
+  const redraw = () => preview.draw(fields, picked ?? img, eurion, stamp);
   const exp = expiresOn(parseYmd(card.registered)!, parseYmd(card.renewed));
   const statusText =
     card.status === "pending"
@@ -934,7 +1007,7 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
       : card.status === "rejected"
         ? "This card wasn't approved. Ask the Founder's office."
         : "";
-  const savedText = justSaved ? `Card saved. Write down your member number, ${card.code}, and remember your PIN or password: you'll need both to open the card again.` : "";
+  const savedText = saved === "new" ? `Card saved. Write down your member number, ${card.code}, and remember your PIN or password: you'll need both to open the card again.` : saved;
   const notice =
     savedText || statusText
       ? h("p", { class: `notice${card.status === "rejected" ? " notice-error" : ""}`, id: "saved-note" }, [savedText, statusText].filter(Boolean).join(" "))
@@ -965,6 +1038,10 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
           { class: "panel" },
           h("h2", {}, "Card details"),
           // Only the master login can download print-ready PDFs (owner's rule).
+          photoPanel(card.has_photo, (photo) => {
+            picked = photo;
+            redraw();
+          }),
           h("p", {}, "Printed cards are made by the Founder's office. Give them your member number to get yours printed."),
           status,
           h(
@@ -977,7 +1054,7 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
             h("dt", {}, "Expires"),
             h("dd", {}, formatYmd(exp)),
           ),
-          h("p", { class: "hint" }, "To change anything on this card, ask the Founder's office. Keep your PIN or password private."),
+          h("p", { class: "hint" }, "To change anything else on this card, ask the Founder's office. Keep your PIN or password private."),
           changePinPanel({ summary: "Set a password or change your PIN", min: 8, hint: NEW_PIN_HINT, change: api.changeMyPin }),
         ),
       ),
@@ -985,6 +1062,11 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
   );
   viewCleanup = preview.dispose;
   redraw();
+  if (toPhoto) {
+    const input = document.getElementById("my-photo")!;
+    input.focus({ preventScroll: true });
+    input.closest(".photo-panel")!.scrollIntoView({ block: "center" });
+  }
   const epoch = sessionEpoch;
   try {
     const b64 = photoB64 !== undefined ? photoB64 : card.has_photo ? (await api.myPhoto()).photo : null;
@@ -1512,6 +1594,19 @@ async function arriveFromHome(): Promise<string> {
   }
 }
 
+/** Handles #photo=… (the personal link in a photo reminder email). Returns a message to show, if it failed. */
+async function arriveFromPhotoLink(token: string): Promise<string> {
+  history.replaceState(history.state, "", "/"); // keep the link out of the address bar and history
+  try {
+    const res = await api.photoLink(token);
+    setToken(res.token);
+    sessionEpoch++;
+    return "";
+  } catch (e) {
+    return e instanceof Error ? e.message : "Couldn't open that link. Please try again.";
+  }
+}
+
 // ---------- start ----------
 
 let starting: Promise<void> | null = null;
@@ -1524,7 +1619,8 @@ function start(): Promise<void> {
 
 async function startOnce(): Promise<void> {
   loadCardFonts();
-  const problem = await arriveFromHome();
+  const photoToken = new URLSearchParams(location.hash.slice(1)).get("photo");
+  const problem = photoToken ? await arriveFromPhotoLink(photoToken) : await arriveFromHome();
   if (getToken()) {
     const epoch = sessionEpoch;
     const at = nav;
@@ -1537,7 +1633,7 @@ async function startOnce(): Promise<void> {
       // Back/Forward meanwhile: show the entry the person is on now, signed in.
       if (at !== nav) return routeTo(history.state as NavState | null);
       if (res.role === "master") return go("master", () => renderMaster(), true);
-      return go("card", () => renderMyCard(res.card), true);
+      return go("card", () => renderMyCard(res.card, undefined, "", !!photoToken && !problem), true);
     } catch (e) {
       if (epoch !== sessionEpoch) return;
       if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {

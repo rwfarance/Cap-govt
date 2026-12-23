@@ -80,6 +80,8 @@ export const api = {
   myPhoto: () => call<{ photo: string | null }>("GET", "/api/me/photo"),
   create: (fields: CardFields, photo: string | null, pin: string, email: string) =>
     call<{ needCode: true; card: CardRecord }>("POST", "/api/cards", { ...fields, photo, pin, email }),
+  photoLink: (token: string) => call<{ role: "member"; token: string; card: CardRecord }>("POST", "/api/photo-link", { token }),
+  setMyPhoto: (photo: string) => call<{ card: CardRecord }>("POST", "/api/me/photo", { photo }),
   changeMyPin: (current: string, next: string) => call<{ token: string }>("POST", "/api/me/pin", { current, next }),
   resetPin: (code: string) => call<{ reset: string }>("POST", "/api/admin/reset-pin", { code }),
   allCards: (q = "", rank = "", status = "") => call<CardList>("POST", "/api/admin/cards", { q, rank, status }),

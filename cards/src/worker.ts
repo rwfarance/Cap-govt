@@ -8,6 +8,8 @@
 //   POST /api/logout                                 -> ends a sign-in carried over from Home, on every site
 //   GET  /api/me                                     -> the signed-in card (member) or {role: master}
 //   GET  /api/me/photo                               -> the signed-in card's photo
+//   POST /api/me/photo       {photo}                 -> add or change your own photo
+//   POST /api/photo-link     {token}                 -> signed in with the personal link in a photo reminder email
 //   POST /api/admin/cards    {q?, rank?, status?}    -> search every card (master)
 //   POST /api/admin/review   {code, decision, anyway?} -> approve or reject a card (master)
 //   POST /api/admin/lookup   {codes}                 -> these cards, those that still exist (master)
@@ -156,6 +158,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       return createCard(env, key, await body(request));
     case "POST /api/sso":
       return capSignIn(env, key, await body(request));
+    case "POST /api/photo-link":
+      return photoLinkSignIn(env, key, await body(request));
     case "POST /api/logout":
       return logout(request, env);
     case "GET /api/me":
@@ -164,6 +168,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       return changeMyPin(env, key, await session(request, env), await body(request));
     case "GET /api/me/photo":
       return myPhoto(env, await session(request, env));
+    case "POST /api/me/photo":
+      return setMyPhoto(env, key, await session(request, env), await body(request));
     case "POST /api/admin/cards":
       await master(request, env);
       return listCards(env, await body(request));
@@ -263,23 +269,23 @@ async function guardedTry(env: Env, key: string): Promise<Attempt> {
 }
 
 /**
- * Books one public card and its photo bytes against today's totals (one row per UTC day), only if
+ * Books one public card (or none, for a photo sent later) and its photo bytes against today's totals (one row per UTC day), only if
  * both stay within their caps: one statement, one row read. Returns how to give them back, or null.
  */
-async function bookToday(env: Env, bytes: number): Promise<(() => Promise<void>) | null> {
+async function bookToday(env: Env, bytes: number, cards = 1): Promise<(() => Promise<void>) | null> {
   const day = new Date().toISOString().slice(0, 10);
   const [, booked] = await env.DB.batch([
     env.DB.prepare("DELETE FROM daily WHERE day < ?").bind(day),
     env.DB.prepare(
-      `INSERT INTO daily (day, cards, bytes) VALUES (?1, 1, ?2)
-       ON CONFLICT (day) DO UPDATE SET cards = cards + 1, bytes = bytes + excluded.bytes
-       WHERE cards < ?3 AND bytes + excluded.bytes <= ?4
+      `INSERT INTO daily (day, cards, bytes) VALUES (?1, ?5, ?2)
+       ON CONFLICT (day) DO UPDATE SET cards = cards + ?5, bytes = bytes + excluded.bytes
+       WHERE cards + ?5 <= ?3 AND bytes + excluded.bytes <= ?4
        RETURNING cards`,
-    ).bind(day, bytes, LIMITS.maxMadeGlobal, LIMITS.maxMadeBytes),
+    ).bind(day, bytes, LIMITS.maxMadeGlobal, LIMITS.maxMadeBytes, cards),
   ]);
   if (!booked!.results.length) return null;
   return async () => {
-    await env.DB.prepare("UPDATE daily SET cards = max(cards - 1, 0), bytes = max(bytes - ?, 0) WHERE day = ?").bind(bytes, day).run();
+    await env.DB.prepare("UPDATE daily SET cards = max(cards - ?, 0), bytes = max(bytes - ?, 0) WHERE day = ?").bind(cards, bytes, day).run();
   };
 }
 
@@ -516,6 +522,43 @@ async function me(env: Env, s: Who): Promise<Response> {
 async function myPhoto(env: Env, s: Who): Promise<Response> {
   if (s.role !== "member") throw new HttpError(400, "Use the card list to see photos.");
   return json({ photo: await getPhoto(env, (await sessionCard(env, s)).code) });
+}
+
+/** Signs in with the personal link from a photo reminder email. It works until it expires or the PIN is reset. */
+async function photoLinkSignIn(env: Env, key: string, input: Record<string, unknown>): Promise<Response> {
+  const attempt = await guardedTry(env, key);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(input.token ?? ""))));
+  const hash = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const row = await env.DB.prepare("SELECT l.card_id, p.tag FROM photo_links l JOIN pins p ON p.card_id = l.card_id AND p.epoch = l.epoch WHERE l.hash = ? AND l.until > ?")
+    .bind(hash, Date.now())
+    .first<{ card_id: string; tag: string }>();
+  if (!row) throw new HttpError(401, "That photo link has run out. Sign in with your member number to change your photo.");
+  const who = { role: "member" as const, id: row.card_id, tag: row.tag };
+  const card = await sessionCard(env, who);
+  await attempt.release();
+  return json({ role: "member", token: await signToken(who, env.SESSION_KEY), card });
+}
+
+/** A member adds or replaces the photo on their own card. Nothing else about the card changes. */
+async function setMyPhoto(env: Env, key: string, s: Who, input: Record<string, unknown>): Promise<Response> {
+  if (s.role !== "member") throw new HttpError(400, "Use Edit in the card list to change photos.");
+  await sessionCard(env, s);
+  const photo = checkPhoto(input.photo);
+  if (!photo) throw new HttpError(400, "Choose a photo first.", { fields: { photo: "Choose a photo first." } });
+  // Counted with the cards made from this address, so nobody can use up the day's photo budget alone.
+  const made = await recordTry(env, "made", key, LIMITS.madeWindowMs, LIMITS.maxMade);
+  if (!made) throw new HttpError(429, "You've changed photos a lot today. Please try again tomorrow.");
+  if (made.dbBytes > LIMITS.publicDbBytes) throw new HttpError(507, "The card office is full. Please tell the Founder's office.");
+  if (!(await bookToday(env, photo.length, 0))) throw new HttpError(429, "The card office has taken all the photos it can today. Please try again tomorrow.");
+  // One transaction. The card is found by its permanent id, so a renumbered or deleted card is never mixed up.
+  await env.DB.batch([
+    env.DB.prepare("UPDATE cards SET has_photo = 1, updated = ? WHERE card_id = ?").bind(Date.now(), s.id),
+    env.DB.prepare(
+      `INSERT INTO photos (code, photo) SELECT code, ?2 FROM cards WHERE card_id = ?1
+       ON CONFLICT (code) DO UPDATE SET photo = excluded.photo`,
+    ).bind(s.id, photo),
+  ]);
+  return json({ card: await sessionCard(env, s) });
 }
 
 // ---------- public create ----------
