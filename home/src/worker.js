@@ -3,6 +3,9 @@
 //   POST /api/login        {code, pin?, newPin?} -> signed in, or needPin / needNewPin first
 //   POST /api/logout                             -> ends the sign-in here and on every site it was carried to
 //   GET  /api/me, /api/me/photo                  -> the signed-in card, and the list of sites
+//   GET, POST /api/me/contact                  -> the member's own contact details, which nobody else can read
+//   POST /api/me/confirm                      -> sends the member's confirmation email again
+//   POST /api/confirm-email {token}              -> confirms the email the link was sent to; no sign-in needed
 //   POST /api/pass         {site, challenge}     -> where to send a member to be signed in on another CAP site
 //   /api/admin/...                               -> the site list and everybody's accounts (master)
 //
@@ -16,11 +19,13 @@ import CSS from "./app.css.txt";
 import FAVICON from "./favicon.svg.txt";
 
 const ASSET_HASH = "__ASSET_HASH__";
-const LIMITS = { failWindowMs: 15 * 60e3, maxFails: 10, maxBodyBytes: 20_000, maxLinks: 60, accountsLimit: 1000 };
+const LIMITS = { failWindowMs: 15 * 60e3, maxFails: 10, maxBodyBytes: 20_000, maxLinks: 60, accountsLimit: 1000, emailsPerAddress: 3, emailsPerCard: 5, emailsPerDay: 100 };
 const NEW_MS = 14 * 24 * 3600e3;
 const MEMBER_S = 12 * 3600;
 const MASTER_S = 8 * 3600;
 const PASS_MS = 60e3;
+const DAY_MS = 24 * 3600e3;
+const CONFIRM_MS = 7 * DAY_MS;
 const COOKIE = "cap_home";
 const CODE_RE = /^\d{13}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -102,6 +107,30 @@ export class Sso extends WorkerEntrypoint {
     return card ? { card_id: s.card_id, code: card.code, full_name: card.full_name, rank: card.rank, status: card.status, pin_epoch: card.pin_epoch, until: s.until } : null;
   }
 
+  /** Cards calls this for a new card: saves the email as the member's contact and queues their sign-in email, which
+   *  also asks them to confirm the address. `pin` is the starter PIN, given only for cards the master makes.
+   *  Returns false if no email was queued. */
+  async welcome({ card_id, code, name, email, pin }) {
+    const p = await this.env.CARDS_DB.prepare("SELECT epoch FROM pins WHERE card_id = ?").bind(card_id).first();
+    if (!p?.epoch || !email || emailProblem(email)) return false;
+    await writeContact(this.env, { card_id, pin_epoch: p.epoch }, { email, phone: "", other: "" });
+    return sendConfirm(this.env, card_id, email, (link) => welcomeEmail({ code, name, pin, link }));
+  }
+
+  /** "confirmed", "waiting", or "none" without an email. Never the address itself. */
+  async emailState(card_id) {
+    const row = await this.env.DB.prepare("SELECT email, confirmed FROM contacts WHERE card_id = ?").bind(card_id).first();
+    return !row?.email ? "none" : row.confirmed ? "confirmed" : "waiting";
+  }
+
+  /** The card was deleted or its PIN reset: erases the contact details and any email not sent yet. */
+  async forget(card_id) {
+    await this.env.DB.batch([
+      this.env.DB.prepare("DELETE FROM contacts WHERE card_id = ?").bind(card_id),
+      this.env.DB.prepare("DELETE FROM outbox WHERE card_id = ? AND sent IS NULL").bind(card_id),
+    ]);
+  }
+
   /** Signs out everywhere. */
   async end(site, ref) {
     const g = await this.env.DB.prepare("SELECT session FROM grants WHERE ref = ? AND site = ?").bind(String(ref), site).first();
@@ -151,6 +180,14 @@ async function route(request, env) {
       if (s.role !== "member") throw new HttpError(404, "No photo.");
       return photo(env, s.card.code);
     }
+    case "GET /api/me/contact":
+      return json({ contact: await readContact(env, await member(request, env)) });
+    case "POST /api/me/contact":
+      return saveContact(env, await member(request, env), await body(request));
+    case "POST /api/me/confirm":
+      return confirmAgain(env, await member(request, env));
+    case "POST /api/confirm-email":
+      return confirmEmail(env, await body(request));
     case "POST /api/password":
       return changePassword(request, env, await body(request));
     case "POST /api/pass":
@@ -201,6 +238,7 @@ async function login(request, env, input) {
     }
     if (data.role === "member" && who?.i && who?.t) {
       await attempt.release();
+      await dropOldContacts(env);
       return startSession(env, request, { role: "member", card_id: who.i, tag: who.t }, MEMBER_S);
     }
   }
@@ -296,7 +334,13 @@ async function session(request, env) {
   }
   const card = await sessionCard(env, s);
   if (!card) throw new HttpError(401, "Your sign-in has ended. Please sign in again.");
-  return { ...s, card: toCard(card) };
+  return { ...s, card: toCard(card), pin_epoch: card.pin_epoch };
+}
+
+async function member(request, env) {
+  const s = await session(request, env);
+  if (s.role !== "member") throw new HttpError(403, "Only a member can do that. Sign in with your own code.");
+  return s;
 }
 
 async function master(request, env) {
@@ -327,7 +371,10 @@ async function me(request, env) {
   }
   const links = await listLinks(env);
   const now = Date.now();
-  if (s.role === "member") return json({ role: "member", card: s.card, links, now });
+  if (s.role === "member") {
+    const { email, confirmed } = await readContact(env, s);
+    return json({ role: "member", card: s.card, links, now, unconfirmed: email && !confirmed ? email : "" });
+  }
   const n = await env.CARDS_DB.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(created > ?), 0) AS recent FROM cards").bind(now - NEW_MS).first();
   return json({ role: "master", links, now, stats: { total: n.total, recent: n.recent } });
 }
@@ -344,6 +391,126 @@ async function makePass(env, s, input) {
     .run();
   // In the fragment, which browsers never send to a server, so the pass stays out of request logs.
   return json({ url: `${SITES[site].origin}/#pass=${pass}` });
+}
+
+// ---------- contact details ----------
+// Private to the member: no admin route and no Sso method returns them. (The office can see the address of an email
+// it sent in its Gmail.)
+
+async function readContact(env, s) {
+  const row = await env.DB.prepare("SELECT email, phone, other, updated, confirmed FROM contacts WHERE card_id = ? AND epoch = ?").bind(s.card_id, s.pin_epoch).first();
+  return row ?? { email: "", phone: "", other: "", updated: null, confirmed: null };
+}
+
+async function saveContact(env, s, input) {
+  const clean = (v) => (typeof v === "string" ? v.normalize("NFC").trim() : "");
+  const email = clean(input.email);
+  const phone = clean(input.phone);
+  const other = clean(input.other);
+  const fields = {};
+  if (email && emailProblem(email)) fields.email = emailProblem(email);
+  const n = phone.replace(/\D/g, "").length;
+  if (phone && (phone.length > 30 || !/^[+\d\s().-]+$/.test(phone) || n < 7 || n > 15)) fields.phone = "Enter a phone number with 7 to 15 digits.";
+  if (other.length > 300) fields.other = "Keep this to 300 characters.";
+  if (Object.keys(fields).length) throw new HttpError(400, "Please fix the highlighted fields.", { fields });
+  const old = await readContact(env, s);
+  if (!email && !phone && !other) {
+    await env.DB.prepare("DELETE FROM contacts WHERE card_id = ?").bind(s.card_id).run();
+  } else {
+    await writeContact(env, s, { email, phone, other });
+  }
+  const changed = email && email !== old.email;
+  const queued = changed ? await sendConfirm(env, s.card_id, email, confirmText) : false;
+  return json({ contact: await readContact(env, s), ...(changed ? { queued } : {}) });
+}
+
+/** Saves the details. A different email, or details from before a PIN reset, must be confirmed (again). */
+async function writeContact(env, s, { email, phone, other }) {
+  const same = "contacts.email = excluded.email AND contacts.epoch = excluded.epoch";
+  const keep = (c) => `${c} = CASE WHEN ${same} THEN contacts.${c} END`;
+  await env.DB.prepare(
+    `INSERT INTO contacts (card_id, epoch, email, phone, other, updated) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (card_id) DO UPDATE SET epoch = excluded.epoch, email = excluded.email, phone = excluded.phone, other = excluded.other,
+       updated = excluded.updated, ${keep("confirmed")}, ${keep("token")}, ${keep("token_until")}`,
+  )
+    .bind(s.card_id, s.pin_epoch, email, phone, other, Date.now())
+    .run();
+}
+
+// ---------- emails ----------
+// Queued here, sent from the Cap Government Gmail by a scheduled task (README.md, "Emails").
+
+const EMAIL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+const emailProblem = (v) => (typeof v === "string" && v.length <= 254 && EMAIL_RE.test(v) ? "" : "Enter an email address like name@example.com.");
+const HOME_URL = "https://home.capgov.workers.dev/";
+const NOT_YOU = "If you didn't ask for this, ignore this email.";
+
+/** `pin` is set for a card the office made. Anyone can type any name and address into the public form, so that
+ *  email doesn't repeat the name. */
+function welcomeEmail({ code, name, pin, link }) {
+  const lines = pin
+    ? [`Hello ${name},`, "", "Here is your sign-in for CAP Government:", `Code: ${code}`, `Starter PIN: ${pin}`, "", `Sign in at ${HOME_URL}, then open "Set a password" to choose your own. Please don't share this email.`, "", "Confirm your email address here:", link]
+    : ["Hello,", "", "A CAP member card was made with this email address.", `Code: ${code}`, "PIN or password: the one you chose when you made the card", "", "Confirm your email address so the card can be approved:", link, "", `Then sign in at ${HOME_URL}`];
+  return { subject: "Your CAP Government sign-in", body: [...lines, "", `The link works for 7 days. ${NOT_YOU}`, "", "CAP Government"].join("\n") };
+}
+
+const confirmText = (link) => ({
+  subject: "Confirm your email for CAP Government",
+  body: ["Hello,", "", "Confirm your email address for your CAP Government account here:", link, "", `The link works for 7 days. ${NOT_YOU}`, "", "CAP Government"].join("\n"),
+});
+
+/** Queues an email with a new confirmation link, which replaces the last one. The public form can name any address,
+ *  so each address, each card and each day has a limit. Returns false, changing nothing, once one is reached. */
+async function sendConfirm(env, card_id, email, write) {
+  const token = randomToken();
+  const now = Date.now();
+  const { subject, body } = write(`${HOME_URL}#confirm=${token}`);
+  const [, row] = await env.DB.batch([
+    env.DB.prepare("DELETE FROM outbox WHERE created < ?").bind(now - 7 * DAY_MS),
+    env.DB.prepare(
+      `INSERT INTO outbox (id, card_id, email, subject, body, created) SELECT ?1, ?2, ?3, ?4, ?5, ?6
+       WHERE (SELECT COUNT(*) FROM outbox WHERE created > ?7 AND lower(email) = lower(?3)) < ?8
+         AND (SELECT COUNT(*) FROM outbox WHERE created > ?7 AND card_id = ?2) < ?9
+         AND (SELECT COUNT(*) FROM outbox WHERE created > ?7) < ?10 RETURNING id`,
+    ).bind(randomToken(), card_id, email, subject, body, now, now - DAY_MS, LIMITS.emailsPerAddress, LIMITS.emailsPerCard, LIMITS.emailsPerDay),
+  ]);
+  if (!row.results.length) return false;
+  await env.DB.prepare("UPDATE contacts SET token = ?, token_until = ? WHERE card_id = ? AND email = ?").bind(await sha256(token), now + CONFIRM_MS, card_id, email).run();
+  return true;
+}
+
+async function confirmAgain(env, s) {
+  const { email, confirmed } = await readContact(env, s);
+  if (!email) throw new HttpError(400, "Add your email on the Information tab first.");
+  if (confirmed) return json({ confirmed: true });
+  const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM outbox WHERE card_id = ? AND email = ? AND sent IS NULL").bind(s.card_id, email).first();
+  if (n) return json({ queued: true }); // one is already on its way
+  if (!(await sendConfirm(env, s.card_id, email, confirmText))) throw new HttpError(429, "That's all the emails we can send today. Please try again tomorrow.");
+  return json({ queued: true });
+}
+
+async function confirmEmail(env, input) {
+  const now = Date.now();
+  const row = TOKEN_RE.test(input.token ?? "")
+    ? await env.DB.prepare("UPDATE contacts SET confirmed = COALESCE(confirmed, ?1) WHERE token = ?2 AND token_until > ?1 RETURNING card_id").bind(now, await sha256(input.token)).first()
+    : null;
+  if (!row) throw new HttpError(404, "This link has run out or was replaced by a newer one. Sign in to get another.");
+  return json({ ok: true });
+}
+
+/** Cards are deleted and PINs reset on CAP Cards, which can't reach this table. So each member sign-in erases
+ *  the details, among up to 50 picked at random, whose card is gone or whose PIN was reset. */
+async function dropOldContacts(env) {
+  try {
+    const rows = (await env.DB.prepare("SELECT card_id, epoch FROM contacts ORDER BY RANDOM() LIMIT 50").all()).results;
+    if (!rows.length) return;
+    const pins = (await env.CARDS_DB.prepare(`SELECT card_id, epoch FROM pins WHERE card_id IN (${rows.map(() => "?").join(", ")})`).bind(...rows.map((r) => r.card_id)).all()).results;
+    const live = new Set(pins.map((p) => `${p.card_id} ${p.epoch}`));
+    const old = rows.filter((r) => !live.has(`${r.card_id} ${r.epoch}`));
+    if (old.length) await env.DB.batch(old.map((r) => env.DB.prepare("DELETE FROM contacts WHERE card_id = ? AND epoch = ?").bind(r.card_id, r.epoch)));
+  } catch (err) {
+    console.error("Couldn't erase old contact details", err instanceof Error ? err.message : err); // signing in still works
+  }
 }
 
 // ---------- photos and accounts ----------

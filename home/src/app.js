@@ -138,6 +138,7 @@ M.addEventListener("click", () => E(M, async () => {
   P("You're signed out.", "ok");
 }));
 async function G() {
+  if (confirming) return confirmPage();
   x.replaceChildren(e("p", { class: "loading", role: "status" }, "Loading\u2026"));
   try {
     const t = await I("/api/me");
@@ -151,11 +152,44 @@ async function G() {
 // ---------- being sent here to sign in to another CAP site ----------
 // The site opens Home with #to=<site>&c=<challenge>. Once a member is signed in, Home sends them back with a pass.
 const SITE_NAMES = { cards: "CAP Cards", records: "Government Records" };
-let going = null;
+let going = null, confirming = null;
 function readRequest() {
   const q = new URLSearchParams(location.hash.slice(1));
   if (SITE_NAMES[q.get("to")] && /^[0-9a-f]{64}$/.test(q.get("c") ?? "")) going = { site: q.get("to"), challenge: q.get("c") };
-  if (q.has("to")) history.replaceState(null, "", "/");
+  if (q.has("confirm")) confirming = q.get("confirm");
+  if (q.has("to") || q.has("confirm")) history.replaceState(null, "", "/");
+}
+/** Opened from the link in an email. A button, because some mail programs open links by themselves to check them. */
+function confirmPage() {
+  const token = confirming;
+  confirming = null, document.title = "Confirm your email \xB7 Cap Government";
+  const status = e("p", { class: "status", role: "status", "aria-live": "polite" });
+  const on = () => { history.replaceState(null, "", "/"), G(); };
+  const go = e("button", { class: "btn primary", type: "button" }, "Confirm my email"), next = e("button", { class: "btn", type: "button", hidden: true, onclick: on }, "Continue to Home");
+  go.addEventListener("click", () => E(go, async () => {
+    b(status, "Confirming\u2026");
+    try {
+      await I("/api/confirm-email", { method: "POST", body: { token } });
+      go.hidden = true, next.hidden = false, b(status, "Your email is confirmed. Thank you.", "ok"), next.focus();
+    } catch (err) {
+      b(status, err.message, "error"), next.hidden = false;
+    }
+  }));
+  x.replaceChildren(e("section", { class: "panel info", "aria-labelledby": "confirm-h" }, e("h1", { id: "confirm-h" }, "Confirm your email"), e("p", { class: "lede" }, "Press the button to confirm that this email address is yours."), e("div", { class: "actions" }, go, next), status));
+}
+/** Shown on the member's page until they confirm. */
+function confirmNote(email) {
+  const status = e("p", { class: "status", role: "status", "aria-live": "polite" }), send = e("button", { class: "btn small", type: "button" }, "Email me a new link");
+  send.addEventListener("click", () => E(send, async () => {
+    b(status, "Sending\u2026");
+    try {
+      const r = await T("/api/me/confirm", { method: "POST", body: {} });
+      b(status, r.confirmed ? "Your email is already confirmed." : `It will reach ${email} within about an hour.`, "ok");
+    } catch (err) {
+      err.handled || b(status, err.message, "error");
+    }
+  }));
+  return e("section", { class: "panel confirm-note", "aria-labelledby": "confirm-note-h" }, e("h2", { id: "confirm-note-h" }, "Confirm your email"), e("p", {}, `Press the link we email to ${email}. It can take about an hour to arrive. Wrong address? Change it on the `, e("a", { href: "#information" }, "Information tab"), "."), e("div", { class: "actions" }, send), status);
 }
 async function carryOn() {
   const { site, challenge } = going;
@@ -293,6 +327,76 @@ function ie(t) {
   });
   const p = e("dl", { class: "facts" }, e("dt", {}, "Name"), e("dd", {}, s.full_name), e("dt", {}, "Rank"), e("dd", {}, `${n.title} (Tier ${n.tier})`), e("dt", {}, "13-digit code"), e("dd", {}, d, l), e("dt", {}, "Date of birth"), e("dd", {}, a.dob ? `${S(a.dob)} \xB7 ${te(a.dob)} years` : "\u2014"), e("dt", {}, "Issued"), e("dd", {}, a.issued ? S(a.issued) : "\u2014"), a.renewed ? [e("dt", {}, "Renewed"), e("dd", {}, S(a.renewed))] : null, e("dt", {}, "Expires"), e("dd", {}, a.expires ? S(a.expires) : "\u2014"), e("dt", {}, "Status"), e("dd", {}, e("span", { class: `pill ${a.status.kind}` }, a.status.label)));
   x.replaceChildren(e("section", { class: "greet" }, e("div", { class: "greet-copy" }, e("p", { class: "eyebrow" }, "Your CAP account"), e("h1", {}, `${V()}, ${ne(s.full_name)}.`), e("p", { class: "lede" }, "Your member card and every Cap Government site are below.")), e("span", { class: "chip" }, e("span", { class: "dot", style: `background:${n.dot}` }), `${n.title} \xB7 Tier ${n.tier}`)), e("div", { class: "layout" }, e("section", { class: "panel", "aria-labelledby": "acct-h" }, e("div", { class: "panel-head" }, e("h2", { id: "acct-h" }, "Your account")), i, p, e("a", { class: "btn", href: `${N}#cap` }, "Open your card in CAP Cards")), W(t, false)), passwordPanel(s));
+  t.unconfirmed && x.prepend(confirmNote(t.unconfirmed));
+  addTabs();
+}
+
+// ---------- the member's tabs: Home and Information ----------
+let showTab = () => {};
+/** Puts what is on the page under a Home tab, with an Information tab beside it. The address says which is open. */
+function addTabs() {
+  const info = informationTab();
+  const views = { home: e("div", {}, [...x.childNodes]), information: info.el };
+  const links = { home: e("a", { href: "#home" }, "Home"), information: e("a", { href: "#information" }, "Information") };
+  x.replaceChildren(e("nav", { class: "tabs", "aria-label": "Your account" }, Object.values(links)), ...Object.values(views));
+  showTab = () => {
+    const at = location.hash === "#information" ? "information" : "home";
+    for (const k of Object.keys(views)) {
+      views[k].hidden = k !== at;
+      k === at ? links[k].setAttribute("aria-current", "page") : links[k].removeAttribute("aria-current");
+    }
+    if (at === "information") info.open();
+  };
+  showTab();
+}
+function informationTab() {
+  const status = e("p", { class: "status", role: "status", "aria-live": "polite" });
+  const save = e("button", { class: "btn primary", type: "submit" }, "Save");
+  const inputs = {
+    email: e("input", { id: "info-email", type: "email", autocomplete: "email", maxlength: "254" }),
+    phone: e("input", { id: "info-phone", type: "tel", autocomplete: "tel", maxlength: "30" }),
+    other: e("textarea", { id: "info-other", maxlength: "300" }),
+  };
+  const labels = { email: "Email", phone: "Phone number", other: "Other ways to reach you" };
+  const errs = {};
+  const fields = Object.entries(inputs).map(([k, input]) => {
+    errs[k] = e("p", { id: `${input.id}-err`, class: "err", hidden: true });
+    input.setAttribute("aria-describedby", errs[k].id);
+    input.addEventListener("input", () => { input.removeAttribute("aria-invalid"), errs[k].hidden = true, b(status, ""); });
+    return e("div", { class: "field" }, e("label", { for: input.id }, labels[k]), input, errs[k]);
+  });
+  const fill = (c) => { for (const k of Object.keys(inputs)) inputs[k].value = c[k]; };
+  const form = e("form", { class: "info-form", novalidate: true, hidden: true }, fields, e("div", { class: "actions" }, save));
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault(), E(save, async () => {
+      b(status, "Saving\u2026");
+      try {
+        const { contact, queued } = await T("/api/me/contact", { method: "POST", body: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value])) });
+        fill(contact), b(status, queued ? `Saved. We'll email ${contact.email} a link to confirm it within about an hour.` : queued === false ? "Saved. We can't send more emails today, so confirm your address tomorrow from the Home tab." : contact.updated ? "Saved." : "Saved. You have no contact info on file.", "ok");
+      } catch (err) {
+        if (err.handled) return;
+        b(status, err.message, "error");
+        const wrong = Object.keys(inputs).filter((k) => err.fields?.[k]);
+        for (const k of wrong) inputs[k].setAttribute("aria-invalid", "true"), errs[k].textContent = err.fields[k], errs[k].hidden = false;
+        inputs[wrong[0]]?.focus();
+      }
+    });
+  });
+  const retry = e("button", { class: "btn", type: "button", hidden: true, onclick: () => open() }, "Try again");
+  let state = "new"; // then loading, and ready or back to new if it failed
+  async function open() {
+    if (state !== "new") return;
+    state = "loading", retry.hidden = true, b(status, "Loading\u2026");
+    try {
+      fill((await T("/api/me/contact")).contact);
+      state = "ready", form.hidden = false, b(status, "");
+    } catch (err) {
+      state = "new";
+      if (!err.handled) b(status, err.message, "error"), retry.hidden = false;
+    }
+  }
+  const el = e("section", { class: "panel info", "aria-labelledby": "info-h" }, e("h1", { id: "info-h" }, "Your information"), e("p", { class: "lede" }, "Put down how to contact you. Fill in only what you want to. To remove something, clear it and save."), e("p", { class: "info-note" }, "This isn't shown to other members, on other CAP sites or on the Founder's desk. When we email you, the Founder's office can see the address in its mailbox. If you're under 18, ask a parent or guardian first."), form, status, retry);
+  return { el, open };
 }
 function oe(t, s) {
   return t.length ? e("ul", { class: "tiles" }, t.map((n) => e("li", {}, e("a", { class: "tile", href: /^(cards|cap-records)\.capgov\.workers\.dev$/.test(ae(n.url)) ? `https://${ae(n.url)}/#cap` : n.url }, e("span", { class: "tile-mark", style: `background:${se(n.name)}`, "aria-hidden": "true" }, re(n.name)), e("span", { class: "tile-name" }, n.name, R(n.created, s) ? J() : null, e("span", { class: "arrow", "aria-hidden": "true" }, "\u2192")), n.blurb ? e("span", { class: "tile-blurb" }, n.blurb) : null, e("span", { class: "tile-host" }, ae(n.url)))))) : e("p", { class: "empty" }, "No sites are listed yet.");
@@ -394,5 +498,5 @@ function ue(t, s) {
   })))) : e("p", { class: "empty" }, "No accounts match.");
 }
 readRequest();
-window.addEventListener("hashchange", () => { readRequest(), going && G(); });
+window.addEventListener("hashchange", () => { readRequest(), going || confirming ? G() : showTab(); });
 G();

@@ -36,7 +36,7 @@ async function call(path: string, opts: { method?: string; body?: unknown; token
 }
 
 function card(code: string, extra: Record<string, unknown> = {}) {
-  return { code, full_name: "Test Member", rank: "citizen", dob: "2012-05-17", registered: "2026-11-11", renewed: null, pin: MPIN, ...extra };
+  return { code, full_name: "Test Member", rank: "citizen", dob: "2012-05-17", registered: "2026-11-11", renewed: null, pin: MPIN, email: "member@example.com", ...extra };
 }
 
 let codeCounter = 1000000000000;
