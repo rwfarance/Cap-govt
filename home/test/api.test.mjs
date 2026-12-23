@@ -178,6 +178,75 @@ test("Home stores no usable secret, and the Sso methods aren't on the web", asyn
   for (const p of ["/redeem", "/check", "/api/redeem", "/api/check"]) assert.equal((await call(HOME, p, { cookie })).status, 404);
 });
 
+const contact = (cookie, body) => call(HOME, "/api/me/contact", { cookie, body });
+const EMPTY = { email: "", phone: "", other: "", updated: null };
+const DETAILS = { email: "kid@example.com", phone: "+1 (555) 010-0200", other: "Ask at the front desk" };
+const contactRows = async () => (await w.home.prepare("SELECT * FROM contacts").all()).results;
+
+test("a member saves, changes and clears their own contact details", async () => {
+  const { code } = await makeCard();
+  const cookie = await signIn(code);
+  assert.deepEqual((await contact(cookie)).data.contact, EMPTY);
+  const saved = await contact(cookie, { ...DETAILS, email: " kid@example.com " });
+  assert.equal(saved.status, 200, saved.text);
+  const again = (await contact(await signIn(code))).data.contact;
+  assert.ok(again.updated);
+  assert.deepEqual({ ...again, updated: null }, { ...DETAILS, updated: null });
+  assert.equal((await contact(cookie, { ...DETAILS, phone: "" })).status, 200);
+  assert.equal((await contact(cookie)).data.contact.phone, "");
+  assert.equal((await contact(cookie, { email: "", phone: "", other: " " })).status, 200);
+  assert.deepEqual((await contact(cookie)).data.contact, EMPTY);
+  assert.equal((await contactRows()).length, 0);
+});
+
+test("contact details that aren't valid are refused, field by field", async () => {
+  const cookie = await signIn((await makeCard()).code);
+  const r = await contact(cookie, { email: "not an email", phone: "12", other: "x".repeat(301) });
+  assert.equal(r.status, 400);
+  assert.deepEqual(Object.keys(r.data.fields), ["email", "phone", "other"]);
+  assert.equal((await contactRows()).length, 0);
+});
+
+test("nobody else sees a member's contact details", async () => {
+  const a = await makeCard();
+  const cookie = await signIn(a.code);
+  await contact(cookie, DETAILS);
+  assert.deepEqual((await contact(await signIn((await makeCard()).code))).data.contact, EMPTY);
+  assert.equal((await contact()).status, 401);
+  assert.equal((await contact(undefined, DETAILS)).status, 401);
+  assert.equal((await call(HOME, "/api/me/contact", { cookie, body: DETAILS, headers: { Origin: "https://evil.example" } })).status, 403);
+  const master = (await login(MASTER, { pin: MASTER_PIN })).cookie;
+  assert.equal((await contact(master)).status, 403);
+  const { verifier, challenge } = asker();
+  const { pass } = await getPass(cookie, "records", challenge);
+  const shown = [
+    await sso("redeem", "records", pass, verifier),
+    (await call(HOME, "/api/me", { cookie: master })).data,
+    (await call(HOME, "/api/admin/accounts", { cookie: master })).data,
+  ];
+  assert.ok(!/kid@example|010-0200|front desk/.test(JSON.stringify(shown)));
+});
+
+test("details survive a new PIN, but not a reset PIN or a deleted card", async () => {
+  await w.home.prepare("DELETE FROM contacts").run();
+  const a = await makeCard();
+  await contact(await signIn(a.code), DETAILS);
+  assert.equal((await call(CARDS, "/api/me/pin", { token: a.token, body: { current: PIN, next: "another-pin-2" } })).status, 200);
+  const cookie = await signIn(a.code, "another-pin-2");
+  assert.equal((await contact(cookie)).data.contact.email, DETAILS.email);
+
+  await call(CARDS, "/api/admin/reset-pin", { token: await masterToken(), body: { code: a.code } });
+  const taken = await login(a.code, { newPin: "someone-else" });
+  assert.equal(taken.status, 200, taken.text);
+  assert.deepEqual((await contact(taken.cookie)).data.contact, EMPTY);
+  assert.equal((await contactRows()).length, 0, "erased, not just hidden");
+
+  await contact(taken.cookie, DETAILS);
+  await call(CARDS, "/api/admin/delete", { token: await masterToken(), body: { code: a.code } });
+  await signIn((await makeCard()).code);
+  assert.equal((await contactRows()).length, 0);
+});
+
 test("a member sets a password: it replaces the PIN, this sign-in goes on and the others end", async () => {
   const { code } = await makeCard();
   const here = await signIn(code);
