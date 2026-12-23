@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { CARDS, RECORDS, RECOVERY, start } from "./setup.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
-const { mf, cards } = await start();
+const { mf, makeCard, cards } = await start();
 const browser = await chromium.launch();
 const errors = [];
 async function open(viewport = { width: 1200, height: 900 }) {
@@ -40,7 +40,7 @@ const pagesOf = (p, pdf) => p.evaluate(async (b64) => {
 let failed = false;
 try {
   for (const [i, full_name] of ["Olive Official", "Mel Member"].entries()) {
-    const r = await mf.dispatchFetch(`${CARDS}/api/cards`, { method: "POST", body: JSON.stringify({ code: `300000000000${i}`, full_name, rank: "bureau-director", dob: "2001-02-03", registered: "2026-12-01", renewed: null, email: "member@example.com", pin: "shared-pin-1" }) });
+    const r = await makeCard({ code: `300000000000${i}`, full_name, rank: "bureau-director", dob: "2001-02-03", registered: "2026-12-01", renewed: null, email: `m${Math.random()}@example.com`, pin: "shared-pin-1" });
     assert.equal(r.status, 201);
   }
   await cards.prepare("UPDATE cards SET status = 'approved'").run();

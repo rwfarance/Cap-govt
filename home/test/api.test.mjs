@@ -27,11 +27,13 @@ async function call(origin, path, { body, cookie, token, ip, headers = {} } = {}
   return { status: res.status, data, text, cookie: res.headers.get("Set-Cookie")?.split(";")[0] };
 }
 const sso = async (...a) => (await w.mf.dispatchFetch("https://probe.test/", { method: "POST", body: JSON.stringify(a) })).json();
+const person = (code) => ({ code, full_name: "Test Person", rank: "founder", dob: "2000-01-01", registered: "2026-12-01", renewed: null, photo: JPEG, pin: PIN, email: `m${code}@example.com` });
+/** Makes a card and signs in with the emailed code. */
 async function makeCard(extra = {}) {
   const code = String(++codes);
-  const r = await call(CARDS, "/api/cards", { body: { code, full_name: "Test Person", rank: "founder", dob: "2000-01-01", registered: "2026-12-01", renewed: null, photo: JPEG, pin: PIN, email: `m${code}@example.com`, ...extra } });
-  assert.equal(r.status, 201, r.text);
-  return { code, token: r.data.token };
+  const r = await w.makeCard({ ...person(code), ...extra }, { "CF-Connecting-IP": `203.0.113.${++ips}` });
+  assert.equal(r.status, 201);
+  return { code, token: (await r.json()).token };
 }
 const login = (code, more = {}, o = {}) => call(HOME, "/api/login", { body: { code, ...more }, ...o });
 async function signIn(code, pin = PIN) {
@@ -297,100 +299,141 @@ test("wrong current passwords count as guesses, and the master can't use it", as
 });
 
 // ---------- emails ----------
-const outbox = async (code) => (await w.home.prepare("SELECT * FROM outbox WHERE card_id = ? ORDER BY created").bind(await cardId(code)).all()).results;
-const cardId = async (code) => (await w.cards.prepare("SELECT card_id FROM cards WHERE code = ?").bind(code).first()).card_id;
-const linkToken = (mail) => /#confirm=([\w-]{43})/.exec(mail.body)[1];
-const confirm = (token) => call(HOME, "/api/confirm-email", { body: { token } });
+const mailsTo = (to) => w.mails.filter((m) => m.to === to);
+const cardId = async (code) => (await w.cards.prepare("SELECT card_id FROM cards WHERE code = ?").bind(code).first())?.card_id;
+const linkToken = (mail) => /#(?:verify|confirm)=([\w-]{43})/.exec(mail.body)[1];
+const emailCode = (mail) => /code: (\d{6})/.exec(mail.body)[1];
+const openLink = (mail) => call(HOME, "/api/verify", { body: { token: linkToken(mail) } });
+const confirm = (mail) => call(HOME, "/api/confirm-email", { body: { token: linkToken(mail) } });
 const unconfirmed = async (cookie) => (await call(HOME, "/api/me", { cookie })).data.unconfirmed;
+/** The public form alone, before its email is used. */
+async function design(extra = {}) {
+  const fields = { ...person(String(++codes)), ...extra };
+  const r = await call(CARDS, "/api/cards", { body: fields });
+  return { code: fields.code, email: fields.email, mail: mailsTo(fields.email).at(-1), ...r };
+}
 const byMaster = async (extra) => {
   const code = String(++codes);
-  const r = await call(CARDS, "/api/admin/save", { token: await masterToken(), body: { code, full_name: "New Member", rank: "citizen", dob: "2000-01-01", registered: "2026-12-01", renewed: null, original_code: null, ...extra } });
-  return { code, ...r };
+  const { pin, email, ...fields } = person(code);
+  return { code, ...(await call(CARDS, "/api/admin/save", { token: await masterToken(), body: { ...fields, full_name: "New Member", original_code: null, ...extra } })) };
 };
 
-test("a new card needs an email, and queues one with a link that confirms it", async () => {
-  const bad = await call(CARDS, "/api/cards", { body: { code: String(++codes), full_name: "No Mail", rank: "citizen", dob: "2000-01-01", registered: "2026-12-01", renewed: null, pin: PIN } });
-  assert.equal(bad.status, 400);
-  assert.ok(bad.data.fields.email);
+test("making an account sends one email at once, and its link signs in", async () => {
+  const a = await design({ full_name: "Visit Evil Site" });
+  assert.equal(a.status, 201);
+  assert.equal(a.data.token, undefined, "making the card signs nobody in");
+  assert.equal(mailsTo(a.email).length, 1);
+  assert.match(a.mail.head, /^From: "CAP Government" <office@example.com>/);
+  assert.ok(a.mail.body.includes(a.code) && !a.mail.body.includes(PIN) && !a.mail.body.includes("Evil"), "no PIN and no words chosen by the sender");
+  assert.deepEqual((await login(a.code, { pin: PIN })).data, { needCode: true, sent: false });
+  assert.equal(mailsTo(a.email).length, 1, "signing in doesn't send another");
 
-  const { code } = await makeCard({ full_name: "Visit Evil Site" });
-  const [mail, ...rest] = await outbox(code);
-  assert.equal(rest.length, 0);
-  assert.equal(mail.email, `m${code}@example.com`);
-  assert.ok(mail.body.includes(code) && !mail.body.includes(PIN) && !mail.body.includes("Evil"), "no PIN and no words chosen by the sender");
-  const cookie = await signIn(code);
-  assert.equal(await unconfirmed(cookie), mail.email);
-  assert.equal((await confirm("x".repeat(43))).status, 404);
-  assert.equal((await confirm(linkToken(mail))).status, 200);
-  assert.equal((await confirm(linkToken(mail))).status, 200, "pressing it twice is fine");
-  assert.equal(await unconfirmed(cookie), "");
+  assert.equal((await confirm(a.mail)).status, 404);
+  const r = await openLink(a.mail);
+  assert.equal(r.status, 200, r.text);
+  const me = (await call(HOME, "/api/me", { cookie: r.cookie })).data;
+  assert.equal(me.card.code, a.code);
+  assert.equal(me.unconfirmed, "");
+  assert.equal((await openLink(a.mail)).status, 200, "a mail scanner opening it first does no harm");
+  await signIn(a.code);
+});
+
+test("the code signs in on Home and on Cards, and only for its own card", async () => {
+  const a = await design(), b = await design(), c = await design();
+  assert.equal((await login(a.code, { pin: PIN, emailCode: "x" + emailCode(b.mail) })).status, emailCode(a.mail) === emailCode(b.mail) ? 200 : 401);
+  const home = await login(a.code, { pin: PIN, emailCode: emailCode(a.mail) });
+  assert.equal(home.data.role, "member", home.text);
+  const cards = await call(CARDS, "/api/login", { body: { code: b.code, pin: PIN, emailCode: emailCode(b.mail) } });
+  assert.equal(cards.data.role, "member");
+  assert.equal((await login(c.code, { emailCode: emailCode(c.mail) })).data.needPin, true, "the code doesn't replace the PIN");
+});
+
+test("the link and code run out after an hour, and after five wrong codes", async () => {
+  const a = await design();
+  const wrong = emailCode(a.mail) === "000000" ? "000001" : "000000";
+  for (let i = 0; i < 5; i++) assert.equal((await login(a.code, { pin: PIN, emailCode: wrong })).status, 401);
+  assert.equal((await login(a.code, { pin: PIN, emailCode: emailCode(a.mail) })).status, 401);
+  assert.deepEqual((await login(a.code, { pin: PIN, sendCode: true })).data, { needCode: true, sent: true });
+  assert.equal((await openLink(a.mail)).status, 404, "the newer email replaces it");
+  const fresh = mailsTo(a.email).at(-1);
+  await w.home.prepare("UPDATE contacts SET token_until = 1 WHERE email = ?").bind(a.email).run();
+  assert.equal((await openLink(fresh)).status, 404);
+  assert.equal((await login(a.code, { pin: PIN, emailCode: emailCode(fresh) })).status, 401);
+});
+
+test("an address that can't be reached leaves no account, and each address has a daily limit", async () => {
+  const gone = await design({ email: "bounce@example.com" });
+  assert.equal(gone.status, 502);
+  assert.ok(gone.data.fields.email);
+  assert.equal(await cardId(gone.code), undefined);
+  for (const status of [201, 201, 201, 429]) assert.equal((await design({ email: "victim@example.com" })).status, status);
+  assert.equal((await design({ email: "Victim@example.com" })).status, 429);
+  assert.equal(mailsTo("victim@example.com").length, 3);
+  const blocked = await byMaster({ email: "victim@example.com" });
+  assert.equal(blocked.data.emailed, false);
+  assert.deepEqual((await login(blocked.code)).data, { needNewPin: true }, "nobody is left with a PIN they were never told");
 });
 
 test("approving a card waits for the confirmed email, unless the master insists", async () => {
-  const token = await masterToken();
-  const review = (code, more) => call(CARDS, "/api/admin/review", { token, body: { code, decision: "approve", ...more } });
-  const a = await makeCard(), b = await makeCard();
+  const t = await masterToken();
+  const review = (code, more) => call(CARDS, "/api/admin/review", { token: t, body: { code, decision: "approve", ...more } });
+  const a = await design(), b = await design();
   const early = await review(a.code);
   assert.equal(early.status, 409);
   assert.equal(early.data.unconfirmed, true);
-  await confirm(linkToken((await outbox(a.code))[0]));
+  await openLink(a.mail);
   assert.equal((await review(a.code)).status, 200);
   assert.equal((await review(b.code, { anyway: true })).status, 200);
+  await signIn(b.code);
 });
 
 test("a card the master makes with an email gets a starter PIN that works", async () => {
   const { code, status, data } = await byMaster({ email: "new@example.com" });
   assert.equal(status, 201);
   assert.equal(data.emailed, true);
-  const [mail] = await outbox(code);
+  const [mail] = mailsTo("new@example.com");
   const pin = /Starter PIN: (\d{8})\n/.exec(mail.body)[1];
   assert.ok(!JSON.stringify(data).includes(pin));
   assert.ok(mail.body.startsWith("Hello New Member,"));
-  await signIn(code, pin);
+  const cookie = await signIn(code, pin);
+  assert.equal(await unconfirmed(cookie), "new@example.com");
+  assert.equal((await openLink(mail)).status, 404, "this link only confirms the address");
+  assert.equal((await confirm(mail)).status, 200);
+  assert.equal(await unconfirmed(cookie), "");
   assert.equal((await byMaster({ email: "nope" })).status, 400);
   const without = await byMaster({});
   assert.equal(without.data.emailed, undefined);
   assert.deepEqual((await login(without.code)).data, { needNewPin: true });
 });
 
-test("a changed email must be confirmed again, and the old link stops working", async () => {
+test("a changed email must be confirmed again, and its link signs nobody in", async () => {
   const { code } = await makeCard();
   const cookie = await signIn(code);
-  const first = linkToken((await outbox(code))[0]);
-  await confirm(first);
-  const saved = await contact(cookie, { email: `m${code}@example.com`, phone: "555 010 0200", other: "" });
-  assert.ok(saved.data.contact.confirmed, "a new phone number keeps the confirmation");
-  assert.equal(saved.data.queued, undefined);
+  const kept = await contact(cookie, { email: `m${code}@example.com`, phone: "555 010 0200", other: "" });
+  assert.ok(kept.data.contact.confirmed, "a new phone number keeps the confirmation");
+  assert.equal(kept.data.emailed, undefined);
   const moved = await contact(cookie, { email: `n${code}@example.com`, phone: "", other: "" });
-  assert.equal(moved.data.queued, true);
+  assert.equal(moved.data.emailed, "sent");
   assert.equal(moved.data.contact.confirmed, null);
-  assert.equal((await confirm(first)).status, 404);
+  assert.equal((await openLink(mailsTo(`m${code}@example.com`)[0])).status, 404, "the first email's link has ended");
+  const [mail] = mailsTo(`n${code}@example.com`);
+  assert.equal((await openLink(mail)).status, 404);
   assert.equal(await unconfirmed(cookie), `n${code}@example.com`);
-  await confirm(linkToken((await outbox(code)).find((m) => m.email[0] === "n")));
+  assert.equal((await confirm(mail)).status, 200);
   assert.equal(await unconfirmed(cookie), "");
 });
 
-test("asking again never piles emails up, and each address has a daily limit", async () => {
-  const { code } = await makeCard({ email: "victim@example.com" });
-  const cookie = await signIn(code);
-  const again = () => call(HOME, "/api/me/confirm", { cookie, body: {} });
-  assert.equal((await again()).data.queued, true);
-  assert.equal((await outbox(code)).length, 1, "one is already waiting");
-  await w.home.prepare("UPDATE outbox SET sent = 1, body = '' WHERE email = 'victim@example.com'").run();
-  assert.equal((await again()).status, 200);
-  assert.equal((await outbox(code)).length, 2);
-  await makeCard({ email: "Victim@example.com" });
-  assert.equal((await call(CARDS, "/api/cards", { body: { code: String(++codes), full_name: "Fourth", rank: "citizen", dob: "2000-01-01", registered: "2026-12-01", renewed: null, pin: PIN, email: "victim@example.com" } })).data.emailed, false);
-  const blocked = await byMaster({ email: "victim@example.com" });
-  assert.equal(blocked.data.emailed, false);
-  assert.deepEqual((await login(blocked.code)).data, { needNewPin: true }, "nobody is left with a PIN they were never told");
+test("a reset PIN or a deleted card ends its emailed links", async () => {
+  const a = await design(), b = await design();
+  const t = await masterToken();
+  await call(CARDS, "/api/admin/reset-pin", { token: t, body: { code: a.code } });
+  await call(CARDS, "/api/admin/delete", { token: t, body: { code: b.code } });
+  for (const x of [a, b]) assert.equal((await openLink(x.mail)).status, 404);
+  assert.equal((await login(a.code, { newPin: "chosen-again" })).status, 200);
 });
 
-test("a reset PIN or a deleted card takes its unsent email along", async () => {
-  const a = await byMaster({ email: "a@example.com" }), b = await byMaster({ email: "b@example.com" });
-  const token = await masterToken();
-  const ids = [await cardId(a.code), await cardId(b.code)];
-  await call(CARDS, "/api/admin/reset-pin", { token, body: { code: a.code } });
-  await call(CARDS, "/api/admin/delete", { token, body: { code: b.code } });
-  for (const t of ["outbox", "contacts"]) assert.equal((await w.home.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE card_id IN (?, ?)`).bind(...ids).first()).n, 0);
+test("nothing secret from an email is stored", async () => {
+  const a = await design();
+  const kept = JSON.stringify([(await w.home.prepare("SELECT * FROM contacts").all()).results, (await w.home.prepare("SELECT * FROM emails_sent").all()).results]);
+  assert.ok(!kept.includes(linkToken(a.mail)) && !kept.includes(`"${emailCode(a.mail)}"`));
 });

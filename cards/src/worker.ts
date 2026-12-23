@@ -1,9 +1,9 @@
 // cards.capgov.workers.dev: the CAP member card designer.
 //
 // Serves the single-page app (inlined at build time by scripts/build-web.mjs) and a JSON API:
-//   POST /api/login          {code, pin?, newPin?}   -> member or master token; needPin / needNewPin first
+//   POST /api/login          {code, pin?, newPin?, emailCode?, sendCode?} -> member or master token; needPin / needNewPin / needCode first
 //   POST /api/me/pin         {current, next}         -> change your own PIN
-//   POST /api/cards          card fields, photo, pin, email -> anyone can create a card with an unused number
+//   POST /api/cards          card fields, photo, pin, email -> anyone can create a card with an unused number; the emailed code signs in
 //   POST /api/sso            {pass, verifier}        -> signed in with a pass from Home ("Sign in with CAP")
 //   POST /api/logout                                 -> ends a sign-in carried over from Home, on every site
 //   GET  /api/me                                     -> the signed-in card (member) or {role: master}
@@ -36,12 +36,16 @@ export interface Env {
     redeem(site: string, pass: string, verifier: string): Promise<{ ref: string; card_id: string } | null>;
     check(site: string, ref: string): Promise<{ card_id: string } | null>;
     end(site: string, ref: string): Promise<void>;
-    /** Queues a new member's sign-in email, with a link to confirm the address. False if none was queued. */
-    welcome(m: { card_id: string; code: string; name: string; email: string; pin?: string }): Promise<boolean>;
+    /** Emails a new member: a link and a code to sign in with, or with `pin` the starter PIN of a card the master made. */
+    welcome(m: { card_id: string; code: string; name: string; email: string; pin?: string }): Promise<Emailed>;
+    sendCode(cardId: string): Promise<Emailed>;
+    verifyCode(cardId: string, code: string): Promise<boolean>;
     emailState(cardId: string): Promise<"confirmed" | "waiting" | "none">;
     forget(cardId: string): Promise<void>;
   };
 }
+
+type Emailed = "sent" | "limit" | "failed";
 
 /** Who is signed in. `tag` is null for a sign-in carried over from Home, which checks the PIN itself. */
 type Who = { role: "member"; id: string; tag: string | null } | { role: "master"; pinVer: number };
@@ -302,7 +306,7 @@ async function login(env: Env, key: string, input: Record<string, unknown>): Pro
 
   const card = await getCard(env, code);
   if (!card) throw new HttpError(404, "No card has that number. Check the 13 digits.");
-  const { id, pin: stored } = await cardPin(env, code);
+  const { id, pin: stored, unverified } = await cardPin(env, code);
   const given = typeof input.pin === "string" ? input.pin : "";
   if (!stored) {
     // No PIN yet (an older card, or the master reset it): whoever has the number chooses one now.
@@ -311,7 +315,9 @@ async function login(env: Env, key: string, input: Record<string, unknown>): Pro
       return json({ needNewPin: true });
     }
     const tag = await firstPin(env, id, checkNewPin(input.newPin, code, "newPin"));
+    const wait = tag && unverified ? await emailGate(env, id, input) : null;
     await attempt.release();
+    if (wait) return wait;
     if (!tag) throw new HttpError(409, "A PIN was just chosen for this card. Enter that PIN.", { needPin: true });
     return json({ role: "member", token: await signToken({ role: "member", id, tag }, env.SESSION_KEY), card });
   }
@@ -320,25 +326,48 @@ async function login(env: Env, key: string, input: Record<string, unknown>): Pro
     return json({ needPin: true });
   }
   await checkMemberPin(env, id, given, stored.hash);
+  const wait = unverified ? await emailGate(env, id, input) : null; // a wrong code throws, and stays counted
   await attempt.release();
+  if (wait) return wait;
   return json({ role: "member", token: await signToken({ role: "member", id, tag: stored.tag }, env.SESSION_KEY), card });
+}
+
+/** The right PIN isn't enough until the card's maker has shown the email is theirs: returns what to ask for, or null
+ *  once they have. */
+async function emailGate(env: Env, id: string, input: Record<string, unknown>): Promise<Response | null> {
+  if (!env.HOME) throw new HttpError(503, "Sign-in isn't set up yet.");
+  if (typeof input.emailCode === "string" && input.emailCode) {
+    if (!(await env.HOME.verifyCode(id, digitsOnly(input.emailCode)))) {
+      const msg = "That code isn't right or has run out. Check it, or get a new one.";
+      throw new HttpError(401, msg, { needCode: true, fields: { emailCode: msg } });
+    }
+    await env.DB.prepare("UPDATE cards SET unverified = 0 WHERE card_id = ?").bind(id).run();
+    return null;
+  }
+  if (input.sendCode === true) emailedOrThrow(await env.HOME.sendCode(id), { needCode: true });
+  return json({ needCode: true, sent: input.sendCode === true });
+}
+
+function emailedOrThrow(result: Emailed, extra: Record<string, unknown> = {}): void {
+  if (result === "limit") throw new HttpError(429, "That's all the emails we can send today. Please try again tomorrow.", extra);
+  if (result !== "sent") throw new HttpError(502, "We couldn't send an email to that address. Check it and try again.", extra);
 }
 
 // ---------- members' PINs ----------
 
 /** A card's permanent id (given now if an older Worker made the card) and its PIN, if one is chosen. */
-async function cardPin(env: Env, code: string): Promise<{ id: string; pin: { hash: string; tag: string } | null }> {
+async function cardPin(env: Env, code: string): Promise<{ id: string; pin: { hash: string; tag: string } | null; unverified: boolean }> {
   const read = () =>
-    env.DB.prepare("SELECT c.card_id, p.hash, p.tag FROM cards c LEFT JOIN pins p ON p.card_id = c.card_id WHERE c.code = ?")
+    env.DB.prepare("SELECT c.card_id, c.unverified, p.hash, p.tag FROM cards c LEFT JOIN pins p ON p.card_id = c.card_id WHERE c.code = ?")
       .bind(code)
-      .first<{ card_id: string | null; hash: string | null; tag: string | null }>();
+      .first<{ card_id: string | null; unverified: number; hash: string | null; tag: string | null }>();
   let row = await read();
   if (row && !row.card_id) {
     await env.DB.prepare("UPDATE cards SET card_id = ? WHERE code = ? AND card_id IS NULL").bind(randomId(), code).run();
     row = await read();
   }
   if (!row?.card_id) throw new HttpError(404, "No card has that number. Check the 13 digits.");
-  return { id: row.card_id, pin: row.hash && row.tag ? { hash: row.hash, tag: row.tag } : null };
+  return { id: row.card_id, pin: row.hash && row.tag ? { hash: row.hash, tag: row.tag } : null, unverified: !!row.unverified };
 }
 
 /** Stores a card's first PIN. Returns null, changing nothing, if one was chosen meanwhile. */
@@ -417,6 +446,7 @@ async function resetPin(env: Env, input: Record<string, unknown>): Promise<Respo
   const { id } = await cardPin(env, code);
   await env.DB.batch([
     env.DB.prepare("DELETE FROM pins WHERE card_id = ?").bind(id),
+    env.DB.prepare("UPDATE cards SET unverified = 0 WHERE card_id = ?").bind(id), // the email goes too, so the master vouches instead
     env.DB.prepare("DELETE FROM pin_fails WHERE card_id = ?").bind(id),
   ]);
   await forget(env, id);
@@ -529,11 +559,15 @@ async function createCard(env: Env, key: string, input: Record<string, unknown>)
     await giveBack();
     throw takenError();
   }
-  await fail.release();
-  const card = (await getCard(env, fields.code))!;
-  const token = await signToken({ role: "member", ...created }, env.SESSION_KEY);
   const emailed = await welcome(env, { card_id: created.id, code: fields.code, name: fields.full_name, email });
-  return json({ role: "member", token, card, emailed }, 201);
+  if (emailed !== "sent") {
+    // Without the email nobody could ever open the card. This try stays counted.
+    await removeCard(env, fields.code, created.id);
+    await giveBack();
+    emailedOrThrow(emailed, emailed === "failed" ? { fields: { email: "We couldn't send an email here. Check the address." } } : {});
+  }
+  await fail.release();
+  return json({ needCode: true, card: await getCard(env, fields.code) }, 201);
 }
 
 /**
@@ -548,9 +582,9 @@ async function insertCard(env: Env, fields: CardFields, photo: string | null, st
   const tag = randomId();
   const statements = [
     env.DB.prepare(
-      `INSERT INTO cards (code, full_name, name_key, rank, dob, registered, renewed, has_photo, status, created, updated, card_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (code) DO NOTHING RETURNING code`,
-    ).bind(fields.code, fields.full_name, nameKey(fields.full_name), fields.rank, fields.dob, fields.registered, fields.renewed, photo ? 1 : 0, status, now, now, id),
+      `INSERT INTO cards (code, full_name, name_key, rank, dob, registered, renewed, has_photo, status, created, updated, card_id, unverified)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (code) DO NOTHING RETURNING code`,
+    ).bind(fields.code, fields.full_name, nameKey(fields.full_name), fields.rank, fields.dob, fields.registered, fields.renewed, photo ? 1 : 0, status, now, now, id, status === "pending" ? 1 : 0), // only the public page makes pending cards
   ];
   if (photo) {
     // A photo row left by a card deleted outside the Worker is replaced.
@@ -570,17 +604,26 @@ async function insertCard(env: Env, fields: CardFields, photo: string | null, st
   return card!.results.length > 0 ? { id, tag } : null;
 }
 
-/** Asks Home to email a new member. The card is made either way, so a failure is reported, not thrown. */
-async function welcome(env: Env, m: { card_id: string; code: string; name: string; email: string; pin?: string }): Promise<boolean> {
+/** Takes back a card just made. */
+async function removeCard(env: Env, code: string, id: string): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM photos WHERE code = ?1 AND EXISTS (SELECT 1 FROM cards WHERE code = ?1 AND card_id = ?2)").bind(code, id),
+    env.DB.prepare("DELETE FROM pins WHERE card_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM cards WHERE card_id = ?").bind(id),
+  ]);
+}
+
+/** Asks Home to email a new member. */
+async function welcome(env: Env, m: { card_id: string; code: string; name: string; email: string; pin?: string }): Promise<Emailed> {
   try {
-    return (await env.HOME?.welcome(m)) ?? false;
+    return (await env.HOME?.welcome(m)) ?? "failed";
   } catch (err) {
-    console.error("Couldn't queue a sign-in email", err instanceof Error ? err.message : err);
-    return false;
+    console.error("Couldn't email a new member", err instanceof Error ? err.message : err);
+    return "failed";
   }
 }
 
-/** Erases what Home keeps about a card, and any email to it not sent yet. */
+/** Erases what Home keeps about a card. */
 async function forget(env: Env, id: string | null | undefined): Promise<void> {
   try {
     if (id) await env.HOME?.forget(id);
@@ -653,7 +696,7 @@ async function reviewCard(env: Env, input: Record<string, unknown>): Promise<Res
     const state = card_id ? await env.HOME?.emailState(card_id).catch(() => undefined) : undefined;
     if (state === "waiting" || state === "none") throw new HttpError(409, "This member hasn't confirmed their email yet.", { unconfirmed: true });
   }
-  const res = await env.DB.prepare("UPDATE cards SET status = ?, updated = ? WHERE code = ? RETURNING code").bind(status, Date.now(), code).all();
+  const res = await env.DB.prepare("UPDATE cards SET status = ?1, updated = ?2, unverified = CASE WHEN ?1 = 'approved' THEN 0 ELSE unverified END WHERE code = ?3 RETURNING code").bind(status, Date.now(), code).all();
   if (!res.results.length) throw new HttpError(404, "That card no longer exists.");
   return json({ card: await getCard(env, code) });
 }
@@ -688,7 +731,7 @@ async function adminSave(env: Env, input: Record<string, unknown>): Promise<Resp
     const made = await insertCard(env, fields, photo ?? null, "approved", pin); // the master's own cards need no approval
     if (!made) throw takenError();
     if (!email) return json({ card: await getCard(env, fields.code) }, 201);
-    const emailed = await welcome(env, { card_id: made.id, code: fields.code, name: fields.full_name, email, pin });
+    const emailed = (await welcome(env, { card_id: made.id, code: fields.code, name: fields.full_name, email, pin })) === "sent";
     // Nobody was told the starter PIN, so let the member choose one instead.
     if (!emailed) await env.DB.prepare("DELETE FROM pins WHERE card_id = ? AND tag = ?").bind(made.id, made.tag).run();
     return json({ card: await getCard(env, fields.code), emailed }, 201);

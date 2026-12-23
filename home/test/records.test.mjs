@@ -37,8 +37,8 @@ function browser() {
 }
 async function makeCard(full_name = "Test Person") {
   const code = String(++codes);
-  const r = await browser()(CARDS, "/api/cards", { code, full_name, rank: "founder", dob: "2000-01-01", registered: "2026-12-01", renewed: null, email: "member@example.com", photo: null, pin: PIN });
-  assert.equal(r.status, 201, r.text);
+  const r = await w.makeCard({ code, full_name, rank: "founder", dob: "2000-01-01", registered: "2026-12-01", renewed: null, email: `m${code}@example.com`, photo: null, pin: PIN }, { "CF-Connecting-IP": `198.51.100.${(codes % 250) + 1}` });
+  assert.equal(r.status, 201);
   await setStatus(code, "approved");
   return code;
 }

@@ -139,6 +139,7 @@ M.addEventListener("click", () => E(M, async () => {
 }));
 async function G() {
   if (confirming) return confirmPage();
+  if (verifying) return verifyPage();
   x.replaceChildren(e("p", { class: "loading", role: "status" }, "Loading\u2026"));
   try {
     const t = await I("/api/me");
@@ -152,12 +153,25 @@ async function G() {
 // ---------- being sent here to sign in to another CAP site ----------
 // The site opens Home with #to=<site>&c=<challenge>. Once a member is signed in, Home sends them back with a pass.
 const SITE_NAMES = { cards: "CAP Cards", records: "Government Records" };
-let going = null, confirming = null;
+let going = null, confirming = null, verifying = null;
 function readRequest() {
   const q = new URLSearchParams(location.hash.slice(1));
   if (SITE_NAMES[q.get("to")] && /^[0-9a-f]{64}$/.test(q.get("c") ?? "")) going = { site: q.get("to"), challenge: q.get("c") };
   if (q.has("confirm")) confirming = q.get("confirm");
-  if (q.has("to") || q.has("confirm")) history.replaceState(null, "", "/");
+  if (q.has("verify")) verifying = q.get("verify");
+  if (q.has("to") || q.has("confirm") || q.has("verify")) history.replaceState(null, "", "/");
+}
+/** Opened from the link emailed to a new member: signs them in. */
+async function verifyPage() {
+  const token = verifying;
+  verifying = null, going = null;
+  x.replaceChildren(e("p", { class: "loading", role: "status" }, "Signing you in\u2026"));
+  try {
+    await I("/api/verify", { method: "POST", body: { token } });
+  } catch (err) {
+    return P(err.message);
+  }
+  await G(), x.focus();
 }
 /** Opened from the link in an email. A button, because some mail programs open links by themselves to check them. */
 function confirmPage() {
@@ -184,12 +198,12 @@ function confirmNote(email) {
     b(status, "Sending\u2026");
     try {
       const r = await T("/api/me/confirm", { method: "POST", body: {} });
-      b(status, r.confirmed ? "Your email is already confirmed." : `It will reach ${email} within about an hour.`, "ok");
+      b(status, r.confirmed ? "Your email is already confirmed." : `Sent to ${email}. Check your inbox and your spam folder.`, "ok");
     } catch (err) {
       err.handled || b(status, err.message, "error");
     }
   }));
-  return e("section", { class: "panel confirm-note", "aria-labelledby": "confirm-note-h" }, e("h2", { id: "confirm-note-h" }, "Confirm your email"), e("p", {}, `Press the link we email to ${email}. It can take about an hour to arrive. Wrong address? Change it on the `, e("a", { href: "#information" }, "Information tab"), "."), e("div", { class: "actions" }, send), status);
+  return e("section", { class: "panel confirm-note", "aria-labelledby": "confirm-note-h" }, e("h2", { id: "confirm-note-h" }, "Confirm your email"), e("p", {}, `Open the link we emailed to ${email}. Wrong address? Change it on the `, e("a", { href: "#information" }, "Information tab"), "."), e("div", { class: "actions" }, send), status);
 }
 async function carryOn() {
   const { site, challenge } = going;
@@ -242,14 +256,27 @@ function P(t = "", s = "error") {
   const pin = field("PIN or password", secret("pin", "current-password"), "Forgot it? Ask the Founder's office to reset it.");
   const newPin = field("Choose a PIN or password", secret("new-pin", "new-password"), "At least 8 characters. You'll use it with your code on every CAP site.");
   const again = field("Enter it again", secret("new-pin-again", "new-password"));
+  const mail = field("6-digit code from your email", e("input", { id: "email-code", class: "code", type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "12" }), "We emailed it when you made your card, with a link that also signs you in.");
   const other = () => e("p", { class: "hint" }, e("button", { class: "linkish", type: "button", onclick: () => { step("code"), code.focus(); } }, "Use a different code"));
+  const resend = e("button", { class: "linkish", type: "button", onclick: () => E(resend, async () => {
+    b(o, "Sending\u2026");
+    try {
+      const r = await I("/api/login", { method: "POST", body: { ...secretOf(), sendCode: true } });
+      if (!r.needCode) return await G(); // confirmed meanwhile with the link
+      b(o, "Sent. Check your inbox and your spam folder.", "ok"), mail.input.focus();
+    } catch (c) { b(o, c.message, "error"); }
+  }) }, "Email me a new code");
+  let secretUsed = {};
+  const secretOf = () => ({ code: code.value.replace(/\D/g, ""), ...secretUsed });
+  const mailStep = e("div", { hidden: true }, mail.el, e("p", { class: "hint" }, resend), other());
   const pinStep = e("div", { hidden: true }, pin.el, other()), newStep = e("div", { class: "signin-new", hidden: true }, newPin.el, again.el, other());
   const o = e("p", { class: "status", role: "status", "aria-live": "polite" }), go = e("button", { class: "btn primary", type: "submit" }, "Continue");
   let at = "code";
   function step(to) {
-    at = to, pinStep.hidden = to !== "pin", newStep.hidden = to !== "new", code.readOnly = to !== "code";
-    for (const f of [pin, newPin, again]) f.input.value = "", f.input.removeAttribute("aria-invalid"), f.err.hidden = true;
-    go.textContent = to === "code" ? "Continue" : "Sign in", b(o, to === "new" ? "Your card has no PIN or password yet. Choose one to sign in." : "");
+    at = to, pinStep.hidden = to !== "pin", newStep.hidden = to !== "new", mailStep.hidden = to !== "mail", code.readOnly = to !== "code";
+    if (to !== "mail") secretUsed = {};
+    for (const f of [pin, newPin, again, mail]) f.input.value = "", f.input.removeAttribute("aria-invalid"), f.err.hidden = true;
+    go.textContent = to === "code" ? "Continue" : "Sign in", b(o, to === "new" ? "Your card has no PIN or password yet. Choose one to sign in." : to === "mail" ? "Confirm your email to finish signing in." : "");
   }
   function bad(input, err, msg) {
     input.setAttribute("aria-invalid", "true"), err.textContent = msg, err.hidden = false, input.focus();
@@ -258,7 +285,7 @@ function P(t = "", s = "error") {
     const m = code.value.replace(/\D/g, "").slice(0, 13);
     m !== code.value && (code.value = m), count.textContent = `${m.length} of 13 digits`, code.removeAttribute("aria-invalid"), codeErr.hidden = true;
   });
-  const f = e("form", { class: "panel signin", novalidate: true, "aria-labelledby": "signin-h" }, e("div", {}, e("h2", { id: "signin-h" }, "Sign in"), e("p", { class: "sub" }, going ? `Sign in to continue to ${SITE_NAMES[going.site]}.` : "Use the 13-digit code on your CAP card and your PIN or password.")), e("div", { class: "field" }, e("label", { for: "code" }, "13-digit code"), code, e("p", { id: "code-hint", class: "hint" }, "It's printed under the barcode on your card. ", count), codeErr), pinStep, newStep, o, go, e("div", { class: "newhere" }, e("p", {}, "New to the Cap Government?"), e("p", {}, e("a", { href: N }, "Get your member card \u2192")), e("p", { class: "hint" }, "Your new code works here as soon as your card is made.")));
+  const f = e("form", { class: "panel signin", novalidate: true, "aria-labelledby": "signin-h" }, e("div", {}, e("h2", { id: "signin-h" }, "Sign in"), e("p", { class: "sub" }, going ? `Sign in to continue to ${SITE_NAMES[going.site]}.` : "Use the 13-digit code on your CAP card and your PIN or password.")), e("div", { class: "field" }, e("label", { for: "code" }, "13-digit code"), code, e("p", { id: "code-hint", class: "hint" }, "It's printed under the barcode on your card. ", count), codeErr), pinStep, newStep, mailStep, o, go, e("div", { class: "newhere" }, e("p", {}, "New to the Cap Government?"), e("p", {}, e("a", { href: N }, "Get your member card \u2192")), e("p", { class: "hint" }, "Your new code works here once you confirm your email.")));
   f.addEventListener("submit", (ev) => {
     ev.preventDefault(), E(go, async () => {
       const k = code.value.replace(/\D/g, "");
@@ -266,16 +293,22 @@ function P(t = "", s = "error") {
       if (at === "pin" && !pin.input.value) return bad(pin.input, pin.err, "Enter your PIN or password.");
       if (at === "new" && newPin.input.value.length < 8) return bad(newPin.input, newPin.err, "Use at least 8 characters.");
       if (at === "new" && newPin.input.value !== again.input.value) return bad(again.input, again.err, "The two don't match.");
+      if (at === "mail" && mail.input.value.replace(/\D/g, "").length !== 6) return bad(mail.input, mail.err, "Enter the 6 digits.");
       b(o, "Checking\u2026");
       try {
-        const r = await I("/api/login", { method: "POST", body: at === "pin" ? { code: k, pin: pin.input.value } : at === "new" ? { code: k, newPin: newPin.input.value } : { code: k } });
+        const r = await I("/api/login", { method: "POST", body: at === "mail" ? { ...secretOf(), emailCode: mail.input.value } : at === "pin" ? { code: k, pin: pin.input.value } : at === "new" ? { code: k, newPin: newPin.input.value } : { code: k } });
         if (r.needPin) return step("pin"), pin.input.focus();
         if (r.needNewPin) return step("new"), newPin.input.focus();
+        if (r.needCode) {
+          const used = { pin: at === "new" ? newPin.input.value : pin.input.value };
+          return step("mail"), secretUsed = used, mail.input.focus();
+        }
         b(o, "Signed in.", "ok"), await G(), x.focus();
       } catch (c) {
         if (c.status === 409) return step("pin"), b(o, c.message, "error"), pin.input.focus();
         b(o, c.message, "error");
         if (c.fields?.pin) bad(pin.input, pin.err, c.fields.pin);
+        else if (c.fields?.emailCode) bad(mail.input, mail.err, c.fields.emailCode);
         else if (c.fields?.newPin) bad(newPin.input, newPin.err, c.fields.newPin);
         else if (c.fields?.code) bad(code, codeErr, c.fields.code);
       }
@@ -371,8 +404,8 @@ function informationTab() {
     ev.preventDefault(), E(save, async () => {
       b(status, "Saving\u2026");
       try {
-        const { contact, queued } = await T("/api/me/contact", { method: "POST", body: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value])) });
-        fill(contact), b(status, queued ? `Saved. We'll email ${contact.email} a link to confirm it within about an hour.` : queued === false ? "Saved. We can't send more emails today, so confirm your address tomorrow from the Home tab." : contact.updated ? "Saved." : "Saved. You have no contact info on file.", "ok");
+        const { contact, emailed } = await T("/api/me/contact", { method: "POST", body: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value])) });
+        fill(contact), b(status, emailed === "sent" ? `Saved. We sent ${contact.email} a link to confirm it.` : emailed ? "Saved, but we couldn't email you a link to confirm the address. Check it, or try again later." : contact.updated ? "Saved." : "Saved. You have no contact info on file.", "ok");
       } catch (err) {
         if (err.handled) return;
         b(status, err.message, "error");
@@ -498,5 +531,5 @@ function ue(t, s) {
   })))) : e("p", { class: "empty" }, "No accounts match.");
 }
 readRequest();
-window.addEventListener("hashchange", () => { readRequest(), going || confirming ? G() : showTab(); });
+window.addEventListener("hashchange", () => { readRequest(), going || confirming || verifying ? G() : showTab(); });
 G();

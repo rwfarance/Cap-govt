@@ -23,7 +23,7 @@ Everyone signs in here once, with their CAP code and their PIN or password. A ca
 
 Never give powers for a card's `rank`: anyone can choose any rank when they make a card. Tie them to `card_id`, not to the code, which can be changed or reused.
 
-Bindings: `DB` (cap-home), `CARDS_DB` (cap-cards) and `CARDS` (the `cards` Worker). Cards must be deployed, with its migrations up to 0005, before Home is of any use; but Home must exist with its `Sso` entrypoint before Cards can bind to it, so on a first deploy upload Home and then Cards straight after.
+Bindings: `DB` (cap-home), `CARDS_DB` (cap-cards) and `CARDS` (the `cards` Worker). Cards must be deployed, with its migrations up to 0006, before Home is of any use; but Home must exist with its `Sso` entrypoint before Cards can bind to it, so on a first deploy upload Home and then Cards straight after.
 
 ## The Information tab
 
@@ -31,15 +31,21 @@ Members write their contact details there (`contacts` in `cap-home`). Many membe
 
 ## Emails
 
-Cards calls `Sso.welcome` for each new card with an email. Home saves the address as the member's contact and puts their sign-in email in `outbox` (`cap-home`), with a link that confirms the address (`/#confirm=<token>`, 7 days). A card the master makes with an email gets a random starter PIN, told only in that email. A card made on the public page needs an email, and its email repeats neither the PIN nor the name, because anyone can type any address there. A changed email is confirmed again. Limits: 3 emails a day per address, 5 per card, 100 in all.
+Home sends them itself, at once, from the Cap Government Gmail (`src/smtp.js`). Cards asks for them through `Sso`. Nothing is sent later or on a schedule: one email per new account, and another only when somebody presses a button.
 
-**Nothing on Cloudflare sends these.** An hourly Claude scheduled task sends them from the Cap Government Gmail:
+| When | What the email has | The link |
+|---|---|---|
+| Someone makes a card on the public page | A link, a 6-digit code and their member number. Not the PIN or the name, because anyone can type any address there | `/#verify=`: signs them in. Link and code last 1 hour |
+| The master makes a card with an email | Their code and a random starter PIN, told nowhere else | `/#confirm=`: confirms the address, 7 days |
+| A member changes their email | Nothing secret | `/#confirm=` |
 
-1. Claim: `UPDATE outbox SET claimed = <now ms> WHERE sent IS NULL AND (claimed IS NULL OR claimed < <now - 3 hours>) RETURNING id, email, subject, body`
-2. Send each `body` as plain text, exactly as written, to its `email` only.
-3. After each one: `UPDATE outbox SET sent = <now ms>, body = '' WHERE id = ?`, so no starter PIN stays in the database.
+Until the link is opened or the code typed, a public card is `unverified` (table `cards`) and its PIN alone doesn't sign in. If the email can't be sent, the card isn't made. The master approving the card or resetting its PIN also ends `unverified`. The link can be opened again within its hour, because some mail services open links first to check them. Five wrong codes end a code.
 
-Rows are erased after 7 days, sent or not. If the task stops, members keep seeing the reminder on Home and nothing else breaks.
+Limits per day: 3 emails to one address, 5 for one card, 100 in all. `emails_sent` keeps the addresses for a day to count them. Emails, links and codes aren't stored; links and codes are kept as hashes.
+
+Secrets on the Worker: `GMAIL_USER` (the address) and `GMAIL_APP_PASSWORD`, a Google [app password](https://support.google.com/accounts/answer/185833), which needs 2-Step Verification on that account. Without them no public card can be made.
+
+First deploy: `cards/migrations/0006` on `cap-cards` and `migrations/0004` on `cap-home`, then the two secrets and Home, then Cards.
 
 ## Test
 

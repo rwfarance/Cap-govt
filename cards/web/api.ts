@@ -65,18 +65,21 @@ export interface CardList {
   status_counts: Record<CardStatus, number>;
 }
 
-export type LoginResult = { needPin: true } | { needNewPin: true } | { role: "master"; token: string } | { role: "member"; token: string; card: CardRecord };
+export type LoginResult = { needPin: true } | { needCode: true; sent: boolean } | { needNewPin: true } | { role: "master"; token: string } | { role: "member"; token: string; card: CardRecord };
 
 export const api = {
   login: (code: string, pin?: string) => call<LoginResult>("POST", "/api/login", pin ? { code, pin } : { code }),
   /** Signs in to a card that has no PIN yet, choosing one. */
   loginNewPin: (code: string, newPin: string) => call<LoginResult>("POST", "/api/login", { code, newPin }),
+  /** With the code emailed to a new member, or asking for another email. */
+  verify: (code: string, pin: string, emailCode: string) => call<LoginResult>("POST", "/api/login", { code, pin, emailCode }),
+  sendCode: (code: string, pin: string) => call<LoginResult>("POST", "/api/login", { code, pin, sendCode: true }),
   sso: (pass: string, verifier: string) => call<{ role: "member"; token: string; card: CardRecord }>("POST", "/api/sso", { pass, verifier }),
   logout: () => call<{ ok: true }>("POST", "/api/logout", {}),
   me: () => call<{ role: "master" } | { role: "member"; card: CardRecord }>("GET", "/api/me"),
   myPhoto: () => call<{ photo: string | null }>("GET", "/api/me/photo"),
   create: (fields: CardFields, photo: string | null, pin: string, email: string) =>
-    call<{ role: "member"; token: string; card: CardRecord; emailed: boolean }>("POST", "/api/cards", { ...fields, photo, pin, email }),
+    call<{ needCode: true; card: CardRecord }>("POST", "/api/cards", { ...fields, photo, pin, email }),
   changeMyPin: (current: string, next: string) => call<{ token: string }>("POST", "/api/me/pin", { current, next }),
   resetPin: (code: string) => call<{ reset: string }>("POST", "/api/admin/reset-pin", { code }),
   allCards: (q = "", rank = "", status = "") => call<CardList>("POST", "/api/admin/cards", { q, rank, status }),

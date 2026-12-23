@@ -1,10 +1,11 @@
 // home.capgov.workers.dev: the Cap Government portal, and the one place people sign in.
 //
-//   POST /api/login        {code, pin?, newPin?} -> signed in, or needPin / needNewPin first
+//   POST /api/login        {code, pin?, newPin?, emailCode?, sendCode?} -> signed in, or needPin / needNewPin / needCode first
 //   POST /api/logout                             -> ends the sign-in here and on every site it was carried to
 //   GET  /api/me, /api/me/photo                  -> the signed-in card, and the list of sites
 //   GET, POST /api/me/contact                  -> the member's own contact details, which nobody else can read
 //   POST /api/me/confirm                      -> sends the member's confirmation email again
+//   POST /api/verify       {token}               -> signed in, with the link emailed to a new member
 //   POST /api/confirm-email {token}              -> confirms the email the link was sent to; no sign-in needed
 //   POST /api/pass         {site, challenge}     -> where to send a member to be signed in on another CAP site
 //   /api/admin/...                               -> the site list and everybody's accounts (master)
@@ -13,6 +14,7 @@
 // entrypoint below through a service binding; it can't be reached from the internet.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { sendMail } from "./smtp.js";
 import HTML from "./index.html";
 import JS from "./app.js.txt";
 import CSS from "./app.css.txt";
@@ -26,6 +28,7 @@ const MASTER_S = 8 * 3600;
 const PASS_MS = 60e3;
 const DAY_MS = 24 * 3600e3;
 const CONFIRM_MS = 7 * DAY_MS;
+const VERIFY_MS = 3600e3;
 const COOKIE = "cap_home";
 const CODE_RE = /^\d{13}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -107,14 +110,30 @@ export class Sso extends WorkerEntrypoint {
     return card ? { card_id: s.card_id, code: card.code, full_name: card.full_name, rank: card.rank, status: card.status, pin_epoch: card.pin_epoch, until: s.until } : null;
   }
 
-  /** Cards calls this for a new card: saves the email as the member's contact and queues their sign-in email, which
-   *  also asks them to confirm the address. `pin` is the starter PIN, given only for cards the master makes.
-   *  Returns false if no email was queued. */
+  /** Cards calls this for a new card: saves the email as the member's contact and emails them. A card made on the
+   *  public page gets a link and a code that sign its maker in; one the master made (`pin` given) gets its starter PIN
+   *  and a link that only confirms the address. Returns "sent", "limit" or "failed". */
   async welcome({ card_id, code, name, email, pin }) {
     const p = await this.env.CARDS_DB.prepare("SELECT epoch FROM pins WHERE card_id = ?").bind(card_id).first();
-    if (!p?.epoch || !email || emailProblem(email)) return false;
+    if (!p?.epoch || emailProblem(email)) return "failed";
     await writeContact(this.env, { card_id, pin_epoch: p.epoch }, { email, phone: "", other: "" });
-    return sendConfirm(this.env, card_id, email, (link) => welcomeEmail({ code, name, pin, link }));
+    return pin ? sendLink(this.env, card_id, email, starterText({ code, name, pin })) : sendLink(this.env, card_id, email, verifyText(code), true);
+  }
+
+  /** Emails a new link and code to a member who can't sign in until they use one. */
+  async sendCode(card_id) {
+    const c = await this.env.DB.prepare("SELECT email FROM contacts WHERE card_id = ?").bind(card_id).first();
+    const card = await this.env.CARDS_DB.prepare("SELECT code FROM cards WHERE card_id = ?").bind(card_id).first();
+    return c?.email && card ? sendLink(this.env, card_id, c.email, verifyText(card.code), true) : "failed";
+  }
+
+  /** Whether this is the 6-digit code last emailed for the card. It works once; five wrong ones end it. */
+  async verifyCode(card_id, code) {
+    const now = Date.now();
+    const row = await this.env.DB.prepare("UPDATE contacts SET tries = tries + 1 WHERE card_id = ? AND code IS NOT NULL AND token_until > ? AND tries < 5 RETURNING code").bind(card_id, now).first();
+    if (!row || row.code !== (await sha256(`${card_id}:${code}`))) return false;
+    const done = await this.env.DB.prepare("UPDATE contacts SET confirmed = COALESCE(confirmed, ?), code = NULL WHERE card_id = ? AND code = ? RETURNING card_id").bind(now, card_id, row.code).first();
+    return !!done;
   }
 
   /** "confirmed", "waiting", or "none" without an email. Never the address itself. */
@@ -123,11 +142,11 @@ export class Sso extends WorkerEntrypoint {
     return !row?.email ? "none" : row.confirmed ? "confirmed" : "waiting";
   }
 
-  /** The card was deleted or its PIN reset: erases the contact details and any email not sent yet. */
+  /** The card was deleted or its PIN reset: erases the contact details and the links that go with them. */
   async forget(card_id) {
     await this.env.DB.batch([
       this.env.DB.prepare("DELETE FROM contacts WHERE card_id = ?").bind(card_id),
-      this.env.DB.prepare("DELETE FROM outbox WHERE card_id = ? AND sent IS NULL").bind(card_id),
+      this.env.DB.prepare("DELETE FROM emails_sent WHERE card_id = ?").bind(card_id),
     ]);
   }
 
@@ -186,6 +205,8 @@ async function route(request, env) {
       return saveContact(env, await member(request, env), await body(request));
     case "POST /api/me/confirm":
       return confirmAgain(env, await member(request, env));
+    case "POST /api/verify":
+      return verifyLink(request, env, await body(request));
     case "POST /api/confirm-email":
       return confirmEmail(env, await body(request));
     case "POST /api/password":
@@ -225,10 +246,16 @@ async function login(request, env, input) {
   const ask = { code };
   if (typeof input.pin === "string" && input.pin) ask.pin = input.pin.slice(0, 129);
   if (typeof input.newPin === "string") ask.newPin = input.newPin.slice(0, 129);
+  if (typeof input.emailCode === "string") ask.emailCode = input.emailCode.slice(0, 20);
+  if (input.sendCode === true) ask.sendCode = true;
   const { status, data } = await askCards(env, ip, "/api/login", ask);
   if (status === 200 && (data.needPin || data.needNewPin)) {
     await attempt.release();
     return json(data.needPin ? { needPin: true } : { needNewPin: true });
+  }
+  if (status === 200 && data.needCode) {
+    await attempt.release();
+    return json({ needCode: true, sent: data.sent === true });
   }
   if (status === 200 && data.role) {
     const who = tokenBody(data.token);
@@ -245,8 +272,8 @@ async function login(request, env, input) {
   if (status === 404) throw new HttpError(404, "No account has that code. Check the 13 digits.", { fields: { code: "No account has that code." } });
   // A refused new PIN isn't a wrong guess.
   if (status === 400) await attempt.release();
-  if ([400, 401, 409, 429].includes(status) && typeof data.error === "string") {
-    throw new HttpError(status, data.error, { fields: data.fields ?? {}, ...(data.needPin ? { needPin: true } : {}) });
+  if ([400, 401, 409, 429, 502].includes(status) && typeof data.error === "string") {
+    throw new HttpError(status, data.error, { fields: data.fields ?? {}, ...(data.needPin ? { needPin: true } : {}), ...(data.needCode ? { needCode: true } : {}) });
   }
   await attempt.release();
   throw new HttpError(503, "Sign-in is busy. Please try again in a moment.");
@@ -420,8 +447,8 @@ async function saveContact(env, s, input) {
     await writeContact(env, s, { email, phone, other });
   }
   const changed = email && email !== old.email;
-  const queued = changed ? await sendConfirm(env, s.card_id, email, confirmText) : false;
-  return json({ contact: await readContact(env, s), ...(changed ? { queued } : {}) });
+  const emailed = changed ? await sendLink(env, s.card_id, email, confirmText) : undefined;
+  return json({ contact: await readContact(env, s), emailed });
 }
 
 /** Saves the details. A different email, or details from before a PIN reset, must be confirmed (again). */
@@ -431,71 +458,96 @@ async function writeContact(env, s, { email, phone, other }) {
   await env.DB.prepare(
     `INSERT INTO contacts (card_id, epoch, email, phone, other, updated) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT (card_id) DO UPDATE SET epoch = excluded.epoch, email = excluded.email, phone = excluded.phone, other = excluded.other,
-       updated = excluded.updated, ${keep("confirmed")}, ${keep("token")}, ${keep("token_until")}`,
+       updated = excluded.updated, ${keep("confirmed")}, ${keep("token")}, ${keep("token_until")}, ${keep("code")}`,
   )
     .bind(s.card_id, s.pin_epoch, email, phone, other, Date.now())
     .run();
 }
 
 // ---------- emails ----------
-// Queued here, sent from the Cap Government Gmail by a scheduled task (README.md, "Emails").
+// Sent at once from the Cap Government Gmail (smtp.js). Nothing is sent later or by itself: one email per new
+// account, and another only when somebody asks for it.
 
 const EMAIL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 const emailProblem = (v) => (typeof v === "string" && v.length <= 254 && EMAIL_RE.test(v) ? "" : "Enter an email address like name@example.com.");
 const HOME_URL = "https://home.capgov.workers.dev/";
-const NOT_YOU = "If you didn't ask for this, ignore this email.";
+const signature = ["", "If you didn't ask for this, ignore this email.", "", "CAP Government"];
 
-/** `pin` is set for a card the office made. Anyone can type any name and address into the public form, so that
- *  email doesn't repeat the name. */
-function welcomeEmail({ code, name, pin, link }) {
-  const lines = pin
-    ? [`Hello ${name},`, "", "Here is your sign-in for CAP Government:", `Code: ${code}`, `Starter PIN: ${pin}`, "", `Sign in at ${HOME_URL}, then open "Set a password" to choose your own. Please don't share this email.`, "", "Confirm your email address here:", link]
-    : ["Hello,", "", "A CAP member card was made with this email address.", `Code: ${code}`, "PIN or password: the one you chose when you made the card", "", "Confirm your email address so the card can be approved:", link, "", `Then sign in at ${HOME_URL}`];
-  return { subject: "Your CAP Government sign-in", body: [...lines, "", `The link works for 7 days. ${NOT_YOU}`, "", "CAP Government"].join("\n") };
-}
-
+/** Anyone can type any name and address into the public form, so this email doesn't repeat the name. */
+const verifyText = (member) => (link, code) => ({
+  subject: `${code} is your CAP Government code`,
+  body: ["Hello,", "", "Open this link to finish making your CAP account and sign in:", link, "", `Or type this code: ${code}`, "", "Both work for 1 hour. Don't share them.", "", `Your 13-digit member number is ${member}. Next time, sign in with it and the PIN or password you chose.`, ...signature].join("\n"),
+});
+/** For a card the office made. */
+const starterText = ({ code, name, pin }) => (link) => ({
+  subject: "Your CAP Government sign-in",
+  body: [`Hello ${name},`, "", "Here is your sign-in for CAP Government:", `Code: ${code}`, `Starter PIN: ${pin}`, "", `Sign in at ${HOME_URL}, then open "Set a password" to choose your own. Please don't share this email.`, "", "Confirm your email address here (the link works for 7 days):", link, ...signature].join("\n"),
+});
 const confirmText = (link) => ({
   subject: "Confirm your email for CAP Government",
-  body: ["Hello,", "", "Confirm your email address for your CAP Government account here:", link, "", `The link works for 7 days. ${NOT_YOU}`, "", "CAP Government"].join("\n"),
+  body: ["Hello,", "", "Confirm your email address for your CAP Government account here:", link, "", "The link works for 7 days.", ...signature].join("\n"),
 });
 
-/** Queues an email with a new confirmation link, which replaces the last one. The public form can name any address,
- *  so each address, each card and each day has a limit. Returns false, changing nothing, once one is reached. */
-async function sendConfirm(env, card_id, email, write) {
-  const token = randomToken();
+/** Emails a new link, which replaces the last one. With `signin` the link signs the member in, and so does a code.
+ *  The public form can name any address, so each address, each card and each day has a limit.
+ *  Returns "sent", "limit" or "failed". */
+async function sendLink(env, card_id, email, write, signin = false) {
+  const id = randomToken(), token = randomToken();
+  const code = signin ? String(crypto.getRandomValues(new Uint32Array(1))[0] % 1e6).padStart(6, "0") : null;
   const now = Date.now();
-  const { subject, body } = write(`${HOME_URL}#confirm=${token}`);
   const [, row] = await env.DB.batch([
-    env.DB.prepare("DELETE FROM outbox WHERE created < ?").bind(now - 7 * DAY_MS),
+    env.DB.prepare("DELETE FROM emails_sent WHERE created < ?").bind(now - DAY_MS),
     env.DB.prepare(
-      `INSERT INTO outbox (id, card_id, email, subject, body, created) SELECT ?1, ?2, ?3, ?4, ?5, ?6
-       WHERE (SELECT COUNT(*) FROM outbox WHERE created > ?7 AND lower(email) = lower(?3)) < ?8
-         AND (SELECT COUNT(*) FROM outbox WHERE created > ?7 AND card_id = ?2) < ?9
-         AND (SELECT COUNT(*) FROM outbox WHERE created > ?7) < ?10 RETURNING id`,
-    ).bind(randomToken(), card_id, email, subject, body, now, now - DAY_MS, LIMITS.emailsPerAddress, LIMITS.emailsPerCard, LIMITS.emailsPerDay),
+      `INSERT INTO emails_sent (id, card_id, email, created) SELECT ?1, ?2, ?3, ?4
+       WHERE (SELECT COUNT(*) FROM emails_sent WHERE created > ?5 AND lower(email) = lower(?3)) < ?6
+         AND (SELECT COUNT(*) FROM emails_sent WHERE created > ?5 AND card_id = ?2) < ?7
+         AND (SELECT COUNT(*) FROM emails_sent WHERE created > ?5) < ?8 RETURNING id`,
+    ).bind(id, card_id, email, now, now - DAY_MS, LIMITS.emailsPerAddress, LIMITS.emailsPerCard, LIMITS.emailsPerDay),
   ]);
-  if (!row.results.length) return false;
-  await env.DB.prepare("UPDATE contacts SET token = ?, token_until = ? WHERE card_id = ? AND email = ?").bind(await sha256(token), now + CONFIRM_MS, card_id, email).run();
-  return true;
+  if (!row.results.length) return "limit";
+  try {
+    await sendMail(env, { to: email, ...write(`${HOME_URL}#${signin ? "verify" : "confirm"}=${token}`, code) });
+  } catch (err) {
+    // Still counted: a refused address is a try too.
+    console.error("Couldn't send an email", err instanceof Error ? err.message : err);
+    return "failed";
+  }
+  await env.DB.prepare("UPDATE contacts SET token = ?, token_until = ?, signin = ?, code = ?, tries = 0 WHERE card_id = ? AND email = ?")
+    .bind(await sha256(token), now + (signin ? VERIFY_MS : CONFIRM_MS), signin ? 1 : 0, code && (await sha256(`${card_id}:${code}`)), card_id, email)
+    .run();
+  return "sent";
 }
 
 async function confirmAgain(env, s) {
   const { email, confirmed } = await readContact(env, s);
   if (!email) throw new HttpError(400, "Add your email on the Information tab first.");
   if (confirmed) return json({ confirmed: true });
-  const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM outbox WHERE card_id = ? AND email = ? AND sent IS NULL").bind(s.card_id, email).first();
-  if (n) return json({ queued: true }); // one is already on its way
-  if (!(await sendConfirm(env, s.card_id, email, confirmText))) throw new HttpError(429, "That's all the emails we can send today. Please try again tomorrow.");
-  return json({ queued: true });
+  const result = await sendLink(env, s.card_id, email, confirmText);
+  if (result === "limit") throw new HttpError(429, "That's all the emails we can send today. Please try again tomorrow.");
+  if (result !== "sent") throw new HttpError(502, "We couldn't send the email. Check the address, or try again later.");
+  return json({ sent: true });
 }
 
 async function confirmEmail(env, input) {
   const now = Date.now();
   const row = TOKEN_RE.test(input.token ?? "")
-    ? await env.DB.prepare("UPDATE contacts SET confirmed = COALESCE(confirmed, ?1) WHERE token = ?2 AND token_until > ?1 RETURNING card_id").bind(now, await sha256(input.token)).first()
+    ? await env.DB.prepare("UPDATE contacts SET confirmed = COALESCE(confirmed, ?1) WHERE token = ?2 AND token_until > ?1 AND signin = 0 RETURNING card_id").bind(now, await sha256(input.token)).first()
     : null;
   if (!row) throw new HttpError(404, "This link has run out or was replaced by a newer one. Sign in to get another.");
   return json({ ok: true });
+}
+
+/** Signs in with the link emailed to a new member. It can be opened more than once in its hour, because some mail
+ *  services open links to check them before the member does. */
+async function verifyLink(request, env, input) {
+  const now = Date.now();
+  const row = TOKEN_RE.test(input.token ?? "")
+    ? await env.DB.prepare("UPDATE contacts SET confirmed = COALESCE(confirmed, ?1) WHERE token = ?2 AND token_until > ?1 AND signin = 1 RETURNING card_id, epoch").bind(now, await sha256(input.token)).first()
+    : null;
+  const pin = row && (await env.CARDS_DB.prepare("SELECT tag FROM pins WHERE card_id = ? AND epoch = ?").bind(row.card_id, row.epoch).first());
+  if (!pin) throw new HttpError(404, "This link has run out or was replaced by a newer one. Sign in with your 13-digit code and PIN to get another.");
+  await env.CARDS_DB.prepare("UPDATE cards SET unverified = 0 WHERE card_id = ?").bind(row.card_id).run();
+  return startSession(env, request, { role: "member", card_id: row.card_id, tag: pin.tag }, MEMBER_S);
 }
 
 /** Cards are deleted and PINs reset on CAP Cards, which can't reach this table. So each member sign-in erases

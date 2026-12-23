@@ -35,6 +35,14 @@ async function call(path: string, opts: { method?: string; body?: unknown; token
   return { status: res.status, json, text, headers: res.headers };
 }
 
+/** Makes a card and types the emailed code (123456, see home-stub.js), as its maker does. Answers with the sign-in, or the refusal. */
+async function makeAndVerify(fields: Record<string, unknown>, ip?: string) {
+  const r = await call("/api/cards", { body: fields, ip });
+  if (r.status !== 201) return r;
+  const s = await call("/api/login", { body: { code: fields.code, pin: fields.pin, emailCode: "123456" } });
+  return { ...r, json: s.json };
+}
+
 function card(code: string, extra: Record<string, unknown> = {}) {
   return { code, full_name: "Test Member", rank: "citizen", dob: "2012-05-17", registered: "2026-11-11", renewed: null, pin: MPIN, email: "member@example.com", ...extra };
 }
@@ -70,7 +78,7 @@ describe("pages", () => {
 describe("making a card (anyone)", () => {
   it("creates a card and signs its maker in", async () => {
     const code = newCode();
-    const r = await call("/api/cards", { body: { ...card(code), photo: JPEG_B64 } });
+    const r = await makeAndVerify({ ...card(code), photo: JPEG_B64 });
     expect(r.status).toBe(201);
     expect(r.json.card).toMatchObject({ code, full_name: "Test Member", has_photo: true });
     const me = await call("/api/me", { token: r.json.token });
@@ -215,7 +223,7 @@ describe("making a card (anyone)", () => {
 describe("signing in", () => {
   it("opens a card with its number (spaces allowed) and refuses unknown numbers", async () => {
     const code = newCode();
-    await call("/api/cards", { body: card(code) });
+    await makeAndVerify(card(code));
     const r = await call("/api/login", { body: { code: `${code.slice(0, 4)} ${code.slice(4)}`, pin: MPIN } });
     expect(r.json).toMatchObject({ role: "member", card: { code } });
     expect((await call("/api/login", { body: { code: "9999999999999" } })).status).toBe(404);
@@ -280,7 +288,7 @@ describe("signing in", () => {
 describe("members' PINs", () => {
   const make = async (extra = {}) => {
     const code = newCode();
-    const r = await call("/api/cards", { body: card(code, extra) });
+    const r = await makeAndVerify(card(code, extra));
     expect(r.status).toBe(201);
     return { code, token: r.json.token as string };
   };
@@ -375,7 +383,7 @@ describe("members' PINs", () => {
 describe("master", () => {
   it("is the only one who sees, changes and deletes every card", async () => {
     const code = newCode();
-    const made = await call("/api/cards", { body: { ...card(code), photo: JPEG_B64 } });
+    const made = await makeAndVerify({ ...card(code), photo: JPEG_B64 });
     const member = made.json.token;
     expect((await call("/api/admin/cards", { token: member, body: {} })).status).toBe(403);
     expect((await call("/api/admin/delete", { token: member, body: { code } })).status).toBe(403);
@@ -500,7 +508,7 @@ describe("master", () => {
   it("makes public cards wait for approval, and lets only the master approve or reject them", async () => {
     const token = await masterToken();
     const pub = newCode();
-    const made = await call("/api/cards", { body: card(pub, { rank: "registrar" }) });
+    const made = await makeAndVerify(card(pub, { rank: "registrar" }));
     expect(made.json.card.status).toBe("pending");
     const member = made.json.token;
     expect((await call("/api/me", { token: member })).json.card.status).toBe("pending");
@@ -556,7 +564,7 @@ describe("master", () => {
     const token = await masterToken();
     const a = newCode();
     const gone = newCode();
-    await call("/api/admin/save", { token, body: { ...card(a), original_code: null } });
+    await call("/api/admin/save", { token, body: { ...card(a, { email: undefined }), original_code: null } });
     const r = await call("/api/admin/lookup", { token, body: { codes: [a, gone] } });
     expect(r.status).toBe(200);
     expect(r.json.cards.map((c: { code: string }) => c.code)).toEqual([a]);
@@ -577,5 +585,44 @@ describe("master", () => {
     expect((await call("/api/login", { body: { code: MASTER, pin: PIN } })).status).toBe(401);
     // Put it back for other tests.
     expect((await call("/api/admin/pin", { token: changed.json.token, body: { current: "another-pin-0001", next: PIN } })).status).toBe(200);
+  });
+});
+
+describe("the emailed code", () => {
+  it("is needed once after making a card, whatever the PIN", async () => {
+    const code = newCode();
+    const made = await call("/api/cards", { body: card(code) });
+    expect(made.json).toMatchObject({ needCode: true, card: { code, status: "pending" } });
+    expect(made.json.token).toBeUndefined();
+    const login = (more = {}) => call("/api/login", { body: { code, pin: MPIN, ...more } });
+    expect((await login()).json).toEqual({ needCode: true, sent: false });
+    expect((await login({ sendCode: true })).json).toEqual({ needCode: true, sent: true });
+    const wrong = await login({ emailCode: "654321" });
+    expect(wrong.status).toBe(401);
+    expect(wrong.json.fields.emailCode).toBeTruthy();
+    expect((await call("/api/login", { body: { code, pin: "not-the-pin", emailCode: "123456" } })).status).toBe(401);
+    expect((await login({ emailCode: "123 456" })).json.role).toBe("member");
+    expect((await login()).json.role).toBe("member");
+  });
+
+  it("leaves no card behind when the email can't be sent", async () => {
+    const code = newCode();
+    const r = await call("/api/cards", { body: { ...card(code, { email: "bounce@example.com" }), photo: JPEG_B64 } });
+    expect(r.status).toBe(502);
+    expect(r.json.fields.email).toBeTruthy();
+    for (const [t, col] of [["cards", "code"], ["photos", "code"]]) {
+      expect(await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE ${col} = ?`).bind(code).first("n")).toBe(0);
+    }
+    expect((await call("/api/cards", { body: card(code) })).status).toBe(201);
+  });
+
+  it("isn't needed once the master approves the card or resets its PIN", async () => {
+    const token = await masterToken();
+    const a = newCode(), b = newCode();
+    for (const code of [a, b]) await call("/api/cards", { body: card(code) });
+    await call("/api/admin/review", { token, body: { code: a, decision: "approve" } });
+    expect((await call("/api/login", { body: { code: a, pin: MPIN } })).json.role).toBe("member");
+    await call("/api/admin/reset-pin", { token, body: { code: b } });
+    expect((await call("/api/login", { body: { code: b, newPin: "chosen-again" } })).json.role).toBe("member");
   });
 });

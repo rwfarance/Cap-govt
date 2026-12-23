@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { CARDS, HOME, MASTER, MASTER_PIN, start } from "./setup.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
-const { mf, home } = await start();
+const { mf, mails } = await start();
 const browser = await chromium.launch();
 const errors = [];
 const ok = (name) => console.log(`PASS  ${name}`);
@@ -25,7 +25,6 @@ async function open() {
   page.on("pageerror", (e) => errors.push(e.message));
   return page;
 }
-const mails = async () => (await home.prepare("SELECT * FROM outbox ORDER BY created").all()).results;
 let failed = false;
 try {
   const p = await open();
@@ -40,10 +39,15 @@ try {
   await p.locator("#f-email").fill("jamie@example.com");
   await shot(p, "cards-design");
   await p.getByRole("button", { name: "Save card" }).click();
-  await p.getByText("Look for our email within about an hour").waitFor();
-  const [mail] = await mails();
-  assert.equal(mail.email, "jamie@example.com");
-  ok("designing a card asks for an email and says what comes next");
+  await p.getByRole("heading", { name: "Check your email" }).waitFor();
+  await p.getByText("We sent an email to jamie@example.com").waitFor();
+  assert.equal(mails.length, 1);
+  const [mail] = mails;
+  await shot(p, "cards-check-email");
+  await p.getByLabel("6-digit code").fill(/code: (\d{6})/.exec(mail.body)[1] === "111111" ? "222222" : "111111");
+  await p.getByRole("button", { name: "Sign in", exact: true }).click();
+  await p.getByText("That code isn't right or has run out.").waitFor();
+  ok("making an account sends the email at once and asks for its code");
 
   const m = await open();
   await m.goto(CARDS);
@@ -63,30 +67,30 @@ try {
 
   const h = await open();
   await h.goto(HOME);
-  await h.getByLabel("13-digit code").fill(/Code: (\d{13})/.exec(mail.body)[1]);
+  await h.getByLabel("13-digit code").fill(/number is (\d{13})/.exec(mail.body)[1]);
   await h.getByRole("button", { name: "Continue" }).click();
   await h.getByLabel("PIN or password", { exact: true }).fill("jamie-pin-01");
   await h.getByRole("button", { name: "Sign in", exact: true }).click();
-  await h.getByRole("heading", { name: "Confirm your email" }).waitFor();
-  await h.getByRole("button", { name: "Email me a new link" }).click();
-  await h.getByText("within about an hour.", { exact: false }).last().waitFor();
-  assert.equal((await mails()).length, 1);
-  await shot(h, "home-reminder");
-  ok("Home reminds a member who hasn't confirmed");
+  await h.getByLabel("6-digit code from your email").waitFor();
+  assert.equal(mails.length, 1);
+  await h.getByRole("button", { name: "Email me a new code" }).click();
+  await h.getByText("Sent. Check your inbox").waitFor();
+  assert.equal(mails.length, 2);
+  await shot(h, "home-code");
+  await h.getByLabel("6-digit code from your email").fill(/code: (\d{6})/.exec(mails[1].body)[1]);
+  await h.getByRole("button", { name: "Sign in", exact: true }).click();
+  await h.getByText("Your CAP account").waitFor();
+  ok("Home asks for the code too, sends a new one when asked, and signs in with it");
 
   const phone = await open();
   await phone.setViewportSize({ width: 390, height: 800 });
-  await phone.goto(/https:\S+#confirm=\S+/.exec(mail.body)[0]);
+  await phone.goto(/https:\S+#verify=\S+/.exec(mails[1].body)[0]);
+  await phone.getByRole("heading", { name: /Jamie\.$/ }).waitFor();
   assert.equal(phone.url(), `${HOME}/`);
-  await phone.getByRole("button", { name: "Confirm my email" }).click();
-  await phone.getByText("Your email is confirmed.").waitFor();
-  await shot(phone, "home-confirmed");
-  await phone.getByRole("button", { name: "Continue to Home" }).click();
-  await phone.getByRole("heading", { name: "Sign in" }).waitFor();
-  await h.reload();
-  await h.getByText("Your CAP account").waitFor();
-  assert.equal(await h.getByRole("heading", { name: "Confirm your email" }).count(), 0);
-  ok("the link confirms, on another device and without signing in");
+  ok("opening the link signs in straight away, on another device too");
+  await phone.goto(`${HOME}/#verify=${"x".repeat(43)}`);
+  await phone.getByText("This link has run out").waitFor();
+  ok("an old link says so");
 
   await approve.click();
   await m.getByText("Approved Jamie Tester's card.").waitFor();
@@ -98,10 +102,15 @@ try {
   await m.getByLabel("Member's email (optional)").fill("robin@example.com");
   await shot(m, "cards-master-new");
   await m.getByRole("button", { name: "Save card" }).click();
-  await m.getByText("Their sign-in email will go to robin@example.com").waitFor();
-  const last = (await mails()).at(-1);
+  await m.getByText("Their sign-in email was sent to robin@example.com").waitFor();
+  const last = mails.at(-1);
   assert.match(last.body, /^Hello Robin Tester,[\s\S]*Starter PIN: \d{8}\n/);
   ok("a card the master makes emails its member a starter PIN");
+  const robin = await open();
+  await robin.goto(/https:\S+#confirm=\S+/.exec(last.body)[0]);
+  await robin.getByRole("button", { name: "Confirm my email" }).click();
+  await robin.getByText("Your email is confirmed.").waitFor();
+  ok("and the link in it confirms their address");
   assert.deepEqual(errors, []);
 } catch (err) {
   failed = true;

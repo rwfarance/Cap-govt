@@ -5,7 +5,7 @@ import { cardFace, cleanName, isEmail, CODE_RE, NAME_MAX, validateFields, type C
 import { expiresOn, formatYmd, localToday, parseYmd, toIso } from "../src/shared/dates";
 import { sheetPdf, singleCardPdf, type PrintCard } from "../src/shared/pdf";
 import { RANKS, rankOf } from "../src/shared/ranks";
-import { api, ApiError, getToken, setToken, type CardList } from "./api";
+import { api, ApiError, getToken, setToken, type CardList, type LoginResult } from "./api";
 import { drawCard, fitCanvas, loadCardFonts, stampFor, type PhotoSource } from "./canvas";
 import { base64ToBytes, canvasToJpegBase64, cropToCanvas, DEFAULT_CROP, loadImage, type Crop } from "./photo";
 
@@ -99,7 +99,7 @@ interface Session {
   role: "member" | "master";
   card?: CardRecord;
 }
-type View = "home" | "design" | "card" | "master" | "edit";
+type View = "home" | "design" | "card" | "master" | "edit" | "verify";
 /** A history entry: the view, and for "edit" which draft ("new" or the card's `code:updated`). */
 interface NavState {
   v?: View;
@@ -465,6 +465,10 @@ function renderHome(prefill = "", problem = ""): void {
           newPin.focus();
           return;
         }
+        if ("needCode" in res) {
+          const secret = newPinRow.hidden ? pin.value : newPin.value;
+          return go("verify", () => renderVerify(digits, secret, ""));
+        }
         setToken(res.token);
         sessionEpoch++;
         photoRequests.clear();
@@ -746,7 +750,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
         ]
       : []),
     ...(opts.mode === "public"
-      ? [field("email", "Email", email, "We'll send your sign-in details and a link to confirm this address. If you're under 18, ask a parent or guardian first.")]
+      ? [field("email", "Email", email, "We'll email you a link and a code to sign in with. If you're under 18, ask a parent or guardian first.")]
       : opts.mode === "master-new"
         ? [field("email", "Member's email (optional)", email, "They're sent their member number and a starter PIN. Without it, whoever signs in first with the number chooses the PIN.")]
         : []),
@@ -775,12 +779,8 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
           const res = await api.create(check.fields, photoB64 ?? null, pin.value, address);
           setDraft(undefined);
           if (epoch !== sessionEpoch) return; // someone signed in or out meanwhile: leave their session alone
-          setToken(res.token);
-          sessionEpoch++;
-          session = { role: "member", card: res.card };
-          updateHeader();
           // The card exists now, so its number must be shown, even if the person pressed Back meanwhile.
-          go("card", () => renderMyCard(res.card, photoB64 ?? null, res.emailed ? "emailed" : "not-emailed"), navAt === nav);
+          go("verify", () => renderVerify(res.card.code, pin.value, address), navAt === nav);
         } else {
           const res = await api.save(editing ? opts.card!.code : null, check.fields, editing ? photoB64 : (photoB64 ?? null), editing || !address ? undefined : address);
           setDraft(undefined);
@@ -789,7 +789,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
             res.emailed === undefined
               ? ""
               : res.emailed
-                ? ` Their sign-in email will go to ${address} within about an hour.`
+                ? ` Their sign-in email was sent to ${address}.`
                 : " The sign-in email couldn't be sent, so the card has no PIN. Ask them to sign in now and choose one.";
           const message = `Saved ${res.card.full_name}'s card.${mail}`;
           if (navAt === nav) {
@@ -860,9 +860,66 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
   for (const el of [name, rank, dob, registered, renewed, code, fileInput]) el.addEventListener("change", update);
 }
 
+// ---------- confirming a new member's email ----------
+
+/** `email` is "" when they come back later by signing in. The PIN is kept only while this view is up. */
+function renderVerify(code: string, pin: string, email: string): void {
+  const status = statusLine();
+  const input = h("input", { id: "email-code", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 12, required: true, class: "mono", "aria-describedby": "email-code-hint" });
+  const submit = h("button", { type: "submit", class: "btn primary" }, "Sign in");
+  const resend = h("button", { type: "button", class: "btn" }, "Email me a new code");
+  const attempt = (btn: HTMLButtonElement, busyText: string, ask: () => Promise<LoginResult>) =>
+    busy(btn, async () => {
+      setStatus(status, busyText);
+      const at = nav;
+      try {
+        const res = await ask();
+        if (at !== nav) return;
+        if ("needCode" in res) {
+          setStatus(status, "Sent. Check your inbox and your spam folder.");
+          return input.focus();
+        }
+        if (!("role" in res) || res.role !== "member") return go("home", () => renderHome(code)); // the PIN was reset meanwhile
+        setToken(res.token);
+        sessionEpoch++;
+        photoRequests.clear();
+        clearMasterDrafts();
+        session = { role: "member", card: res.card };
+        updateHeader();
+        go("card", () => renderMyCard(res.card, undefined, true), true);
+      } catch (e) {
+        if (at !== nav) return;
+        setStatus(status, e instanceof ApiError ? e.message : "Something went wrong.", "error");
+        input.select();
+      }
+    });
+  resend.addEventListener("click", () => void attempt(resend, "Sending…", () => api.sendCode(code, pin)));
+  const form = h(
+    "form",
+    { class: "panel verify", novalidate: true },
+    h("h1", {}, "Check your email"),
+    h("p", {}, email ? `We sent an email to ${email}. Open its link to sign in, or type the code here.` : "Open the link in the email we sent when this card was made, or type its code here."),
+    h("p", {}, "Your member number is ", h("strong", { class: "mono", id: "verify-number" }, code), ". Write it down: you'll sign in with it and your PIN or password."),
+    h("div", { class: "field" }, h("label", { for: "email-code" }, "6-digit code"), input, h("p", { class: "hint", id: "email-code-hint" }, "The code and the link work for 1 hour. If you don't see the email, look in your spam folder.")),
+    h("div", { class: "actions" }, submit, resend),
+    status,
+  );
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const digits = input.value.replace(/\D/g, "");
+    if (digits.length !== 6) {
+      setStatus(status, "Enter the 6 digits.", "error");
+      return input.focus();
+    }
+    void attempt(submit, "Checking…", () => api.verify(code, pin, digits));
+  });
+  show(form);
+  input.focus();
+}
+
 // ---------- my card ----------
 
-async function renderMyCard(card: CardRecord, photoB64?: string | null, justSaved?: "emailed" | "not-emailed"): Promise<void> {
+async function renderMyCard(card: CardRecord, photoB64?: string | null, justSaved = false): Promise<void> {
   const status = statusLine();
   const fields = fieldsOf(card);
   const preview = cardPreview("Your card");
@@ -877,11 +934,7 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
       : card.status === "rejected"
         ? "This card wasn't approved. Ask the Founder's office."
         : "";
-  const savedText = justSaved ? `Card saved. Write down your member number, ${card.code}, and remember your PIN or password: you'll need both to open the card again. ${
-        justSaved === "emailed"
-          ? "Look for our email within about an hour, and press the link in it to confirm your address. Your card can be approved after that."
-          : "We couldn't send your confirmation email. Sign in to CAP Home later to send it again."
-      }` : "";
+  const savedText = justSaved ? `Card saved. Write down your member number, ${card.code}, and remember your PIN or password: you'll need both to open the card again.` : "";
   const notice =
     savedText || statusText
       ? h("p", { class: `notice${card.status === "rejected" ? " notice-error" : ""}`, id: "saved-note" }, [savedText, statusText].filter(Boolean).join(" "))

@@ -36,7 +36,7 @@ export const PHOTO_MAX_BYTES = 250_000;
 export const PHOTO_ASPECT = 46.0512 / 59.04;
 export const PHOTO_PX = { w: 624, h: 800 } as const;
 
-export type FieldErrors = Partial<Record<keyof CardFields | "photo" | "pin" | "email", string>>;
+export type FieldErrors = Partial<Record<keyof CardFields | "photo" | "pin" | "email" | "emailCode", string>>;
 
 /** Same rule as Home (home/src/worker.js), which sends the emails. */
 export function isEmail(v: string): boolean {

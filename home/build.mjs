@@ -20,6 +20,7 @@ const hash = createHash("sha256").update(JSON.stringify(files)).digest("hex").sl
 const out = new URL("dist/", import.meta.url);
 mkdirSync(out, { recursive: true });
 const put = (f, s) => writeFileSync(new URL(f, out), s);
+put("smtp.js", src("smtp.js"));
 put("worker.js", src("worker.js").replaceAll("__ASSET_HASH__", hash));
 put("index.html", files.html.replaceAll("__ASSET_HASH__", hash));
 put("app.js.txt", files.js);

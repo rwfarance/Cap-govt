@@ -4,6 +4,7 @@
 //
 // On the live site add SKIP_PIN_CHANGE=1, so a failed run can never leave the PIN changed.
 //
+// Needs the Home stand-in that `npm run dev` starts: every emailed code is 123456.
 // Covers: designing and saving a card, the duplicate-number error, opening a card by number,
 // both Letter PDFs, the master login (wrong PIN, right PIN), editing, "download all", deleting,
 // and changing the PIN (and back). Downloads and screenshots go to e2e/out/; then run
@@ -135,6 +136,9 @@ try {
   await a.screenshot({ path: join(OUT, "designer.png"), fullPage: true });
   check("the public designer's preview is stamped NOT APPROVED YET", ((await a.locator("canvas.card-canvas").first().getAttribute("aria-label")) ?? "").includes("not approved yet"));
   await a.getByRole("button", { name: "Save card" }).click();
+  await a.getByRole("heading", { name: "Check your email" }).waitFor();
+  await a.getByLabel("6-digit code").fill("123456");
+  await a.getByRole("button", { name: "Sign in", exact: true }).click();
   await a.getByRole("heading", { name: `${name}'s card` }).waitFor();
   check("saved card opens", true);
   check("a new public card waits for approval", ((await a.locator("#saved-note").textContent()) ?? "").includes("Waiting for approval"));
@@ -486,8 +490,11 @@ try {
     await g.getByRole("button", { name: "Save card" }).click();
     await g.waitForTimeout(300);
     await g.goBack();
-    await g.getByRole("heading", { name: "Late Save Test's card" }).waitFor({ timeout: 10_000 });
-    check("a save finished after Back still shows the new card's number", ((await g.locator("#saved-note").textContent()) ?? "").includes(lCode));
+    await g.getByRole("heading", { name: "Check your email" }).waitFor({ timeout: 10_000 });
+    check("a save finished after Back still shows the new card's number", (await g.locator("#verify-number").textContent()) === lCode);
+    await g.getByLabel("6-digit code").fill("123456");
+    await g.getByRole("button", { name: "Sign in", exact: true }).click();
+    await g.getByRole("heading", { name: "Late Save Test's card" }).waitFor();
     await d.getByLabel("Search").fill(lCode);
     const lItem = cardsList.getByRole("listitem").filter({ hasText: lCode });
     await lItem.waitFor();
@@ -544,6 +551,7 @@ try {
     const mCode = randomCode();
     const madeCard = await ctxE.request.post(`${BASE}/api/cards`, { data: { code: mCode, full_name: "Next Person Test", rank: "citizen", dob: "2011-04-04", registered: "2026-11-11", renewed: null, email: "member@example.com", pin: MPIN } });
     if (madeCard.status() !== 201) throw new Error(`couldn't make the member card: ${madeCard.status()}`);
+    await ctxE.request.post(`${BASE}/api/login`, { data: { code: mCode, pin: MPIN, emailCode: "123456" } });
     let releasePin;
     const heldPin = new Promise((r) => (releasePin = r));
     await e.route("**/api/admin/pin", async (route) => {

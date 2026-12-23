@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { CARDS, HOME, MASTER, MASTER_PIN, start } from "./setup.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
-const { mf } = await start();
+const { mf, makeCard } = await start();
 const browser = await chromium.launch();
 const errors = [];
 const urls = [];
@@ -35,7 +35,7 @@ const signInOnHome = async (p, code, pin) => {
 let failed = false;
 try {
   const code = "3000000000001";
-  const made = await mf.dispatchFetch(`${CARDS}/api/cards`, { method: "POST", body: JSON.stringify({ code, full_name: "Shared Person", rank: "citizen", dob: "2001-02-03", registered: "2026-12-01", renewed: null, email: "member@example.com", pin: "shared-pin-1" }) });
+  const made = await makeCard({ code, full_name: "Shared Person", rank: "citizen", dob: "2001-02-03", registered: "2026-12-01", renewed: null, email: `m${Math.random()}@example.com`, pin: "shared-pin-1" });
   assert.equal(made.status, 201);
   await mf.dispatchFetch(`${HOME}/api/me`);
 
@@ -113,8 +113,8 @@ try {
     g.fillStyle = "#c81e1e", g.fillRect(0, 0, 624, 800);
     return c.toDataURL("image/jpeg", 0.9).split(",")[1];
   });
-  const withPhoto = { code: "3000000000002", full_name: "Photo Person", rank: "governor", dob: "2001-02-03", registered: "2026-12-01", renewed: null, email: "member@example.com", pin: "photo-pin-01", photo };
-  assert.equal((await mf.dispatchFetch(`${CARDS}/api/cards`, { method: "POST", body: JSON.stringify(withPhoto) })).status, 201);
+  const withPhoto = { code: "3000000000002", full_name: "Photo Person", rank: "governor", dob: "2001-02-03", registered: "2026-12-01", renewed: null, email: `m${Math.random()}@example.com`, pin: "photo-pin-01", photo };
+  assert.equal((await makeCard(withPhoto)).status, 201);
   // The middle of the photo frame and of the card's background, as drawn on the open card.
   const drawn = (page) => page.locator("dialog canvas").evaluate((c) => {
     const at = (x, y) => [...c.getContext("2d").getImageData(Math.round((c.width * x) / 243), Math.round((c.height * y) / 153), 1, 1).data];
@@ -180,7 +180,7 @@ try {
   await own.getByLabel("Email", { exact: true }).fill("photo@example.com");
   await own.getByLabel("Phone number").fill("555 010 0200");
   await own.getByRole("button", { name: "Save", exact: true }).click();
-  await own.getByText(/^Saved\. We'll email photo@example\.com/).waitFor();
+  await own.getByText(/^Saved\. We sent photo@example\.com/).waitFor();
   await shot("info-phone");
   assert.ok(await own.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "fits a phone");
   await own.goBack();

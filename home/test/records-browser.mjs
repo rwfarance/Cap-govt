@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { CARDS, HOME, RECORDS, RECOVERY, start } from "./setup.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
-const { mf, cards, home } = await start();
+const { mf, makeCard: signUp, cards, home } = await start();
 const browser = await chromium.launch();
 const errors = [];
 const urls = [];
@@ -37,7 +37,7 @@ const signInOnHome = async (p, code, pin) => {
   await p.getByRole("button", { name: "Sign in", exact: true }).click();
 };
 const makeCard = async (code, full_name) => {
-  const r = await mf.dispatchFetch(`${CARDS}/api/cards`, { method: "POST", body: JSON.stringify({ code, full_name, rank: "citizen", dob: "2001-02-03", registered: "2026-12-01", renewed: null, email: "member@example.com", pin: "shared-pin-1" }) });
+  const r = await signUp({ code, full_name, rank: "citizen", dob: "2001-02-03", registered: "2026-12-01", renewed: null, email: `m${Math.random()}@example.com`, pin: "shared-pin-1" });
   assert.equal(r.status, 201);
   await cards.prepare("UPDATE cards SET status = 'approved' WHERE code = ?").bind(code).run();
 };

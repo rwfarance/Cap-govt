@@ -6,11 +6,11 @@ A card designer for Cap Government member cards. One Cloudflare Worker serves th
 
 | Who | How they get in | What they can do |
 |---|---|---|
-| Anyone | "Design a card" | Make a card: photo, full name, rank, date of birth, registration date, optional renewal date, 13-digit member number, PIN, email. Saving signs them in to that card. The card **waits for the master's approval**. |
+| Anyone | "Design a card" | Make a card: photo, full name, rank, date of birth, registration date, optional renewal date, 13-digit member number, PIN, email. Saving emails them a link and a code, and either one signs them in to that card. The card **waits for the master's approval**. |
 | A member | Their 13-digit member number and their own PIN | See their own card (view only), and whether it is waiting, approved or rejected; change their PIN. |
 | The master | The master member number, then the PIN | See every card, search and filter by rank and status, **approve or reject** new cards, edit, delete, reset a member's PIN, change the master PIN, and **download PDFs**. |
 
-Only the master can download PDFs, and only of approved cards. Until a card is approved, its preview is stamped "NOT APPROVED YET" (or "NOT APPROVED" once rejected), so a screenshot can't pass for a valid card. Cards the master makes are approved at once. With an email, the member is sent their number and a starter PIN. Approving a card whose email isn't confirmed asks the master first. Home keeps the addresses and queues the emails (`home/README.md`, "Emails").
+Only the master can download PDFs, and only of approved cards. Until a card is approved, its preview is stamped "NOT APPROVED YET" (or "NOT APPROVED" once rejected), so a screenshot can't pass for a valid card. Cards the master makes are approved at once. With an email, the member is sent their number and a starter PIN. Someone who makes a card on the public page signs in with the link or 6-digit code emailed to them, and until then the master is asked before approving it. Home keeps the addresses and sends the emails (`home/README.md`, "Emails").
 
 ### The card
 
@@ -38,7 +38,7 @@ Only the master can download PDFs, and only of approved cards. Until a card is a
 | `web/` | The page: `app.ts` (views), `canvas.ts` (preview), `photo.ts` (crop), `api.ts`, `index.html`, `style.css` |
 | `scripts/build-web.mjs` | Bundles `web/` into `src/generated/assets.ts` (git-ignored), so the Worker is a single file |
 | `scripts/pin-hash.mjs` | Prints the SQL that stores a PIN hash; reads the PIN from standard input |
-| `migrations/` | D1 schema (`0001`); photos in their own table, name search key and daily totals (`0002`); card status for approval (`0003`); permanent card ids and members' PINs (`0004`) |
+| `migrations/` | D1 schema (`0001`); photos in their own table, name search key and daily totals (`0002`); card status for approval (`0003`); permanent card ids and members' PINs (`0004`); unverified cards (`0006`) |
 | `test/` | Unit and API tests (Vitest in the Workers runtime) |
 | `e2e/` | Browser test (Playwright) and PDF checker (size, barcode, EURion) |
 
@@ -97,7 +97,7 @@ npm test
 npm run typecheck
 ```
 
-With `npm run dev` running:
+With `npm run dev` running (it starts a stand-in for Home, `test/home-stub.js`, where every emailed code is 123456):
 
 ```bash
 ADMIN_CODE=5550100200300 PIN=a-local-test-pin node e2e/run.mjs

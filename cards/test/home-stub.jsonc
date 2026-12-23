@@ -1,0 +1,6 @@
+{
+  // For `npm run dev`: Home's part of making a card, without sending emails. The code is always 123456.
+  "name": "home",
+  "main": "home-stub.js",
+  "compatibility_date": "2026-12-01"
+}
