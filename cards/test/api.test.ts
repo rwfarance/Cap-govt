@@ -372,6 +372,64 @@ describe("members' PINs", () => {
   });
 });
 
+describe("your own photo", () => {
+  const tokenFor = async (code: string, extra = {}) => (await call("/api/cards", { body: { ...card(code), ...extra } })).json.token as string;
+  const OTHER = jpeg({ scanBytes: 500 });
+
+  it("adds and then changes the photo, and leaves the rest of the card alone", async () => {
+    const code = newCode();
+    const token = await tokenFor(code);
+    await call("/api/admin/review", { token: await masterToken(), body: { code, decision: "approve" } });
+    const r = await call("/api/me/photo", { token, body: { photo: JPEG_B64, code: MASTER, rank: "founder" } });
+    expect(r.status).toBe(200);
+    expect(r.json.card).toMatchObject({ code, rank: "citizen", status: "approved", has_photo: true });
+    expect((await call("/api/me/photo", { token })).json.photo).toBe(JPEG_B64);
+    expect((await call("/api/me/photo", { token, body: { photo: OTHER } })).status).toBe(200);
+    expect((await call("/api/me/photo", { token })).json.photo).toBe(OTHER);
+  });
+
+  it("needs a sign-in, a member and a real photo", async () => {
+    const token = await tokenFor(newCode());
+    expect((await call("/api/me/photo", { body: { photo: JPEG_B64 } })).status).toBe(401);
+    expect((await call("/api/me/photo", { token: await masterToken(), body: { photo: JPEG_B64 } })).status).toBe(400);
+    expect((await call("/api/me/photo", { token, body: {} })).status).toBe(400);
+    expect((await call("/api/me/photo", { token, body: { photo: jpeg({ w: 640, h: 480 }) } })).status).toBe(400);
+    expect((await call("/api/me", { token })).json.card.has_photo).toBe(false);
+  });
+
+  it("limits how many photos one address can send in a day", async () => {
+    const token = await tokenFor(newCode());
+    const ip = newIp();
+    for (let i = 0; i < LIMITS.maxMade; i++) expect((await call("/api/me/photo", { token, ip, body: { photo: JPEG_B64 } })).status).toBe(200);
+    expect((await call("/api/me/photo", { token, ip, body: { photo: JPEG_B64 } })).status).toBe(429);
+  });
+
+  it("opens only its own card from an emailed link, until it expires or the PIN is reset", async () => {
+    const code = newCode();
+    await tokenFor(code);
+    const add = async (token: string, until: number) => {
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+      const hash = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+      await env.DB.prepare("INSERT INTO photo_links (hash, card_id, epoch, until) SELECT ?, c.card_id, p.epoch, ? FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.code = ?").bind(hash, until, code).run();
+    };
+    await add(`good-${code}`, Date.now() + 60_000);
+    await add(`old-${code}`, Date.now() - 1);
+    const open = (token: string) => call("/api/photo-link", { body: { token } });
+    const r = await open(`good-${code}`);
+    expect(r.status).toBe(200);
+    expect(r.json.card.code).toBe(code);
+    expect((await call("/api/me/photo", { token: r.json.token, body: { photo: JPEG_B64 } })).status).toBe(200);
+    expect((await call("/api/admin/cards", { token: r.json.token, body: {} })).status).toBe(403);
+    expect((await open(`old-${code}`)).status).toBe(401);
+    expect((await open("nope")).status).toBe(401);
+    expect((await call("/api/photo-link", { body: {} })).status).toBe(401);
+    await call("/api/admin/reset-pin", { token: await masterToken(), body: { code } });
+    expect((await open(`good-${code}`)).status).toBe(401);
+    await call("/api/login", { body: { code, newPin: MPIN } }); // whoever chooses the next PIN
+    expect((await open(`good-${code}`)).status).toBe(401);
+  });
+});
+
 describe("master", () => {
   it("is the only one who sees, changes and deletes every card", async () => {
     const code = newCode();

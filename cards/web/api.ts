@@ -73,6 +73,8 @@ export const api = {
   logout: () => call<{ ok: true }>("POST", "/api/logout", {}),
   me: () => call<{ role: "master" } | { role: "member"; card: CardRecord }>("GET", "/api/me"),
   myPhoto: () => call<{ photo: string | null }>("GET", "/api/me/photo"),
+  photoLink: (token: string) => call<{ role: "member"; token: string; card: CardRecord }>("POST", "/api/photo-link", { token }),
+  setMyPhoto: (photo: string) => call<{ card: CardRecord }>("POST", "/api/me/photo", { photo }),
   create: (fields: CardFields, photo: string | null, pin: string) =>
     call<{ role: "member"; token: string; card: CardRecord }>("POST", "/api/cards", { ...fields, photo, pin }),
   changeMyPin: (current: string, next: string) => call<{ token: string }>("POST", "/api/me/pin", { current, next }),
