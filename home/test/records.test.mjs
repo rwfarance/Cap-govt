@@ -37,7 +37,7 @@ function browser() {
 }
 async function makeCard(full_name = "Test Person") {
   const code = String(++codes);
-  const r = await browser()(CARDS, "/api/cards", { code, full_name, rank: "founder", dob: "2000-01-01", registered: "2026-12-01", renewed: null, photo: null, pin: PIN });
+  const r = await browser()(CARDS, "/api/cards", { code, full_name, rank: "founder", dob: "2000-01-01", registered: "2026-12-01", renewed: null, email: "member@example.com", photo: null, pin: PIN });
   assert.equal(r.status, 201, r.text);
   await setStatus(code, "approved");
   return code;

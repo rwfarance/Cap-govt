@@ -1,7 +1,7 @@
 // The CAP card designer page: home, designer, "my card" and the master view.
 // Only the master view offers PDF downloads (owner's rule).
 
-import { cardFace, cleanName, CODE_RE, NAME_MAX, validateFields, type CardFields, type CardRecord, type CardStatus, type FieldErrors } from "../src/shared/card";
+import { cardFace, cleanName, isEmail, CODE_RE, NAME_MAX, validateFields, type CardFields, type CardRecord, type CardStatus, type FieldErrors } from "../src/shared/card";
 import { expiresOn, formatYmd, localToday, parseYmd, toIso } from "../src/shared/dates";
 import { sheetPdf, singleCardPdf, type PrintCard } from "../src/shared/pdf";
 import { RANKS, rankOf } from "../src/shared/ranks";
@@ -709,6 +709,8 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
   const pin = h("input", { type: "password", autocomplete: "new-password", maxlength: 128, required: true });
   const pinAgain = h("input", { id: "f-pin-again", type: "password", autocomplete: "new-password", maxlength: 128, required: true });
 
+  const email = h("input", { type: "email", autocomplete: opts.mode === "public" ? "email" : "off", maxlength: 254, required: opts.mode === "public" });
+
   const save = h("button", { type: "submit", class: "btn primary" }, editing ? "Save changes" : "Save card");
   const cancel = h("button", { type: "button", class: "btn" }, "Cancel");
   cancel.addEventListener("click", () => {
@@ -743,6 +745,11 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
           h("div", { class: "field" }, h("label", { for: "f-pin-again" }, "Enter it again"), pinAgain),
         ]
       : []),
+    ...(opts.mode === "public"
+      ? [field("email", "Email", email, "We'll send your sign-in details and a link to confirm this address. If you're under 18, ask a parent or guardian first.")]
+      : opts.mode === "master-new"
+        ? [field("email", "Member's email (optional)", email, "They're sent their member number and a starter PIN. Without it, whoever signs in first with the number chooses the PIN.")]
+        : []),
     h("div", { class: "actions" }, save, cancel),
     status,
   );
@@ -753,7 +760,11 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
       for (const id of Object.keys(errors)) setFieldError(id, "");
       const check = validateFields(current() as unknown as Record<string, unknown>, localToday());
       const pinProblem = opts.mode === "public" ? newPinProblem(pin.value, pinAgain.value) : "";
-      if (!check.ok || pinProblem) return showErrors({ ...(check.ok ? {} : check.errors), ...(pinProblem ? { pin: pinProblem } : {}) });
+      const address = email.value.trim();
+      const emailProblem = editing || (!address && opts.mode !== "public") || isEmail(address) ? "" : "Enter an email address like name@example.com.";
+      if (!check.ok || pinProblem || emailProblem) {
+        return showErrors({ ...(check.ok ? {} : check.errors), ...(pinProblem ? { pin: pinProblem } : {}), ...(emailProblem ? { email: emailProblem } : {}) });
+      }
       setStatus(status, "Saving…");
       const navAt = nav;
       const epoch = sessionEpoch;
@@ -761,7 +772,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
         let photoB64: string | null | undefined = undefined;
         if (!editing || photoChanged) photoB64 = sourceImg ? await canvasToJpegBase64(cropToCanvas(sourceImg, crop, cropCanvas)) : null;
         if (opts.mode === "public") {
-          const res = await api.create(check.fields, photoB64 ?? null, pin.value);
+          const res = await api.create(check.fields, photoB64 ?? null, pin.value, address);
           setDraft(undefined);
           if (epoch !== sessionEpoch) return; // someone signed in or out meanwhile: leave their session alone
           setToken(res.token);
@@ -769,12 +780,18 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
           session = { role: "member", card: res.card };
           updateHeader();
           // The card exists now, so its number must be shown, even if the person pressed Back meanwhile.
-          go("card", () => renderMyCard(res.card, photoB64 ?? null, true), navAt === nav);
+          go("card", () => renderMyCard(res.card, photoB64 ?? null, res.emailed ? "emailed" : "not-emailed"), navAt === nav);
         } else {
-          const res = await api.save(editing ? opts.card!.code : null, check.fields, editing ? photoB64 : (photoB64 ?? null));
+          const res = await api.save(editing ? opts.card!.code : null, check.fields, editing ? photoB64 : (photoB64 ?? null), editing || !address ? undefined : address);
           setDraft(undefined);
           if (epoch !== sessionEpoch) return;
-          const message = `Saved ${res.card.full_name}'s card.`;
+          const mail =
+            res.emailed === undefined
+              ? ""
+              : res.emailed
+                ? ` Their sign-in email will go to ${address} within about an hour.`
+                : " The sign-in email couldn't be sent, so the card has no PIN. Ask them to sign in now and choose one.";
+          const message = `Saved ${res.card.full_name}'s card.${mail}`;
           if (navAt === nav) {
             pendingMasterMessage = message;
             history.back(); // to the list's own history entry: no second "All cards" entry
@@ -845,7 +862,7 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
 
 // ---------- my card ----------
 
-async function renderMyCard(card: CardRecord, photoB64?: string | null, justSaved = false): Promise<void> {
+async function renderMyCard(card: CardRecord, photoB64?: string | null, justSaved?: "emailed" | "not-emailed"): Promise<void> {
   const status = statusLine();
   const fields = fieldsOf(card);
   const preview = cardPreview("Your card");
@@ -860,7 +877,11 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
       : card.status === "rejected"
         ? "This card wasn't approved. Ask the Founder's office."
         : "";
-  const savedText = justSaved ? `Card saved. Write down your member number, ${card.code}, and remember your PIN or password: you'll need both to open the card again.` : "";
+  const savedText = justSaved ? `Card saved. Write down your member number, ${card.code}, and remember your PIN or password: you'll need both to open the card again. ${
+        justSaved === "emailed"
+          ? "Look for our email within about an hour, and press the link in it to confirm your address. Your card can be approved after that."
+          : "We couldn't send your confirmation email. Sign in to CAP Home later to send it again."
+      }` : "";
   const notice =
     savedText || statusText
       ? h("p", { class: `notice${card.status === "rejected" ? " notice-error" : ""}`, id: "saved-note" }, [savedText, statusText].filter(Boolean).join(" "))
@@ -1042,7 +1063,11 @@ async function renderMaster(message = ""): Promise<void> {
           if (decision === "reject" && !confirm(`Reject ${c.full_name}'s card (${c.code})? It stays on the list as rejected until you delete it.`)) return;
           const epoch = sessionEpoch;
           try {
-            const res = await api.review(c.code, decision);
+            const res = await api.review(c.code, decision).catch((e: unknown) => {
+              if (!(e instanceof ApiError && e.unconfirmed)) throw e;
+              return confirm(`${c.full_name} hasn't confirmed their email yet. Approve the card anyway?`) ? api.review(c.code, decision, true) : null;
+            });
+            if (!res) return;
             // Reviewing gives the card a new version: an unsaved edit of it moves along.
             const draft = designerDrafts.masterEdit.get(editKey(c));
             if (draft) {

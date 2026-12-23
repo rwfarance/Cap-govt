@@ -9,6 +9,8 @@ export class ApiError extends Error {
     readonly status: number,
     message: string,
     readonly fields: FieldErrors = {},
+    /** Approving a card whose email isn't confirmed yet. */
+    readonly unconfirmed = false,
   ) {
     super(message);
   }
@@ -49,7 +51,7 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
     /* empty or non-JSON body */
   }
   if (!res.ok) {
-    throw new ApiError(res.status, typeof data.error === "string" ? data.error : "Something went wrong.", (data.fields as FieldErrors) ?? {});
+    throw new ApiError(res.status, typeof data.error === "string" ? data.error : "Something went wrong.", (data.fields as FieldErrors) ?? {}, data.unconfirmed === true);
   }
   return data as T;
 }
@@ -73,16 +75,16 @@ export const api = {
   logout: () => call<{ ok: true }>("POST", "/api/logout", {}),
   me: () => call<{ role: "master" } | { role: "member"; card: CardRecord }>("GET", "/api/me"),
   myPhoto: () => call<{ photo: string | null }>("GET", "/api/me/photo"),
-  create: (fields: CardFields, photo: string | null, pin: string) =>
-    call<{ role: "member"; token: string; card: CardRecord }>("POST", "/api/cards", { ...fields, photo, pin }),
+  create: (fields: CardFields, photo: string | null, pin: string, email: string) =>
+    call<{ role: "member"; token: string; card: CardRecord; emailed: boolean }>("POST", "/api/cards", { ...fields, photo, pin, email }),
   changeMyPin: (current: string, next: string) => call<{ token: string }>("POST", "/api/me/pin", { current, next }),
   resetPin: (code: string) => call<{ reset: string }>("POST", "/api/admin/reset-pin", { code }),
   allCards: (q = "", rank = "", status = "") => call<CardList>("POST", "/api/admin/cards", { q, rank, status }),
-  review: (code: string, decision: "approve" | "reject") => call<{ card: CardRecord }>("POST", "/api/admin/review", { code, decision }),
+  review: (code: string, decision: "approve" | "reject", anyway = false) => call<{ card: CardRecord }>("POST", "/api/admin/review", { code, decision, anyway }),
   lookup: (codes: string[]) => call<{ cards: CardRecord[] }>("POST", "/api/admin/lookup", { codes }),
   photoOf: (code: string) => call<{ photo: string | null }>("POST", "/api/admin/photo", { code }),
-  save: (originalCode: string | null, fields: CardFields, photo: string | null | undefined) =>
-    call<{ card: CardRecord }>("POST", "/api/admin/save", { ...fields, original_code: originalCode, photo }),
+  save: (originalCode: string | null, fields: CardFields, photo: string | null | undefined, email?: string) =>
+    call<{ card: CardRecord; emailed?: boolean }>("POST", "/api/admin/save", { ...fields, original_code: originalCode, photo, email }),
   remove: (code: string) => call<{ deleted: string }>("POST", "/api/admin/delete", { code }),
   changePin: (current: string, next: string) => call<{ token: string }>("POST", "/api/admin/pin", { current, next }),
 };

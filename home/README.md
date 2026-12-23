@@ -27,7 +27,19 @@ Bindings: `DB` (cap-home), `CARDS_DB` (cap-cards) and `CARDS` (the `cards` Worke
 
 ## The Information tab
 
-Members write their contact details there (`contacts` in `cap-home`). Many members are under 18, so the details are returned only to the member who wrote them, never by an admin route or by `Sso`. Clearing every box deletes the row. After a PIN reset the old details are no longer shown, and they are erased, like those of deleted cards, as members sign in.
+Members write their contact details there (`contacts` in `cap-home`). Many members are under 18, so the details are returned only to the member who wrote them, never by an admin route or by `Sso`. (An email the office sends stays in its Gmail, so it can see that address.) Clearing every box deletes the row. After a PIN reset the old details are no longer shown, and they are erased, like those of deleted cards, as members sign in.
+
+## Emails
+
+Cards calls `Sso.welcome` for each new card with an email. Home saves the address as the member's contact and puts their sign-in email in `outbox` (`cap-home`), with a link that confirms the address (`/#confirm=<token>`, 7 days). A card the master makes with an email gets a random starter PIN, told only in that email. A card made on the public page needs an email, and its email repeats neither the PIN nor the name, because anyone can type any address there. A changed email is confirmed again. Limits: 3 emails a day per address, 5 per card, 100 in all.
+
+**Nothing on Cloudflare sends these.** An hourly Claude scheduled task sends them from the Cap Government Gmail:
+
+1. Claim: `UPDATE outbox SET claimed = <now ms> WHERE sent IS NULL AND (claimed IS NULL OR claimed < <now - 3 hours>) RETURNING id, email, subject, body`
+2. Send each `body` as plain text, exactly as written, to its `email` only.
+3. After each one: `UPDATE outbox SET sent = <now ms>, body = '' WHERE id = ?`, so no starter PIN stays in the database.
+
+Rows are erased after 7 days, sent or not. If the task stops, members keep seeing the reminder on Home and nothing else breaks.
 
 ## Test
 

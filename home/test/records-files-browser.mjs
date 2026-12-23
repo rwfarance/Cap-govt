@@ -40,7 +40,7 @@ const pagesOf = (p, pdf) => p.evaluate(async (b64) => {
 let failed = false;
 try {
   for (const [i, full_name] of ["Olive Official", "Mel Member"].entries()) {
-    const r = await mf.dispatchFetch(`${CARDS}/api/cards`, { method: "POST", body: JSON.stringify({ code: `300000000000${i}`, full_name, rank: "bureau-director", dob: "2001-02-03", registered: "2026-12-01", renewed: null, pin: "shared-pin-1" }) });
+    const r = await mf.dispatchFetch(`${CARDS}/api/cards`, { method: "POST", body: JSON.stringify({ code: `300000000000${i}`, full_name, rank: "bureau-director", dob: "2001-02-03", registered: "2026-12-01", renewed: null, email: "member@example.com", pin: "shared-pin-1" }) });
     assert.equal(r.status, 201);
   }
   await cards.prepare("UPDATE cards SET status = 'approved'").run();

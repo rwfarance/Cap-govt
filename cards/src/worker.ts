@@ -3,16 +3,16 @@
 // Serves the single-page app (inlined at build time by scripts/build-web.mjs) and a JSON API:
 //   POST /api/login          {code, pin?, newPin?}   -> member or master token; needPin / needNewPin first
 //   POST /api/me/pin         {current, next}         -> change your own PIN
-//   POST /api/cards          card fields, photo, pin -> anyone can create a card with an unused number
+//   POST /api/cards          card fields, photo, pin, email -> anyone can create a card with an unused number
 //   POST /api/sso            {pass, verifier}        -> signed in with a pass from Home ("Sign in with CAP")
 //   POST /api/logout                                 -> ends a sign-in carried over from Home, on every site
 //   GET  /api/me                                     -> the signed-in card (member) or {role: master}
 //   GET  /api/me/photo                               -> the signed-in card's photo
 //   POST /api/admin/cards    {q?, rank?, status?}    -> search every card (master)
-//   POST /api/admin/review   {code, decision}        -> approve or reject a card (master)
+//   POST /api/admin/review   {code, decision, anyway?} -> approve or reject a card (master)
 //   POST /api/admin/lookup   {codes}                 -> these cards, those that still exist (master)
 //   POST /api/admin/photo    {code}                  -> one card's photo (master)
-//   POST /api/admin/save     {original_code?, ...}   -> create or change a card (master)
+//   POST /api/admin/save     {original_code?, email?, ...} -> create or change a card (master)
 //   POST /api/admin/delete   {code}                  -> delete a card (master)
 //   POST /api/admin/reset-pin {code}                 -> forget a member's PIN; they choose a new one (master)
 //   POST /api/admin/pin      {current, next}         -> change the master PIN (master)
@@ -20,7 +20,7 @@
 // few KB and then passed through untouched, so the Worker stays inside the Free plan's 10 ms of CPU.
 
 import { checkPin, hashPin, MEMBER_PIN_MIN_LENGTH, PIN_MAX_LENGTH, PIN_MIN_LENGTH, safeEqual, signToken, verifyToken, type Session } from "./auth";
-import { CARD_STATUSES, nameKey, PHOTO_MAX_BYTES, photoHeadProblem, searchKey, validateFields, type CardFields, type CardRecord, type CardStatus } from "./shared/card";
+import { CARD_STATUSES, isEmail, nameKey, PHOTO_MAX_BYTES, photoHeadProblem, searchKey, validateFields, type CardFields, type CardRecord, type CardStatus } from "./shared/card";
 import { utcToday } from "./shared/dates";
 import { RANK_KEYS } from "./shared/ranks";
 import { APP_CSS, APP_JS, ASSET_HASH, FAVICON_SVG, INDEX_HTML } from "./generated/assets";
@@ -36,6 +36,10 @@ export interface Env {
     redeem(site: string, pass: string, verifier: string): Promise<{ ref: string; card_id: string } | null>;
     check(site: string, ref: string): Promise<{ card_id: string } | null>;
     end(site: string, ref: string): Promise<void>;
+    /** Queues a new member's sign-in email, with a link to confirm the address. False if none was queued. */
+    welcome(m: { card_id: string; code: string; name: string; email: string; pin?: string }): Promise<boolean>;
+    emailState(cardId: string): Promise<"confirmed" | "waiting" | "none">;
+    forget(cardId: string): Promise<void>;
   };
 }
 
@@ -375,6 +379,18 @@ function checkNewPin(v: unknown, code: string, field: string): string {
   return pin;
 }
 
+/** Eight random digits that pass the same checks as a PIN someone chooses. */
+function starterPin(code: string): string {
+  for (;;) {
+    const pin = [...crypto.getRandomValues(new Uint8Array(32))].filter((b) => b < 250).slice(0, 8).map((b) => b % 10).join("");
+    try {
+      return checkNewPin(pin, code, "pin");
+    } catch {
+      /* too easy to guess: draw again */
+    }
+  }
+}
+
 async function changeMyPin(env: Env, key: string, s: Who, input: Record<string, unknown>): Promise<Response> {
   if (s.role !== "member") throw new HttpError(400, "Change the master PIN from the master view.");
   const card = await sessionCard(env, s);
@@ -403,6 +419,7 @@ async function resetPin(env: Env, input: Record<string, unknown>): Promise<Respo
     env.DB.prepare("DELETE FROM pins WHERE card_id = ?").bind(id),
     env.DB.prepare("DELETE FROM pin_fails WHERE card_id = ?").bind(id),
   ]);
+  await forget(env, id);
   return json({ reset: code });
 }
 
@@ -477,6 +494,8 @@ async function createCard(env: Env, key: string, input: Record<string, unknown>)
   const fields = checkFields(input);
   const photo = checkPhoto(input.photo);
   const pin = checkNewPin(input.pin, fields.code, "pin");
+  const email = checkEmail(input.email);
+  if (!email) throw emailError("Enter your email address.");
 
   // Every refusal below keeps this try counted, so an address that keeps retrying is soon refused
   // by guardedTry alone, which writes nothing. Only a created card gives the try back.
@@ -513,7 +532,8 @@ async function createCard(env: Env, key: string, input: Record<string, unknown>)
   await fail.release();
   const card = (await getCard(env, fields.code))!;
   const token = await signToken({ role: "member", ...created }, env.SESSION_KEY);
-  return json({ role: "member", token, card }, 201);
+  const emailed = await welcome(env, { card_id: created.id, code: fields.code, name: fields.full_name, email });
+  return json({ role: "member", token, card, emailed }, 201);
 }
 
 /**
@@ -548,6 +568,25 @@ async function insertCard(env: Env, fields: CardFields, photo: string | null, st
   }
   const [card] = await env.DB.batch(statements);
   return card!.results.length > 0 ? { id, tag } : null;
+}
+
+/** Asks Home to email a new member. The card is made either way, so a failure is reported, not thrown. */
+async function welcome(env: Env, m: { card_id: string; code: string; name: string; email: string; pin?: string }): Promise<boolean> {
+  try {
+    return (await env.HOME?.welcome(m)) ?? false;
+  } catch (err) {
+    console.error("Couldn't queue a sign-in email", err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
+/** Erases what Home keeps about a card, and any email to it not sent yet. */
+async function forget(env: Env, id: string | null | undefined): Promise<void> {
+  try {
+    if (id) await env.HOME?.forget(id);
+  } catch (err) {
+    console.error("Couldn't erase a card's contact details", err instanceof Error ? err.message : err); // Home also does it later
+  }
 }
 
 function takenError(): HttpError {
@@ -608,6 +647,12 @@ async function reviewCard(env: Env, input: Record<string, unknown>): Promise<Res
   const decision = input.decision;
   if (!/^\d{13}$/.test(code) || (decision !== "approve" && decision !== "reject")) throw new HttpError(400, "Bad request.");
   const status: CardStatus = decision === "approve" ? "approved" : "rejected";
+  if (status === "approved" && input.anyway !== true) {
+    const { card_id } = (await env.DB.prepare("SELECT card_id FROM cards WHERE code = ?").bind(code).first<{ card_id: string | null }>()) ?? {};
+    // If Home can't say, the master decides.
+    const state = card_id ? await env.HOME?.emailState(card_id).catch(() => undefined) : undefined;
+    if (state === "waiting" || state === "none") throw new HttpError(409, "This member hasn't confirmed their email yet.", { unconfirmed: true });
+  }
   const res = await env.DB.prepare("UPDATE cards SET status = ?, updated = ? WHERE code = ? RETURNING code").bind(status, Date.now(), code).all();
   if (!res.results.length) throw new HttpError(404, "That card no longer exists.");
   return json({ card: await getCard(env, code) });
@@ -638,8 +683,15 @@ async function adminSave(env: Env, input: Record<string, unknown>): Promise<Resp
   const now = Date.now();
 
   if (original === null) {
-    if (!(await insertCard(env, fields, photo ?? null, "approved"))) throw takenError(); // the master's own cards need no approval
-    return json({ card: await getCard(env, fields.code) }, 201);
+    const email = checkEmail(input.email);
+    const pin = email ? starterPin(fields.code) : undefined;
+    const made = await insertCard(env, fields, photo ?? null, "approved", pin); // the master's own cards need no approval
+    if (!made) throw takenError();
+    if (!email) return json({ card: await getCard(env, fields.code) }, 201);
+    const emailed = await welcome(env, { card_id: made.id, code: fields.code, name: fields.full_name, email, pin });
+    // Nobody was told the starter PIN, so let the member choose one instead.
+    if (!emailed) await env.DB.prepare("DELETE FROM pins WHERE card_id = ? AND tag = ?").bind(made.id, made.tag).run();
+    return json({ card: await getCard(env, fields.code), emailed }, 201);
   }
 
   if (!(await getCard(env, original))) throw new HttpError(404, "That card no longer exists.");
@@ -695,10 +747,11 @@ async function adminDelete(env: Env, input: Record<string, unknown>): Promise<Re
   const [, , res] = await env.DB.batch([
     env.DB.prepare(`DELETE FROM pins WHERE ${theirs}`).bind(code),
     env.DB.prepare(`DELETE FROM pin_fails WHERE ${theirs}`).bind(code),
-    env.DB.prepare("DELETE FROM cards WHERE code = ? RETURNING code").bind(code),
+    env.DB.prepare("DELETE FROM cards WHERE code = ? RETURNING card_id").bind(code),
     env.DB.prepare("DELETE FROM photos WHERE code = ?").bind(code),
   ]);
   if (!res!.results.length) throw new HttpError(404, "That card no longer exists.");
+  await forget(env, (res!.results[0] as { card_id: string | null }).card_id);
   return json({ deleted: code });
 }
 
@@ -789,6 +842,15 @@ function checkFields(input: Record<string, unknown>): CardFields {
   const res = validateFields(input, utcToday());
   if (!res.ok) throw new HttpError(400, "Please fix the highlighted fields.", { fields: res.errors });
   return res.fields;
+}
+
+const emailError = (msg: string) => new HttpError(400, "Please fix the highlighted fields.", { fields: { email: msg } });
+
+/** The address, or "" when none is given. */
+function checkEmail(v: unknown): string {
+  const email = typeof v === "string" ? v.trim() : "";
+  if (email && !isEmail(email)) throw emailError("Enter an email address like name@example.com.");
+  return email;
 }
 
 const B64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
