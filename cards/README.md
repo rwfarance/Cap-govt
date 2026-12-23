@@ -7,7 +7,7 @@ A card designer for Cap Government member cards. One Cloudflare Worker serves th
 | Who | How they get in | What they can do |
 |---|---|---|
 | Anyone | "Design a card" | Make a card: photo, full name, rank, date of birth, registration date, optional renewal date, 13-digit member number, PIN. Saving signs them in to that card. The card **waits for the master's approval**. |
-| A member | Their 13-digit member number and their own PIN | See their own card (view only), and whether it is waiting, approved or rejected; change their PIN. |
+| A member | Their 13-digit member number and their own PIN | See their own card, and whether it is waiting, approved or rejected; add or change their photo; change their PIN. |
 | The master | The master member number, then the PIN | See every card, search and filter by rank and status, **approve or reject** new cards, edit, delete, reset a member's PIN, change the master PIN, and **download PDFs**. |
 
 Only the master can download PDFs, and only of approved cards. Until a card is approved, its preview is stamped "NOT APPROVED YET" (or "NOT APPROVED" once rejected), so a screenshot can't pass for a valid card. Cards the master makes are approved at once.
@@ -38,7 +38,7 @@ Only the master can download PDFs, and only of approved cards. Until a card is a
 | `web/` | The page: `app.ts` (views), `canvas.ts` (preview), `photo.ts` (crop), `api.ts`, `index.html`, `style.css` |
 | `scripts/build-web.mjs` | Bundles `web/` into `src/generated/assets.ts` (git-ignored), so the Worker is a single file |
 | `scripts/pin-hash.mjs` | Prints the SQL that stores a PIN hash; reads the PIN from standard input |
-| `migrations/` | D1 schema (`0001`); photos in their own table, name search key and daily totals (`0002`); card status for approval (`0003`); permanent card ids and members' PINs (`0004`) |
+| `migrations/` | D1 schema (`0001`); photos in their own table, name search key and daily totals (`0002`); card status for approval (`0003`); permanent card ids and members' PINs (`0004`); photo links (`0007`) |
 | `test/` | Unit and API tests (Vitest in the Workers runtime) |
 | `e2e/` | Browser test (Playwright) and PDF checker (size, barcode, EURion) |
 
@@ -62,6 +62,10 @@ A member number alone opens nothing: the PIN (at least 8 characters) is needed t
 Every sign-in and every card a visitor tries to make counts as a try until it succeeds; a card refused by a limit stays counted. Once an address has 10 tries in 15 minutes it is refused before anything is written, so one address can't use up the Free plan's daily D1 quota by retrying. (Many addresses together still could: the Free plan offers no other per-visitor limit on a workers.dev site.)
 
 Public cards together are limited to 300 a day and 40 MB of photos a day (a photo is at most 250 KB), and they stop altogether once the database reaches 400 MB, so sign-ins and the master's edits keep working on the Free plan's 500 MB. Photos are kept in their own table, so listing and searching cards never reads them.
+
+## Photo reminders
+
+A daily Claude scheduled task (4 PM Arizona time) emails each approved member whose card has no photo, from the Cap Government Gmail. Nothing on Cloudflare sends these. For each email it makes a random token, adds its SHA-256 to `photo_links` with the card's `card_id`, the PIN's `epoch` and an expiry 7 days ahead, and sends `https://cards.capgov.workers.dev/#photo=<token>`. The link signs the member in to their card, on the photo upload, as often as they like until it expires or the master resets the PIN. The addresses are in the sender's instructions, not in this repository.
 
 ## Run it locally
 
