@@ -19,6 +19,12 @@ Everyone signs in here once, with their CAP code and their PIN or password. A ca
 
 The master login is carried only to the Bureau of Information, where `check` returns `{master, until}` and no card.
 
+**Admin cards.** A card in the table `admins` (`migrations/0005`) also opens what the master login opens, on Home, the Bureau of Information and CAP Cards. It needs the card's number and its PIN, as always. `check` then says `admin: true`, only to the Bureau. The row names the PIN's epoch, so a PIN reset ends it. Add one by hand, only after the owner has chosen a PIN and somebody has confirmed that it was them:
+
+```sql
+INSERT OR REPLACE INTO admins (card_id, epoch, added) VALUES ('<card_id>', '<pins.epoch of that card>', unixepoch() * 1000);
+```
+
 `check` also says whether the card is approved. Give powers to approved cards only.
 
 `pin_epoch` changes when the master resets a PIN, but not when the member changes it. Whoever has the member number chooses the PIN after a reset, so a site that gives a card special powers must tie them to `pin_epoch` as well (Government Records does).

@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { INFORMATION, MASTER, MASTER_PIN, RECORDS, start } from "./setup.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
-const { mf, makeCard, cards, information, records } = await start();
+const { mf, makeCard, cards, information, records, home } = await start();
 const browser = await chromium.launch();
 const errors = [];
 async function open() {
@@ -148,6 +148,17 @@ try {
   await boss.getByRole("button", { name: "Make public: Quiet plan" }).waitFor();
   await seen(0);
   ok("the admin makes a document public and private on the Documents page");
+
+  await home.prepare("INSERT INTO admins (card_id, epoch, added) VALUES (?, ?, 0)").bind(ada.card_id, ada.epoch).run();
+  await a.goto("https://home.capgov.workers.dev/");
+  await a.getByRole("heading", { name: "Manage the list" }).waitFor();
+  await a.getByText("ben member", { exact: false }).first().waitFor();
+  if (process.env.SHOTS) await a.screenshot({ path: `${process.env.SHOTS}/home-admin-card.png`, fullPage: true });
+  await a.goto(`${INFORMATION}/#cards`);
+  await a.getByText("2 of 2 cards").waitFor();
+  await a.goto(`${INFORMATION}/#mail`);
+  await a.getByRole("heading", { name: "Write to a member" }).waitFor();
+  ok("a member whose card is an admin gets the admin tools and keeps their own mail");
   assert.deepEqual(errors, []);
 } catch (err) {
   failed = true;

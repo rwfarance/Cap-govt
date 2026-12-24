@@ -4,10 +4,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { after, before, test } from "node:test";
 import { HOME, INFORMATION, MASTER, MASTER_PIN, start } from "./setup.mjs";
 
-let mf, makeCard, cards, db, records;
+let mf, makeCard, cards, db, records, homeDb;
 const who = {};
 before(async () => {
-  ({ mf, makeCard, cards, records, information: db } = await start());
+  ({ mf, makeCard, cards, records, home: homeDb, information: db } = await start());
   await signIn("boss", "4000000000001", "1980-01-01");
   await signIn("adult", "4000000000002", "1990-01-01");
   await signIn("teen", "4000000000003", "2012-05-05");
@@ -265,4 +265,43 @@ test("other sites can't post, and signing out of Home signs out here", async () 
   assert.equal((await call("teen", "POST", "/api/chats", { to: who.adult.id }, { Origin: HOME })).status, 403);
   await homePost("/api/logout", {}, who.teen.home);
   assert.equal((await get("teen", "/api/me")).data.me, null);
+});
+
+test("a member's card can be made an admin: what the master login opens, plus their own mail, until the PIN is reset", async () => {
+  const homeGet = (path) => mf.dispatchFetch(HOME + path, { headers: { Cookie: who.adult.home } });
+  const grant = (epoch) => homeDb.prepare("INSERT OR REPLACE INTO admins (card_id, epoch, added) VALUES (?, ?, 0)").bind(who.adult.id, epoch).run();
+  const shut = async () => {
+    assert.equal((await get("adult", "/api/cards")).status, 403);
+    assert.equal((await homeGet("/api/admin/accounts")).status, 403);
+    assert.equal((await get("adult", "/api/me")).data.me.admin, false);
+    assert.notEqual((await get("adult", "/cards/api/me")).data.role, "master");
+  };
+  await shut();
+  await grant("another-epoch"); // given under an earlier PIN
+  await shut();
+  await grant(who.adult.epoch);
+  await cards.prepare("UPDATE cards SET status = 'pending' WHERE card_id = ?").bind(who.adult.id).run();
+  await shut();
+  await cards.prepare("UPDATE cards SET status = 'approved' WHERE card_id = ?").bind(who.adult.id).run();
+
+  const me = (await get("adult", "/api/me")).data.me;
+  assert.deepEqual([me.admin, me.card, me.desks.length], [true, true, 3]);
+  assert.equal((await get("adult", "/api/cards")).status, 200);
+  assert.equal((await homeGet("/api/admin/accounts")).status, 200);
+  assert.equal((await (await homeGet("/api/me")).json()).admin, true);
+  assert.equal((await get("adult", "/cards/api/me")).data.role, "master");
+  assert.equal((await get("adult", "/api/chats")).status, 200);
+  const doc = (await get("adult", "/api/records?q=")).data.records.find((r) => r.private);
+  assert.equal((await post("adult", `/api/records/${doc.id}`, { private: false, seen: doc.updated })).status, 200);
+  const kept = JSON.parse(await records.prepare("SELECT data FROM records WHERE col = 'docs' AND id = ?").bind(doc.id).first("data"));
+  assert.equal(kept.log.at(-1).by, "Test adult");
+  // The rule about members under 18 stays as it is for an adult.
+  assert.ok(!(await get("adult", "/api/people?q=test")).data.people.some((p) => p.name === "Test teen2"));
+  assert.equal((await post("adult", "/api/chats", { to: who.teen2.id })).status === 201, false);
+  // Nobody else gained anything.
+  for (const name of ["boss", "teen", "waiting"]) assert.equal((await get(name, "/api/cards")).status, 403);
+
+  await cards.prepare("UPDATE pins SET epoch = 'after-a-reset' WHERE card_id = ?").bind(who.adult.id).run();
+  await shut();
+  await cards.prepare("UPDATE pins SET epoch = ? WHERE card_id = ?").bind(who.adult.epoch, who.adult.id).run();
 });

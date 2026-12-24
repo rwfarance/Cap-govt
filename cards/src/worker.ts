@@ -39,7 +39,7 @@ export interface Env {
   MOVED_TO?: string;
   HOME?: {
     redeem(site: string, pass: string, verifier: string): Promise<{ ref: string; card_id: string } | null>;
-    check(site: string, ref: string): Promise<{ card_id: string; master?: undefined } | { master: true } | null>;
+    check(site: string, ref: string): Promise<{ card_id: string; master?: undefined; admin?: true } | { master: true } | null>;
     end(site: string, ref: string): Promise<void>;
     /** Emails a new member: a link and a code to sign in with, or with `pin` the starter PIN of a card the master made. */
     welcome(m: { card_id: string; code: string; name: string; email: string; pin?: string }): Promise<Emailed>;
@@ -529,7 +529,8 @@ async function session(request: Request, env: Env): Promise<Who> {
   if (s.role === "cap" || s.role === "bureau") {
     const who = await env.HOME?.check(SITE[s.role], s.ref);
     if (!who) throw new HttpError(401, "Your CAP sign-in has ended. Please sign in again.");
-    if (who.master) return { role: "master", pinVer: await getPinVer(env) };
+    // A member whose card Home has made an admin gets the same card list.
+    if (who.master || who.admin) return { role: "master", pinVer: await getPinVer(env) };
     return { role: "member", id: who.card_id, tag: null };
   }
   if (s.role === "master" && s.pinVer !== (await getPinVer(env))) {

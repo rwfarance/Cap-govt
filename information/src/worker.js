@@ -142,7 +142,7 @@ async function route(request, env) {
     case "GET people":
       return people(env, cardholder(await identify(request, env)), url.searchParams.get("q") ?? "");
     case "GET records":
-      return json({ records: await findRecords(env, url.searchParams.get("q") ?? "", (await identify(request, env))?.master ? cookieOf(request) : null) });
+      return json({ records: await findRecords(env, url.searchParams.get("q") ?? "", (await identify(request, env))?.admin ? cookieOf(request) : null) });
     case "POST records/:id":
       master(await identify(request, env));
       return setPrivate(env, cookieOf(request), decodeURIComponent(id), await body(request));
@@ -187,11 +187,13 @@ async function identify(request, env) {
   const who = ref ? await env.HOME.check(SITE, ref) : null;
   if (!who) return null;
   // The master login, which Home carries only here. It has no card, so it can't write or read mail; it can do the rest.
-  if (who.master) return { master: true, card_id: null, epoch: null, name: "Founder's office", approved: true, desks: ALL_DESKS };
+  if (who.master) return { master: true, admin: true, card_id: null, epoch: null, name: "Founder's office", approved: true, desks: ALL_DESKS };
   const approved = who.status === "approved" && !!who.pin_epoch;
   // Powers come from this table alone. A card's rank gives none: anyone can choose any rank.
   const row = approved ? await env.DB.prepare("SELECT desks FROM staff WHERE card_id = ? AND epoch = ?").bind(who.card_id, who.pin_epoch).first() : null;
-  return { card_id: who.card_id, epoch: who.pin_epoch, name: who.full_name, approved, desks: row ? row.desks.split(",").filter(Boolean) : [] };
+  const given = row ? row.desks.split(",").filter(Boolean) : [];
+  // A member whose card Home has made an admin: every desk, and mail of their own. Being an admin doesn't lift the rule about under-18s.
+  return { card_id: who.card_id, epoch: who.pin_epoch, name: who.full_name, approved, admin: !!who.admin && approved, desks: who.admin && approved ? ALL_DESKS : given, writesToAll: given.includes("mail") };
 }
 
 function member(who) {
@@ -207,7 +209,7 @@ function cardholder(who) {
 }
 
 function master(who) {
-  if (!who?.master) throw new HttpError(403, "Only the admin sign-in can open the cards.");
+  if (!who?.admin) throw new HttpError(403, "Only the admin sign-in can open the cards.");
   return who;
 }
 
@@ -218,7 +220,7 @@ function official(who, desk) {
 
 async function me(env, who) {
   if (!who) return { me: null };
-  const out = { name: who.name, approved: who.approved, admin: !!who.master, desks: who.desks, newMail: 0, newIssues: 0, reports: 0 };
+  const out = { name: who.name, approved: who.approved, admin: !!who.admin, card: !who.master, desks: who.desks, newMail: 0, newIssues: 0, reports: 0 };
   if (who.approved) {
     const [mail, issues, reports] = await env.DB.batch([
       env.DB.prepare("SELECT COALESCE(SUM(unread), 0) AS n FROM parties WHERE card_id = ? AND epoch = ?").bind(who.card_id, who.epoch),
@@ -379,7 +381,7 @@ const like = (q) => `%${q.replace(/[\\%_]/g, "\\$&")}%`;
 /** Many members are under 18. An adult can't find one or write to one first, but can answer. Officials of the
  *  Department of Mail can write to anyone. */
 async function mayWriteToAll(env, who) {
-  if (who.desks.includes("mail")) return true;
+  if (who.writesToAll) return true;
   const me = await env.CARDS_DB.prepare("SELECT dob FROM cards WHERE card_id = ?").bind(who.card_id).first();
   return !!me && me.dob > adultBorn();
 }

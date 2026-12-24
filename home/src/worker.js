@@ -111,7 +111,10 @@ export class Sso extends WorkerEntrypoint {
     // The master login has no card. Sites that take it get only {master, until}.
     if (s?.role === "master") return SITES[site]?.master && s.pin_ver === (await masterPinVer(this.env)) ? { master: true, until: s.until } : null;
     const card = s && (await sessionCard(this.env, s));
-    return card ? { card_id: s.card_id, code: card.code, full_name: card.full_name, rank: card.rank, status: card.status, pin_epoch: card.pin_epoch, until: s.until } : null;
+    if (!card) return null;
+    // `admin`: this member's card also opens what the master login opens. Said only to the sites that take that login.
+    const admin = !!SITES[site]?.master && (await isAdmin(this.env, s.card_id, card));
+    return { card_id: s.card_id, code: card.code, full_name: card.full_name, rank: card.rank, status: card.status, pin_epoch: card.pin_epoch, until: s.until, ...(admin ? { admin } : {}) };
   }
 
   /** Cards calls this for a new card: saves the email as the member's contact and emails them. A card made on the
@@ -365,7 +368,12 @@ async function session(request, env) {
   }
   const card = await sessionCard(env, s);
   if (!card) throw new HttpError(401, "Your sign-in has ended. Please sign in again.");
-  return { ...s, card: toCard(card), pin_epoch: card.pin_epoch };
+  return { ...s, card: toCard(card), pin_epoch: card.pin_epoch, admin: await isAdmin(env, s.card_id, card) };
+}
+
+/** Whether a member's card also opens what the master login opens (table admins). Never by rank: anyone can choose any rank. */
+async function isAdmin(env, card_id, { status, pin_epoch }) {
+  return status === "approved" && !!pin_epoch && !!(await env.DB.prepare("SELECT 1 FROM admins WHERE card_id = ? AND epoch = ?").bind(card_id, pin_epoch).first());
 }
 
 async function member(request, env) {
@@ -375,7 +383,8 @@ async function member(request, env) {
 }
 
 async function master(request, env) {
-  if ((await session(request, env)).role !== "master") throw new HttpError(403, "Only the master login can do that.");
+  const s = await session(request, env);
+  if (s.role !== "master" && !s.admin) throw new HttpError(403, "Only the master login can do that.");
 }
 
 async function masterPinVer(env) {
@@ -404,7 +413,7 @@ async function me(request, env) {
   const now = Date.now();
   if (s.role === "member") {
     const { email, confirmed } = await readContact(env, s);
-    return json({ role: "member", card: s.card, links, now, unconfirmed: email && !confirmed ? email : "" });
+    return json({ role: "member", card: s.card, links, now, unconfirmed: email && !confirmed ? email : "", ...(s.admin ? { admin: true } : {}) });
   }
   const n = await env.CARDS_DB.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(created > ?), 0) AS recent FROM cards").bind(now - NEW_MS).first();
   return json({ role: "master", links, now, stats: { total: n.total, recent: n.recent } });

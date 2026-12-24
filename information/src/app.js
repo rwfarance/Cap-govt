@@ -447,11 +447,11 @@ async function mailPage(current, load) {
   const head = pageHead(DEPT.mail, "Private messages between members. You only need a name.");
   const blocked = gate("You can write to other members");
   if (blocked) return [el("div", { class: "wrap page" }, head, blocked)];
-  if (me.admin && !current?.report) {
+  if (!me.card && !current?.report) {
     const { reports } = await api("GET", "/api/reports");
     return [el("div", { class: "wrap page" }, head, el("p", { class: "note" }, "The admin sign-in has no card, so it can't send or read mail. Sign in with your own card for that. Conversations that members report are listed here."), reportList(reports))];
   }
-  if (me.admin) return [el("div", { class: "wrap page" }, head, await load())];
+  if (!me.card) return [el("div", { class: "wrap page" }, head, await load())];
   if (current?.report) current = current.report;
   const main = await load?.();
   const [{ chats }, reports] = await Promise.all([api("GET", "/api/chats"), can("mail") ? api("GET", "/api/reports") : null]);

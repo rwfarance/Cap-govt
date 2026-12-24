@@ -42,7 +42,7 @@
     const chat = what === "chats" && chats.find((c) => c.id === key);
     switch (`${method} ${what}${key ? "/:id" : ""}${act ? `/${act}` : ""}`) {
       case "GET me":
-        return { me: role === "visitor" ? null : { name: names[role], approved: true, admin: role === "admin", desks: role !== "member" ? ["news", "distribution", "mail"] : [], newMail: role === "admin" ? 0 : chats.reduce((n, c) => n + c.unread, 0), newIssues: 0, reports: role !== "member" ? reports.length : 0 } };
+        return { me: role === "visitor" ? null : { name: names[role], approved: true, admin: role === "admin", card: role !== "admin", desks: role !== "member" ? ["news", "distribution", "mail"] : [], newMail: role === "admin" ? 0 : chats.reduce((n, c) => n + c.unread, 0), newIssues: 0, reports: role !== "member" ? reports.length : 0 } };
       case "POST logout":
         return setRole("visitor", false);
       case "GET posts":

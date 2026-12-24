@@ -893,7 +893,8 @@ async function setVisibility(env, by, id, priv, seen) {
 // For the Bureau of Information only (a service binding, not reachable from the web): its admin sign-in sees every
 // record there, and can make one public or private. Home is asked each time whose sign-in the `ref` is.
 export class Bureau extends WorkerEntrypoint {
-  async admin(ref) { return !!(await this.env.HOME.check('information', ref))?.master; }
+  // Who changes it, for the history: the master login, or a member whose card Home has made an admin. Null for anyone else.
+  async admin(ref) { const who = await this.env.HOME.check('information', ref); return who?.master ? 'Admin sign-in (Bureau of Information)' : who?.admin ? who.full_name : null; }
   async docs(ref) {
     if (!await this.admin(ref)) return null;
     await schema(this.env);
@@ -901,9 +902,10 @@ export class Bureau extends WorkerEntrypoint {
     return rs.map(({ id, data }) => { const d = JSON.parse(data); return { id, name: d.name, title: d.title, num: d.num, kind: d.kind, date: d.date, status: d.status, private: !!d.private, fixed: id.startsWith('reg-') || d.status === 'template', updated: d.updated ?? 0 }; });
   }
   async setPrivate(ref, id, priv, seen) {
-    if (!await this.admin(ref)) return { status: 403, error: 'Sign in again as the admin.' };
+    const by = await this.admin(ref);
+    if (!by) return { status: 403, error: 'Sign in again as the admin.' };
     await schema(this.env);
-    const r = await setVisibility(this.env, 'Admin sign-in (Bureau of Information)', String(id), priv, seen);
+    const r = await setVisibility(this.env, by, String(id), priv, seen);
     return { status: r.status, error: (await r.json()).error };
   }
 }
