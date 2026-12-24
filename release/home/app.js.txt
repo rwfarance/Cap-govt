@@ -1,0 +1,1807 @@
+// ../cards/src/shared/dates.ts
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function daysInMonth(y, m) {
+  return [31, isLeap(y) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
+}
+function isLeap(y) {
+  return y % 4 === 0 && y % 100 !== 0 || y % 400 === 0;
+}
+function parseYmd(s) {
+  if (typeof s !== "string") return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo)) return null;
+  return { y, m: mo, d };
+}
+function addMonths(v, months) {
+  const total = v.y * 12 + (v.m - 1) + months;
+  const y = Math.floor(total / 12);
+  const m = total % 12 + 1;
+  return { y, m, d: Math.min(v.d, daysInMonth(y, m)) };
+}
+function formatYmd(v) {
+  return `${MONTHS[v.m - 1]} ${v.d}, ${v.y}`;
+}
+function ageOn(dob, today) {
+  let age = today.y - dob.y;
+  if (today.m < dob.m || today.m === dob.m && today.d < dob.d) age -= 1;
+  return age;
+}
+var TERM_MONTHS = 6;
+function expiresOn(registered, renewed) {
+  return addMonths(renewed ?? registered, TERM_MONTHS);
+}
+
+// ../cards/src/shared/metrics.ts
+var WIDTHS = {
+  H: [
+    278,
+    278,
+    355,
+    556,
+    556,
+    889,
+    667,
+    191,
+    333,
+    333,
+    389,
+    584,
+    278,
+    333,
+    278,
+    278,
+    556,
+    556,
+    556,
+    556,
+    556,
+    556,
+    556,
+    556,
+    556,
+    556,
+    278,
+    278,
+    584,
+    584,
+    584,
+    556,
+    1015,
+    667,
+    667,
+    722,
+    722,
+    667,
+    611,
+    778,
+    722,
+    278,
+    500,
+    667,
+    556,
+    833,
+    722,
+    778,
+    667,
+    778,
+    722,
+    667,
+    611,
+    722,
+    667,
+    944,
+    667,
+    667,
+    611,
+    278,
+    278,
+    278,
+    469,
+    556,
+    333,
+    556,
+    556,
+    500,
+    556,
+    556,
+    278,
+    556,
+    556,
+    222,
+    222,
+    500,
+    222,
+    833,
+    556,
+    556,
+    556,
+    556,
+    333,
+    500,
+    278,
+    556,
+    500,
+    722,
+    500,
+    500,
+    500,
+    334,
+    260,
+    334,
+    584,
+    761,
+    556,
+    0,
+    222,
+    556,
+    333,
+    1e3,
+    556,
+    556,
+    333,
+    1e3,
+    667,
+    333,
+    1e3,
+    0,
+    611,
+    0,
+    0,
+    222,
+    222,
+    333,
+    333,
+    350,
+    556,
+    1e3,
+    333,
+    1e3,
+    500,
+    333,
+    944,
+    0,
+    500,
+    667,
+    278,
+    333,
+    556,
+    556,
+    556,
+    556,
+    260,
+    556,
+    333,
+    737,
+    370,
+    556,
+    584,
+    333,
+    737,
+    333,
+    400,
+    584,
+    333,
+    333,
+    333,
+    556,
+    537,
+    278,
+    333,
+    333,
+    365,
+    556,
+    834,
+    834,
+    834,
+    611,
+    667,
+    667,
+    667,
+    667,
+    667,
+    667,
+    1e3,
+    722,
+    667,
+    667,
+    667,
+    667,
+    278,
+    278,
+    278,
+    278,
+    722,
+    722,
+    778,
+    778,
+    778,
+    778,
+    778,
+    584,
+    778,
+    722,
+    722,
+    722,
+    722,
+    667,
+    667,
+    611,
+    556,
+    556,
+    556,
+    556,
+    556,
+    556,
+    889,
+    500,
+    556,
+    556,
+    556,
+    556,
+    278,
+    278,
+    278,
+    278,
+    556,
+    556,
+    556,
+    556,
+    556,
+    556,
+    556,
+    584,
+    611,
+    556,
+    556,
+    556,
+    556,
+    500,
+    556,
+    500
+  ],
+  HB: [
+    278,
+    333,
+    474,
+    556,
+    556,
+    889,
+    722,
+    238,
+    333,
+    333,
+    389,
+    584,
+    278,
+    333,
+    278,
+    278,
+    556,
+    556,
+    556,
+    556,
+    556,
+    556,
+    556,
+    556,
+    556,
+    556,
+    333,
+    333,
+    584,
+    584,
+    584,
+    611,
+    975,
+    722,
+    722,
+    722,
+    722,
+    667,
+    611,
+    778,
+    722,
+    278,
+    556,
+    722,
+    611,
+    833,
+    722,
+    778,
+    667,
+    778,
+    722,
+    667,
+    611,
+    722,
+    667,
+    944,
+    667,
+    667,
+    611,
+    333,
+    278,
+    333,
+    584,
+    556,
+    333,
+    556,
+    611,
+    556,
+    611,
+    556,
+    333,
+    611,
+    611,
+    278,
+    278,
+    556,
+    278,
+    889,
+    611,
+    611,
+    611,
+    611,
+    389,
+    556,
+    333,
+    611,
+    556,
+    778,
+    556,
+    556,
+    500,
+    389,
+    280,
+    389,
+    584,
+    761,
+    556,
+    0,
+    278,
+    556,
+    500,
+    1e3,
+    556,
+    556,
+    333,
+    1e3,
+    667,
+    333,
+    1e3,
+    0,
+    611,
+    0,
+    0,
+    278,
+    278,
+    500,
+    500,
+    350,
+    556,
+    1e3,
+    333,
+    1e3,
+    556,
+    333,
+    944,
+    0,
+    500,
+    667,
+    278,
+    333,
+    556,
+    556,
+    556,
+    556,
+    280,
+    556,
+    333,
+    737,
+    370,
+    556,
+    584,
+    333,
+    737,
+    333,
+    400,
+    584,
+    333,
+    333,
+    333,
+    611,
+    556,
+    278,
+    333,
+    333,
+    365,
+    556,
+    834,
+    834,
+    834,
+    611,
+    722,
+    722,
+    722,
+    722,
+    722,
+    722,
+    1e3,
+    722,
+    667,
+    667,
+    667,
+    667,
+    278,
+    278,
+    278,
+    278,
+    722,
+    722,
+    778,
+    778,
+    778,
+    778,
+    778,
+    584,
+    778,
+    722,
+    722,
+    722,
+    722,
+    667,
+    667,
+    611,
+    556,
+    556,
+    556,
+    556,
+    556,
+    556,
+    889,
+    556,
+    556,
+    556,
+    556,
+    556,
+    278,
+    278,
+    278,
+    278,
+    611,
+    611,
+    611,
+    611,
+    611,
+    611,
+    611,
+    584,
+    611,
+    611,
+    611,
+    611,
+    611,
+    556,
+    611,
+    556
+  ],
+  CB: [
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    761,
+    600,
+    0,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    0,
+    600,
+    0,
+    0,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    0,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600,
+    600
+  ]
+};
+var CP1252_HIGH = /* @__PURE__ */ new Map([
+  [8364, 128],
+  [8218, 130],
+  [402, 131],
+  [8222, 132],
+  [8230, 133],
+  [8224, 134],
+  [8225, 135],
+  [710, 136],
+  [8240, 137],
+  [352, 138],
+  [8249, 139],
+  [338, 140],
+  [381, 142],
+  [8216, 145],
+  [8217, 146],
+  [8220, 147],
+  [8221, 148],
+  [8226, 149],
+  [8211, 150],
+  [8212, 151],
+  [732, 152],
+  [8482, 153],
+  [353, 154],
+  [8250, 155],
+  [339, 156],
+  [382, 158],
+  [376, 159]
+]);
+function winAnsiByte(ch) {
+  const cp = ch.codePointAt(0);
+  if (cp === void 0 || ch.length !== (cp > 65535 ? 2 : 1)) return null;
+  if (cp >= 32 && cp <= 126) return cp;
+  if (cp >= 160 && cp <= 255) return cp;
+  return CP1252_HIGH.get(cp) ?? null;
+}
+function charWidth(font, ch) {
+  const b2 = winAnsiByte(ch) ?? 63;
+  return WIDTHS[font][b2 - 32] || WIDTHS[font][63 - 32];
+}
+function textWidth(font, size, text2, tc = 0) {
+  let w = 0;
+  for (const ch of text2) w += charWidth(font, ch) * size / 1e3 + tc;
+  return w;
+}
+
+// ../cards/src/shared/ranks.ts
+var RANKS = [
+  { key: "founder", tier: "I", title: "Founder", summary: "Establishes the registry and sets its founding charter.", dot: "#fbbf24" },
+  { key: "governor", tier: "II", title: "Governor", summary: "Directs the registry's affairs and its executive offices.", dot: "#059669" },
+  { key: "chancellor", tier: "III", title: "Chancellor", summary: "Oversees the chartered schools and academies.", dot: "#0284c7" },
+  { key: "magistrate", tier: "IV", title: "Magistrate", summary: "Settles disputes and interprets the charter.", dot: "#6366f1" },
+  { key: "bureau-director", tier: "V", title: "Bureau Director", summary: "Heads a bureaucracy and the clerks within it.", dot: "#0d9488" },
+  { key: "treasurer", tier: "VI", title: "Treasurer", summary: "Guards the cash reserve and levies assessments.", dot: "#ca8a04" },
+  { key: "registrar", tier: "VII", title: "Registrar", summary: "Keeps the ledger of records and memberships.", dot: "#f43f5e" },
+  { key: "archivist", tier: "VIII", title: "Archivist", summary: "Curates the vault's documents and sealed records.", dot: "#78716c" },
+  { key: "schoolmaster", tier: "IX", title: "Schoolmaster", summary: "Runs a chartered school on the registry's behalf.", dot: "#0891b2" },
+  { key: "chartered-member", tier: "X", title: "Chartered Member", summary: "Represents a recognized organization or guild.", dot: "#8b5cf6" },
+  { key: "citizen", tier: "XI", title: "Citizen", summary: "A full member of the registry in good standing.", dot: "#94a3b8" },
+  { key: "resident", tier: "XII", title: "Resident", summary: "Newly enrolled; standing pending charter review.", dot: "#d4d4d8" }
+];
+var RANK_KEYS = RANKS.map((r) => r.key);
+function rankOf(key) {
+  return RANKS.find((r) => r.key === key) ?? RANKS[RANKS.length - 1];
+}
+
+// ../cards/src/shared/card.ts
+var PHOTO_ASPECT = 46.0512 / 59.04;
+function cardFace(f, today) {
+  const dob = parseYmd(f.dob);
+  const registered = parseYmd(f.registered);
+  const renewed = parseYmd(f.renewed);
+  const age = dob ? ageOn(dob, today) : NaN;
+  return {
+    code: f.code,
+    name: f.full_name,
+    rank: rankOf(f.rank),
+    dob: dob ? formatYmd(dob) : "",
+    age: Number.isFinite(age) && age >= 0 ? `${age} ${age === 1 ? "year" : "years"}` : "",
+    issued: registered ? formatYmd(registered) : "",
+    expires: registered ? formatYmd(expiresOn(registered, renewed)) : ""
+  };
+}
+
+// ../cards/src/shared/code128.ts
+var PATTERNS = [
+  "212222",
+  "222122",
+  "222221",
+  "121223",
+  "121322",
+  "131222",
+  "122213",
+  "122312",
+  "132212",
+  "221213",
+  "221312",
+  "231212",
+  "112232",
+  "122132",
+  "122231",
+  "113222",
+  "123122",
+  "123221",
+  "223211",
+  "221132",
+  "221231",
+  "213212",
+  "223112",
+  "312131",
+  "311222",
+  "321122",
+  "321221",
+  "312212",
+  "322112",
+  "322211",
+  "212123",
+  "212321",
+  "232121",
+  "111323",
+  "131123",
+  "131321",
+  "112313",
+  "132113",
+  "132311",
+  "211313",
+  "231113",
+  "231311",
+  "112133",
+  "112331",
+  "132131",
+  "113123",
+  "113321",
+  "133121",
+  "313121",
+  "211331",
+  "231131",
+  "213113",
+  "213311",
+  "213131",
+  "311123",
+  "311321",
+  "331121",
+  "312113",
+  "312311",
+  "332111",
+  "314111",
+  "221411",
+  "431111",
+  "111224",
+  "111422",
+  "121124",
+  "121421",
+  "141122",
+  "141221",
+  "112214",
+  "112412",
+  "122114",
+  "122411",
+  "142112",
+  "142211",
+  "241211",
+  "221114",
+  "413111",
+  "241112",
+  "134111",
+  "111242",
+  "121142",
+  "121241",
+  "114212",
+  "124112",
+  "124211",
+  "411212",
+  "421112",
+  "421211",
+  "212141",
+  "214121",
+  "412121",
+  "111143",
+  "111341",
+  "131141",
+  "114113",
+  "114311",
+  "411113",
+  "411311",
+  "113141",
+  "114131",
+  "311141",
+  "411131",
+  "211412",
+  "211214",
+  "211232",
+  "2331112"
+];
+var START_C = 105;
+var CODE_B = 100;
+var STOP = 106;
+var QUIET_MODULES = 10;
+function encodeDigits(digits) {
+  if (!/^\d+$/.test(digits)) throw new Error("Code 128: digits only");
+  const values = [START_C];
+  let i = 0;
+  for (; i + 1 < digits.length; i += 2) values.push(Number(digits.slice(i, i + 2)));
+  if (i < digits.length) {
+    values.push(CODE_B);
+    values.push(digits.charCodeAt(i) - 32);
+  }
+  let sum = values[0];
+  for (let k = 1; k < values.length; k++) sum += values[k] * k;
+  values.push(sum % 103);
+  values.push(STOP);
+  const bars = [];
+  let x2 = 0;
+  for (const v of values) {
+    const p = PATTERNS[v];
+    for (let k = 0; k < p.length; k++) {
+      const w = p.charCodeAt(k) - 48;
+      if (k % 2 === 0) bars.push([x2, w]);
+      x2 += w;
+    }
+  }
+  return { values, bars, modules: x2 };
+}
+
+// ../cards/src/shared/eurion.ts
+var REFERENCE_PX = [
+  [192, 184.5],
+  // middle
+  [218, 58.5],
+  // top
+  [68.5, 137.5],
+  // left
+  [385.5, 227],
+  // right
+  [213.5, 395.5]
+  // bottom
+];
+var REF_OUTER_R = 26.7;
+var REF_INNER_R = 13.7;
+var EURION_COLOR = "#00ff00";
+var RING_OUTER_R = 2.25;
+var RING_INNER_R = RING_OUTER_R * REF_INNER_R / REF_OUTER_R;
+var RING_STROKE_R = (RING_OUTER_R + RING_INNER_R) / 2;
+var RING_LINE_WIDTH = RING_OUTER_R - RING_INNER_R;
+var SCALE = RING_OUTER_R / REF_OUTER_R;
+var CONSTELLATION = REFERENCE_PX.map(([x2, y]) => [
+  (x2 - REFERENCE_PX[0][0]) * SCALE,
+  -(y - REFERENCE_PX[0][1]) * SCALE
+]);
+var ANCHORS = [
+  [82, 65],
+  // left, under the access line beside the photo
+  [153, 65],
+  // centre, under the access line
+  [221, 83]
+  // right, past the end of the access line
+];
+function eurionRings() {
+  return ANCHORS.flatMap(([ax, ay]) => CONSTELLATION.map(([dx, dy]) => [ax + dx, ay + dy]));
+}
+
+// ../cards/src/shared/layout.ts
+var CARD_W = 243;
+var CARD_H = 153;
+var CARD_RADIUS = 9;
+var C = {
+  bg: "#2f4d42",
+  deco: "#3d5b4f",
+  muted: "#a9b8af",
+  line: "#5a7267",
+  pill: "#2a4439",
+  white: "#ffffff",
+  bar: "#111111",
+  placeholder: "#3a5a4e"
+};
+var LEFT = 12.24;
+var RIGHT = 230.76;
+var NAME_X = 68.3712;
+var NAME_SIZE = 11.5;
+var NAME_MIN_SIZE = 7;
+var BAR_BOX = { x: 137.988, y: 7.2, w: 92.772, h: 27.36, r: 2.16 };
+var BAR_Y = 10.08;
+var BAR_H = 21.6;
+function cardOps(face, opts) {
+  const ops = [];
+  ops.push({ t: "rect", x: 0, y: 0, w: CARD_W, h: CARD_H, fill: C.bg });
+  ops.push({ t: "circle", cx: 221.4, cy: 149.4, r: 44.64, stroke: C.deco, lw: 0.6 });
+  ops.push({ t: "circle", cx: 221.4, cy: 149.4, r: 28.8, stroke: C.deco, lw: 0.6 });
+  if (opts.eurion) {
+    for (const [cx, cy] of eurionRings()) {
+      ops.push({ t: "circle", cx, cy, r: RING_STROKE_R, stroke: EURION_COLOR, lw: RING_LINE_WIDTH });
+    }
+  }
+  ops.push(text(LEFT, 133.56, "CAP MEMBER CARD", "H", 6.2, 1.5, C.muted));
+  ops.push({
+    t: "path",
+    stroke: C.white,
+    lw: 0.8,
+    d: [
+      ["M", 226.08, 139.32],
+      ["L", 230.76, 137.376],
+      ["L", 230.76, 133.38],
+      ["C", 230.76, 130.68, 226.08, 128.52, 226.08, 128.52],
+      ["C", 226.08, 128.52, 221.4, 130.68, 221.4, 133.38],
+      ["L", 221.4, 137.376],
+      ["Z"]
+    ]
+  });
+  ops.push({ t: "path", stroke: C.white, lw: 0.8, d: [["M", 224.0208, 133.92], ["L", 225.612, 132.3], ["L", 228.3264, 135.54]] });
+  const photo = { x: 12.24, y: 63.72, w: 46.0512, h: 59.04, r: 4.32 };
+  if (opts.hasPhoto) {
+    ops.push({ t: "photo", ...photo });
+  } else {
+    ops.push({ t: "rrect", ...photo, fill: C.placeholder });
+    ops.push({ t: "circle", cx: 35.2656, cy: 99, r: 6.5, stroke: C.muted, lw: 0.8 });
+    ops.push({
+      t: "path",
+      stroke: C.muted,
+      lw: 0.8,
+      d: [["M", 23.5, 78], ["C", 23.5, 86.5, 28.5, 90, 35.2656, 90], ["C", 42, 90, 47, 86.5, 47, 78]]
+    });
+  }
+  ops.push({ t: "rrect", ...photo, stroke: C.line, lw: 0.8 });
+  const nameMax = RIGHT - NAME_X;
+  let size = NAME_SIZE;
+  let name = face.name;
+  const full = textWidth("HB", NAME_SIZE, name);
+  if (full > nameMax) {
+    size = Math.max(NAME_MIN_SIZE, Math.floor(NAME_SIZE * nameMax / full * 1e3) / 1e3);
+    const chars = [...name];
+    while (chars.length > 1 && textWidth("HB", size, name) > nameMax + 1e-6) {
+      chars.splice(chars[chars.length - 1] === "…" ? -2 : -1, 2, "…");
+      while (chars.length > 1 && chars[chars.length - 2] === " ") chars.splice(-2, 1);
+      name = chars.join("");
+    }
+  }
+  ops.push(text(NAME_X, 111.24, name, "HB", size, 0, C.white));
+  const pillText = `${face.rank.title.toUpperCase()}  ·  TIER ${face.rank.tier}`;
+  const pillW = 12.24 + textWidth("HB", 5.6, pillText, 1.1) + 6.48;
+  ops.push({ t: "rrect", x: NAME_X, y: 90.36, w: pillW, h: 12.24, r: 6.12, fill: C.pill, stroke: C.line, lw: 0.7 });
+  ops.push({ t: "circle", cx: NAME_X + 7.2, cy: 96.48, r: 2.016, fill: face.rank.dot });
+  ops.push(text(NAME_X + 12.24, 95.04, pillText, "HB", 5.6, 1.1, C.white));
+  ops.push(text(NAME_X, 80.28, "ACCESS CARD · PRESENT AT ANY CAP OFFICE", "H", 4.6, 0.8, C.muted));
+  ops.push({ t: "path", stroke: C.line, lw: 0.5, d: [["M", LEFT, 56.16], ["L", RIGHT, 56.16]] });
+  const colW = (RIGHT - LEFT) / 4;
+  const cols = [
+    ["DATE OF BIRTH", face.dob],
+    ["AGE", face.age],
+    ["ISSUED", face.issued],
+    ["EXPIRES", face.expires]
+  ];
+  cols.forEach(([label, value], i) => {
+    const x2 = LEFT + i * colW;
+    ops.push(text(x2, 46.8, label, "H", 4.6, 0.9, C.muted));
+    ops.push(text(x2, 37.44, value, "H", 7.2, 0, C.white));
+  });
+  ops.push(text(LEFT, 21.6, "UNIQUE MEMBER NUMBER", "H", 4.6, 0.9, C.muted));
+  ops.push(text(LEFT, 10.08, face.code, "CB", 9.5, 1.6, C.white));
+  ops.push({ t: "rrect", ...BAR_BOX, fill: C.white });
+  if (opts.eurion) {
+    for (const op of ops) if (op.t === "text") op.halo = C.bg;
+  }
+  if (/^\d+$/.test(face.code)) {
+    const bc = encodeDigits(face.code);
+    const module = BAR_BOX.w / (bc.modules + 2 * QUIET_MODULES);
+    const x0 = BAR_BOX.x + (BAR_BOX.w - bc.modules * module) / 2;
+    for (const [start, width] of bc.bars) {
+      ops.push({ t: "rect", x: x0 + start * module, y: BAR_Y, w: width * module, h: BAR_H, fill: C.bar });
+    }
+  }
+  return ops;
+}
+function text(x2, y, s, font, size, tc, fill) {
+  return { t: "text", x: x2, y, text: s, font, size, tc, fill };
+}
+var KAPPA = 0.5522847498;
+function rrectPath(x2, y, w, h, r) {
+  const k = r * (1 - KAPPA);
+  return [
+    ["M", x2 + r, y],
+    ["L", x2 + w - r, y],
+    ["C", x2 + w - k, y, x2 + w, y + k, x2 + w, y + r],
+    ["L", x2 + w, y + h - r],
+    ["C", x2 + w, y + h - k, x2 + w - k, y + h, x2 + w - r, y + h],
+    ["L", x2 + r, y + h],
+    ["C", x2 + k, y + h, x2, y + h - k, x2, y + h - r],
+    ["L", x2, y + r],
+    ["C", x2, y + k, x2 + k, y, x2 + r, y],
+    ["Z"]
+  ];
+}
+
+// ../cards/src/shared/pdf.ts
+var LETTER_W = 612;
+var LETTER_H = 792;
+var SINGLE_CARD_POS = { x: (LETTER_W - CARD_W) / 2, y: 531 };
+var SHEET = { cols: 2, rows: 4, gap: 18 };
+var SHEET_X0 = (LETTER_W - (SHEET.cols * CARD_W + (SHEET.cols - 1) * SHEET.gap)) / 2;
+var SHEET_TOP = LETTER_H - (LETTER_H - (SHEET.rows * CARD_H + (SHEET.rows - 1) * SHEET.gap)) / 2;
+var HALO_WIDTH = 1.1;
+var enc = new TextEncoder();
+
+// ../cards/web/canvas.ts
+var FAMILY = {
+  H: `400 SIZEpx Arimo, "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif`,
+  HB: `700 SIZEpx Arimo, "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif`,
+  CB: `700 SIZEpx Cousine, "Courier New", Courier, "Liberation Mono", monospace`
+};
+var fontsReady = null;
+function loadCardFonts() {
+  fontsReady ??= Promise.race([
+    Promise.all([
+      document.fonts.load("400 12px Arimo"),
+      document.fonts.load("700 12px Arimo"),
+      document.fonts.load("700 12px Cousine")
+    ]).then(() => void 0),
+    new Promise((r) => setTimeout(r, 3e3))
+  ]).catch(() => void 0);
+  return fontsReady;
+}
+function stampFor(status) {
+  return status === "pending" ? "NOT APPROVED YET" : status === "rejected" ? "NOT APPROVED" : void 0;
+}
+function drawCard(canvas, face, photo, eurion, stamp) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const s = canvas.width / CARD_W;
+  const Y2 = (y) => CARD_H - y;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(s, 0, 0, s, 0, 0);
+  ctx.save();
+  tracePath(ctx, rrectPath(0, 0, CARD_W, CARD_H, CARD_RADIUS), Y2);
+  ctx.clip();
+  for (const op of cardOps(face, { eurion, hasPhoto: !!photo })) {
+    switch (op.t) {
+      case "rect":
+        ctx.fillStyle = op.fill;
+        ctx.fillRect(op.x, Y2(op.y + op.h), op.w, op.h);
+        break;
+      case "rrect":
+        tracePath(ctx, rrectPath(op.x, op.y, op.w, op.h, op.r), Y2);
+        paint(ctx, op.fill, op.stroke, op.lw);
+        break;
+      case "circle":
+        ctx.beginPath();
+        ctx.arc(op.cx, Y2(op.cy), op.r, 0, Math.PI * 2);
+        paint(ctx, op.fill, op.stroke, op.lw);
+        break;
+      case "path":
+        tracePath(ctx, op.d, Y2);
+        paint(ctx, void 0, op.stroke, op.lw);
+        break;
+      case "text": {
+        ctx.font = FAMILY[op.font].replace("SIZE", String(op.size));
+        ctx.textBaseline = "alphabetic";
+        const chars = [];
+        let x2 = op.x;
+        for (const ch of op.text) {
+          chars.push([ch, x2]);
+          x2 += charWidth(op.font, ch) * op.size / 1e3 + op.tc;
+        }
+        if (op.halo) {
+          ctx.save();
+          ctx.strokeStyle = op.halo;
+          ctx.lineWidth = HALO_WIDTH;
+          ctx.lineJoin = "round";
+          for (const [ch, cx] of chars) ctx.strokeText(ch, cx, Y2(op.y));
+          ctx.restore();
+        }
+        ctx.fillStyle = op.fill;
+        for (const [ch, cx] of chars) ctx.fillText(ch, cx, Y2(op.y));
+        break;
+      }
+      case "photo": {
+        if (!photo) break;
+        const iw = "naturalWidth" in photo ? photo.naturalWidth : photo.width;
+        const ih = "naturalHeight" in photo ? photo.naturalHeight : photo.height;
+        if (!iw || !ih) break;
+        ctx.save();
+        tracePath(ctx, rrectPath(op.x, op.y, op.w, op.h, op.r), Y2);
+        ctx.clip();
+        const scale = Math.max(op.w / iw, op.h / ih);
+        const w = iw * scale;
+        const h = ih * scale;
+        ctx.drawImage(photo, op.x + (op.w - w) / 2, Y2(op.y + op.h) + (op.h - h) / 2, w, h);
+        ctx.restore();
+        break;
+      }
+    }
+  }
+  if (stamp) drawStamp(ctx, stamp);
+  ctx.restore();
+}
+function drawStamp(ctx, text2) {
+  ctx.save();
+  ctx.translate(CARD_W / 2, CARD_H / 2);
+  ctx.rotate(-0.32);
+  ctx.fillStyle = "rgba(164, 39, 28, 0.88)";
+  ctx.fillRect(-CARD_W, -13, CARD_W * 2, 26);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = FAMILY.HB.replace("SIZE", "13");
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text2, 0, 1);
+  ctx.restore();
+}
+function tracePath(ctx, d, Y2) {
+  ctx.beginPath();
+  for (const seg of d) {
+    if (seg[0] === "M") ctx.moveTo(seg[1], Y2(seg[2]));
+    else if (seg[0] === "L") ctx.lineTo(seg[1], Y2(seg[2]));
+    else if (seg[0] === "C") ctx.bezierCurveTo(seg[1], Y2(seg[2]), seg[3], Y2(seg[4]), seg[5], Y2(seg[6]));
+    else ctx.closePath();
+  }
+}
+function paint(ctx, fill, stroke, lw) {
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lw ?? 1;
+    ctx.lineJoin = "miter";
+    ctx.lineCap = "butt";
+    ctx.stroke();
+  }
+}
+function fitCanvas(canvas, maxRatio = 3) {
+  const cssW = canvas.clientWidth || CARD_W * 2;
+  const ratio = Math.min(window.devicePixelRatio || 1, maxRatio);
+  const w = Math.round(cssW * ratio);
+  const h = Math.round(w * CARD_H / CARD_W);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+}
+
+// src/app.js
+var N = "https://cards.capgov.workers.dev/";
+var A = [{ key: "founder", tier: "I", title: "Founder", dot: "#fbbf24" }, { key: "governor", tier: "II", title: "Governor", dot: "#059669" }, { key: "chancellor", tier: "III", title: "Chancellor", dot: "#0284c7" }, { key: "magistrate", tier: "IV", title: "Magistrate", dot: "#6366f1" }, { key: "bureau-director", tier: "V", title: "Bureau Director", dot: "#0d9488" }, { key: "treasurer", tier: "VI", title: "Treasurer", dot: "#ca8a04" }, { key: "registrar", tier: "VII", title: "Registrar", dot: "#f43f5e" }, { key: "archivist", tier: "VIII", title: "Archivist", dot: "#78716c" }, { key: "schoolmaster", tier: "IX", title: "Schoolmaster", dot: "#0891b2" }, { key: "chartered-member", tier: "X", title: "Chartered Member", dot: "#8b5cf6" }, { key: "citizen", tier: "XI", title: "Citizen", dot: "#94a3b8" }, { key: "resident", tier: "XII", title: "Resident", dot: "#d4d4d8" }];
+var K = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var q = ["#1d4593", "#1d7446", "#8a3ffc", "#b3261e", "#0e7490", "#9a5b00", "#5b4ec2", "#2f6f4f"];
+var x = document.getElementById("app");
+var M = document.getElementById("signout");
+var B = document.getElementById("who");
+function e(t, s = {}, ...n) {
+  const a = document.createElement(t);
+  for (const [r, i] of Object.entries(s)) i == null || i === false || (r === "class" ? a.className = i : r === "style" ? a.style.cssText = i : r.startsWith("on") ? a.addEventListener(r.slice(2), i) : a.setAttribute(r, i === true ? "" : i));
+  for (const r of n.flat()) r == null || r === false || a.append(r instanceof Node ? r : document.createTextNode(String(r)));
+  return a;
+}
+async function I(t, { method: s = "GET", body: n } = {}) {
+  let a;
+  try {
+    a = await fetch(t, { method: s, credentials: "same-origin", headers: n ? { "Content-Type": "application/json" } : {}, body: n ? JSON.stringify(n) : void 0 });
+  } catch {
+    throw Object.assign(new Error("Couldn't reach the server. Check your connection and try again."), { status: 0, fields: {} });
+  }
+  let r = {};
+  try {
+    r = await a.json();
+  } catch {
+  }
+  if (!a.ok) {
+    const i = new Error(r.error || "Something went wrong. Please try again.");
+    throw i.status = a.status, i.fields = r.fields || {}, i;
+  }
+  return r;
+}
+async function T(t, s) {
+  try {
+    return await I(t, s);
+  } catch (n) {
+    throw n.status === 401 ? (P(n.message), Object.assign(new Error(n.message), { handled: true })) : n;
+  }
+}
+function b(t, s, n = "") {
+  t.textContent = s || "", t.className = `status${n ? ` ${n}` : ""}`;
+}
+async function E(t, s) {
+  if (!t.disabled) {
+    t.disabled = true;
+    try {
+      await s();
+    } finally {
+      t.disabled = false;
+    }
+  }
+}
+function F(t) {
+  return A.find((s) => s.key === t) ?? A[A.length - 1];
+}
+function O(t) {
+  const s = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t ?? "");
+  return s ? { y: +s[1], m: +s[2], d: +s[3] } : null;
+}
+function Z(t, s) {
+  return [31, t % 4 === 0 && t % 100 !== 0 || t % 400 === 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][s - 1];
+}
+function Q(t, s) {
+  const n = t.y * 12 + (t.m - 1) + s, a = Math.floor(n / 12), r = n % 12 + 1;
+  return { y: a, m: r, d: Math.min(t.d, Z(a, r)) };
+}
+function ee(t, s) {
+  return t.y - s.y || t.m - s.m || t.d - s.d;
+}
+function S(t) {
+  return t ? `${K[t.m - 1]} ${t.d}, ${t.y}` : "";
+}
+function Y() {
+  const t = /* @__PURE__ */ new Date();
+  return { y: t.getFullYear(), m: t.getMonth() + 1, d: t.getDate() };
+}
+function te(t) {
+  const s = Y();
+  let n = s.y - t.y;
+  return (s.m < t.m || s.m === t.m && s.d < t.d) && (n -= 1), n;
+}
+function U(t) {
+  return Date.UTC(t.y, t.m - 1, t.d);
+}
+function j(t) {
+  const s = O(t.dob), n = O(t.registered), a = O(t.renewed), r = n ? Q(a ?? n, 6) : null;
+  let i = { label: "Active", kind: "ok" };
+  if (r) {
+    const d = Y(), l = Math.round((U(r) - U(d)) / 864e5);
+    ee(d, r) > 0 ? i = { label: "Expired", kind: "bad" } : l <= 30 && (i = { label: l <= 0 ? "Expires today" : `Renew soon · ${l} ${l === 1 ? "day" : "days"} left`, kind: "warn" });
+  }
+  if (t.status === "pending") i = { label: "Waiting for approval", kind: "warn" };
+  if (t.status === "rejected") i = { label: "Not approved", kind: "bad" };
+  return { dob: s, issued: n, renewed: a, expires: r, status: i };
+}
+function H(t) {
+  return `${t.slice(0, 4)} ${t.slice(4, 8)} ${t.slice(8)}`;
+}
+function L(t) {
+  return `•••• •••• •${t.slice(9)}`;
+}
+function ne(t) {
+  return t.split(" ")[0] || t;
+}
+function z(t) {
+  const s = t.split(" ").filter(Boolean);
+  return ((s[0]?.[0] ?? "") + (s.length > 1 ? s[s.length - 1][0] : "")).toUpperCase() || "?";
+}
+function V() {
+  const t = (/* @__PURE__ */ new Date()).getHours();
+  return t < 12 ? "Good morning" : t < 18 ? "Good afternoon" : "Good evening";
+}
+function R(t, s) {
+  return typeof t == "number" && s - t < 12096e5;
+}
+function J() {
+  return e("span", { class: "badge-new" }, "New");
+}
+function se(t) {
+  let s = 0;
+  for (const n of t) s = s * 31 + n.codePointAt(0) >>> 0;
+  return q[s % q.length];
+}
+function ae(t) {
+  try {
+    return new URL(t).host;
+  } catch {
+    return t;
+  }
+}
+function re(t) {
+  return (t.replace(/[^A-Za-z0-9 ]/g, " ").split(" ").filter((n) => n && !/^(the|of|and|cap)$/i.test(n))[0]?.[0] ?? t[0] ?? "?").toUpperCase();
+}
+function _(t) {
+  M.hidden = !t, B.hidden = !t, B.textContent = t ? t.role === "master" ? "Master sign-in" : t.card.full_name : "";
+}
+M.addEventListener("click", () => E(M, async () => {
+  try {
+    await I("/api/logout", { method: "POST" });
+  } catch {
+  }
+  P("You're signed out.", "ok");
+}));
+async function G() {
+  if (confirming) return confirmPage();
+  if (verifying) return verifyPage();
+  x.replaceChildren(e("p", { class: "loading", role: "status" }, "Loading…"));
+  try {
+    const t = await I("/api/me");
+    if (going && (t.role === "member" || t.role === "master" && going.site === "information")) return await carryOn();
+    if (going && t.role === "master") going = null;
+    t.role === "master" ? ce(t) : t.role === "member" ? ie(t) : P(t.message ?? "");
+  } catch (t) {
+    t.status === 401 ? P(t.message) : x.replaceChildren(e("div", { class: "panel" }, e("h1", {}, "Something went wrong"), e("p", { class: "lede" }, t.message), e("p", {}, e("button", { class: "btn primary", type: "button", onclick: G }, "Try again"))));
+  }
+}
+var SITE_NAMES = { cards: "CAP Cards", records: "Government Records", information: "Bureau of Information" };
+var going = null;
+var confirming = null;
+var verifying = null;
+function readRequest() {
+  const q2 = new URLSearchParams(location.hash.slice(1));
+  if (SITE_NAMES[q2.get("to")] && /^[0-9a-f]{64}$/.test(q2.get("c") ?? "")) going = { site: q2.get("to"), challenge: q2.get("c") };
+  if (q2.has("confirm")) confirming = q2.get("confirm");
+  if (q2.has("verify")) verifying = q2.get("verify");
+  if (q2.has("to") || q2.has("confirm") || q2.has("verify")) history.replaceState(null, "", "/");
+}
+async function verifyPage() {
+  const token = verifying;
+  verifying = null, going = null;
+  x.replaceChildren(e("p", { class: "loading", role: "status" }, "Signing you in…"));
+  try {
+    await I("/api/verify", { method: "POST", body: { token } });
+  } catch (err) {
+    return P(err.message);
+  }
+  await G(), x.focus();
+}
+function confirmPage() {
+  const token = confirming;
+  confirming = null, document.title = "Confirm your email · Cap Government";
+  const status = e("p", { class: "status", role: "status", "aria-live": "polite" });
+  const on = () => {
+    history.replaceState(null, "", "/"), G();
+  };
+  const go = e("button", { class: "btn primary", type: "button" }, "Confirm my email"), next = e("button", { class: "btn", type: "button", hidden: true, onclick: on }, "Continue to Home");
+  go.addEventListener("click", () => E(go, async () => {
+    b(status, "Confirming…");
+    try {
+      await I("/api/confirm-email", { method: "POST", body: { token } });
+      go.hidden = true, next.hidden = false, b(status, "Your email is confirmed. Thank you.", "ok"), next.focus();
+    } catch (err) {
+      b(status, err.message, "error"), next.hidden = false;
+    }
+  }));
+  x.replaceChildren(e("section", { class: "panel info", "aria-labelledby": "confirm-h" }, e("h1", { id: "confirm-h" }, "Confirm your email"), e("p", { class: "lede" }, "Press the button to confirm that this email address is yours."), e("div", { class: "actions" }, go, next), status));
+}
+function confirmNote(email) {
+  const status = e("p", { class: "status", role: "status", "aria-live": "polite" }), send = e("button", { class: "btn small", type: "button" }, "Email me a new link");
+  send.addEventListener("click", () => E(send, async () => {
+    b(status, "Sending…");
+    try {
+      const r = await T("/api/me/confirm", { method: "POST", body: {} });
+      b(status, r.confirmed ? "Your email is already confirmed." : `Sent to ${email}. Check your inbox and your spam folder.`, "ok");
+    } catch (err) {
+      err.handled || b(status, err.message, "error");
+    }
+  }));
+  return e("section", { class: "panel confirm-note", "aria-labelledby": "confirm-note-h" }, e("h2", { id: "confirm-note-h" }, "Confirm your email"), e("p", {}, `Open the link we emailed to ${email}. Wrong address? Change it on the `, e("a", { href: "#information" }, "Information tab"), "."), e("div", { class: "actions" }, send), status);
+}
+async function carryOn() {
+  const { site, challenge } = going;
+  going = null;
+  x.replaceChildren(e("p", { class: "loading", role: "status" }, `Taking you to ${SITE_NAMES[site]}…`));
+  const { url } = await I("/api/pass", { method: "POST", body: { site, challenge } });
+  location.replace(url);
+}
+function openCard(card, photoUrl) {
+  const canvas = e("canvas", { class: "card-canvas", role: "img", "aria-label": `Card of ${card.full_name}, ${F(card.rank).title}, code ${card.code}` });
+  const note = e("p", { class: "status", role: "status" });
+  const box = e("dialog", { class: "card-dialog", "aria-labelledby": "card-dialog-h" }, e("h2", { id: "card-dialog-h" }, `${card.full_name}'s card`), canvas, note, e("button", { class: "btn", type: "button", onclick: () => box.close() }, "Close"));
+  let img = null;
+  const draw = () => {
+    if (!box.isConnected) return;
+    fitCanvas(canvas);
+    drawCard(canvas, cardFace(card, Y()), img, false, stampFor(card.status));
+  };
+  const resize = new ResizeObserver(draw);
+  box.addEventListener("click", (ev) => ev.target === box && box.close());
+  box.addEventListener("close", () => {
+    resize.disconnect(), box.remove();
+  });
+  x.append(box);
+  box.showModal();
+  resize.observe(canvas);
+  loadCardFonts().then(draw);
+  if (!photoUrl) return;
+  const loading = new Image();
+  loading.src = photoUrl;
+  loading.decode().then(() => {
+    img = loading, draw();
+  }, () => b(note, "Couldn't load the photo. Close this and try again.", "error"));
+}
+function photoButton(card, photoUrl, cls, label) {
+  return e("button", { class: `photo-open ${cls}`, type: "button", "aria-label": label, title: label, onclick: () => openCard(card, photoUrl) }, photoUrl ? e("img", { src: photoUrl, alt: "", loading: "lazy" }) : z(card.full_name));
+}
+function P(t = "", s = "error") {
+  _(null), document.title = "Cap Government · Home";
+  const field = (label, input, hint) => {
+    const err = e("p", { id: `${input.id}-err`, class: "err", hidden: true });
+    input.setAttribute("aria-describedby", [hint && `${input.id}-hint`, `${input.id}-err`].filter(Boolean).join(" "));
+    input.addEventListener("input", () => {
+      input.removeAttribute("aria-invalid"), err.hidden = true;
+    });
+    return { input, err, el: e("div", { class: "field" }, e("label", { for: input.id }, label), input, hint ? e("p", { id: `${input.id}-hint`, class: "hint" }, hint) : null, err) };
+  };
+  const secret = (id, autocomplete) => e("input", { id, type: "password", autocomplete, maxlength: "128" });
+  const code = e("input", { id: "code", class: "code", type: "text", inputmode: "numeric", autocomplete: "username", spellcheck: "false", maxlength: "20", "aria-describedby": "code-hint code-err", required: true });
+  const count = e("span", {}, "0 of 13 digits"), codeErr = e("p", { id: "code-err", class: "err", hidden: true });
+  const pin = field("PIN or password", secret("pin", "current-password"), "Forgot it? Ask the Founder's office to reset it.");
+  const newPin = field("Choose a PIN or password", secret("new-pin", "new-password"), "At least 8 characters. You'll use it with your code on every CAP site.");
+  const again = field("Enter it again", secret("new-pin-again", "new-password"));
+  const mail = field("6-digit code from your email", e("input", { id: "email-code", class: "code", type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "12" }), "We emailed it when you made your card, with a link that also signs you in.");
+  const other = () => e("p", { class: "hint" }, e("button", { class: "linkish", type: "button", onclick: () => {
+    step("code"), code.focus();
+  } }, "Use a different code"));
+  const resend = e("button", { class: "linkish", type: "button", onclick: () => E(resend, async () => {
+    b(o, "Sending…");
+    try {
+      const r = await I("/api/login", { method: "POST", body: { ...secretOf(), sendCode: true } });
+      if (!r.needCode) return await G();
+      b(o, "Sent. Check your inbox and your spam folder.", "ok"), mail.input.focus();
+    } catch (c) {
+      b(o, c.message, "error");
+    }
+  }) }, "Email me a new code");
+  let secretUsed = {};
+  const secretOf = () => ({ code: code.value.replace(/\D/g, ""), ...secretUsed });
+  const mailStep = e("div", { hidden: true }, mail.el, e("p", { class: "hint" }, resend), other());
+  const pinStep = e("div", { hidden: true }, pin.el, other()), newStep = e("div", { class: "signin-new", hidden: true }, newPin.el, again.el, other());
+  const o = e("p", { class: "status", role: "status", "aria-live": "polite" }), go = e("button", { class: "btn primary", type: "submit" }, "Continue");
+  let at = "code";
+  function step(to) {
+    at = to, pinStep.hidden = to !== "pin", newStep.hidden = to !== "new", mailStep.hidden = to !== "mail", code.readOnly = to !== "code";
+    if (to !== "mail") secretUsed = {};
+    for (const f2 of [pin, newPin, again, mail]) f2.input.value = "", f2.input.removeAttribute("aria-invalid"), f2.err.hidden = true;
+    go.textContent = to === "code" ? "Continue" : "Sign in", b(o, to === "new" ? "Your card has no PIN or password yet. Choose one to sign in." : to === "mail" ? "Confirm your email to finish signing in." : "");
+  }
+  function bad(input, err, msg) {
+    input.setAttribute("aria-invalid", "true"), err.textContent = msg, err.hidden = false, input.focus();
+  }
+  code.addEventListener("input", () => {
+    const m = code.value.replace(/\D/g, "").slice(0, 13);
+    m !== code.value && (code.value = m), count.textContent = `${m.length} of 13 digits`, code.removeAttribute("aria-invalid"), codeErr.hidden = true;
+  });
+  const f = e("form", { class: "panel signin", novalidate: true, "aria-labelledby": "signin-h" }, e("div", {}, e("h2", { id: "signin-h" }, "Sign in"), e("p", { class: "sub" }, going ? `Sign in to continue to ${SITE_NAMES[going.site]}.` : "Use the 13-digit code on your CAP card and your PIN or password.")), e("div", { class: "field" }, e("label", { for: "code" }, "13-digit code"), code, e("p", { id: "code-hint", class: "hint" }, "It's printed under the barcode on your card. ", count), codeErr), pinStep, newStep, mailStep, o, go, e("div", { class: "newhere" }, e("p", {}, "New to the Cap Government?"), e("p", {}, e("a", { href: N }, "Get your member card →")), e("p", { class: "hint" }, "Your new code works here once you confirm your email.")));
+  f.addEventListener("submit", (ev) => {
+    ev.preventDefault(), E(go, async () => {
+      const k = code.value.replace(/\D/g, "");
+      if (k.length !== 13) return bad(code, codeErr, "Enter all 13 digits of your code.");
+      if (at === "pin" && !pin.input.value) return bad(pin.input, pin.err, "Enter your PIN or password.");
+      if (at === "new" && newPin.input.value.length < 8) return bad(newPin.input, newPin.err, "Use at least 8 characters.");
+      if (at === "new" && newPin.input.value !== again.input.value) return bad(again.input, again.err, "The two don't match.");
+      if (at === "mail" && mail.input.value.replace(/\D/g, "").length !== 6) return bad(mail.input, mail.err, "Enter the 6 digits.");
+      b(o, "Checking…");
+      try {
+        const r = await I("/api/login", { method: "POST", body: at === "mail" ? { ...secretOf(), emailCode: mail.input.value } : at === "pin" ? { code: k, pin: pin.input.value } : at === "new" ? { code: k, newPin: newPin.input.value } : { code: k } });
+        if (r.needPin) return step("pin"), pin.input.focus();
+        if (r.needNewPin) return step("new"), newPin.input.focus();
+        if (r.needCode) {
+          const used = { pin: at === "new" ? newPin.input.value : pin.input.value };
+          return step("mail"), secretUsed = used, mail.input.focus();
+        }
+        b(o, "Signed in.", "ok"), await G(), x.focus();
+      } catch (c) {
+        if (c.status === 409) return step("pin"), b(o, c.message, "error"), pin.input.focus();
+        b(o, c.message, "error");
+        if (c.fields?.pin) bad(pin.input, pin.err, c.fields.pin);
+        else if (c.fields?.emailCode) bad(mail.input, mail.err, c.fields.emailCode);
+        else if (c.fields?.newPin) bad(newPin.input, newPin.err, c.fields.newPin);
+        else if (c.fields?.code) bad(code, codeErr, c.fields.code);
+      }
+    });
+  }), x.replaceChildren(e("section", { class: "hero" }, e("div", { class: "hero-copy" }, e("p", { class: "eyebrow" }, "Official portal"), e("h1", {}, "Every part of the Cap Government, in one place."), e("p", { class: "lede" }, "Sign in once with your CAP card's 13-digit code and your PIN or password to see your account and reach the government sites."), e("ul", { class: "ticks" }, e("li", {}, "Your member card, rank and renewal date"), e("li", {}, "A link to every CAP site, with new ones marked"), e("li", {}, "Every CAP code works, including brand-new ones"))), f)), t && b(o, t, s), code.focus({ preventScroll: true });
+}
+function passwordPanel(card) {
+  const field = (id, label, autocomplete, hint) => {
+    const input = e("input", { id, type: "password", autocomplete, maxlength: "128", "aria-describedby": hint ? `${id}-hint ${id}-err` : `${id}-err` }), err = e("p", { id: `${id}-err`, class: "err", hidden: true });
+    input.addEventListener("input", () => {
+      input.removeAttribute("aria-invalid"), err.hidden = true;
+    });
+    const bad = (msg) => {
+      input.setAttribute("aria-invalid", "true"), err.textContent = msg, err.hidden = false, input.focus();
+    };
+    return { input, bad, el: e("div", { class: "field" }, e("label", { for: id }, label), input, hint ? e("p", { id: `${id}-hint`, class: "hint" }, hint) : null, err) };
+  };
+  const current = field("pw-current", "Current PIN or password", "current-password");
+  const next = field("pw-next", "New password", "new-password", "At least 8 characters. Three or four random words work well.");
+  const again = field("pw-again", "New password again", "new-password");
+  const save = e("button", { class: "btn primary", type: "submit" }, "Save password"), status = e("p", { class: "status", role: "status", "aria-live": "polite" });
+  const user = e("input", { type: "text", autocomplete: "username", value: card.code, hidden: true, readonly: true, "aria-label": "13-digit code" });
+  const form = e("form", { novalidate: true }, user, current.el, next.el, again.el, save, status);
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault(), E(save, async () => {
+      if (!current.input.value) return current.bad("Enter your current PIN or password.");
+      if (next.input.value.length < 8) return next.bad("Use at least 8 characters.");
+      if (next.input.value !== again.input.value) return again.bad("The two don't match.");
+      b(status, "Saving…");
+      try {
+        await I("/api/password", { method: "POST", body: { current: current.input.value, next: next.input.value } });
+        form.reset(), b(status, "Saved. Use it from now on to sign in to every CAP site. Your old PIN or password no longer works, and other devices are signed out.", "ok");
+      } catch (c) {
+        if (c.status === 401 && !c.fields?.current) return P(c.message);
+        b(status, c.message, "error");
+        if (c.fields?.current) current.bad(c.fields.current);
+        else if (c.fields?.next) next.bad(c.fields.next);
+      }
+    });
+  });
+  return e("details", { class: "panel password" }, e("summary", {}, "Set a password"), e("p", { class: "hint" }, "Use a password instead of your PIN. It replaces the PIN on every CAP site."), form);
+}
+function ie(t) {
+  _(t);
+  const s = t.card, n = F(s.rank), a = j(s);
+  document.title = `${s.full_name} · Cap Government`;
+  const r = photoButton(s, s.has_photo ? `/api/me/photo?v=${s.updated}` : null, "idcard-photo", "Open your card"), i = e("div", { class: "idcard" }, e("div", { class: "idcard-top", "aria-hidden": "true" }, e("span", {}, "★ Cap Government"), e("span", {}, "Member card")), e("div", { class: "idcard-body" }, r, e("div", { "aria-hidden": "true" }, e("div", { class: "idcard-name" }, s.full_name), e("div", { class: "idcard-rank" }, e("span", { class: "dot", style: `background:${n.dot}` }), `${n.title} · Tier ${n.tier}`))), e("div", { class: "idcard-num", "aria-hidden": "true" }, e("div", {}, e("small", {}, "Member code"), L(s.code)), e("div", {}, e("small", {}, "Expires"), a.expires ? S(a.expires) : "—"))), d = e("span", { class: "mono" }, L(s.code)), l = e("button", { class: "linkish", type: "button", "aria-pressed": "false" }, "Show");
+  l.addEventListener("click", () => {
+    const o = l.getAttribute("aria-pressed") === "true";
+    d.textContent = o ? L(s.code) : H(s.code), l.textContent = o ? "Show" : "Hide", l.setAttribute("aria-pressed", String(!o));
+  });
+  const p = e("dl", { class: "facts" }, e("dt", {}, "Name"), e("dd", {}, s.full_name), e("dt", {}, "Rank"), e("dd", {}, `${n.title} (Tier ${n.tier})`), e("dt", {}, "13-digit code"), e("dd", {}, d, l), e("dt", {}, "Date of birth"), e("dd", {}, a.dob ? `${S(a.dob)} · ${te(a.dob)} years` : "—"), e("dt", {}, "Issued"), e("dd", {}, a.issued ? S(a.issued) : "—"), a.renewed ? [e("dt", {}, "Renewed"), e("dd", {}, S(a.renewed))] : null, e("dt", {}, "Expires"), e("dd", {}, a.expires ? S(a.expires) : "—"), e("dt", {}, "Status"), e("dd", {}, e("span", { class: `pill ${a.status.kind}` }, a.status.label)));
+  x.replaceChildren(e("section", { class: "greet" }, e("div", { class: "greet-copy" }, e("p", { class: "eyebrow" }, "Your CAP account"), e("h1", {}, `${V()}, ${ne(s.full_name)}.`), e("p", { class: "lede" }, "Your member card and every Cap Government site are below.")), e("span", { class: "chip" }, e("span", { class: "dot", style: `background:${n.dot}` }), `${n.title} · Tier ${n.tier}`)), e("div", { class: "layout" }, e("section", { class: "panel", "aria-labelledby": "acct-h" }, e("div", { class: "panel-head" }, e("h2", { id: "acct-h" }, "Your account")), i, p, e("a", { class: "btn", href: `${N}#cap` }, "Open your card in CAP Cards")), W(t, false)), passwordPanel(s));
+  t.unconfirmed && x.prepend(confirmNote(t.unconfirmed));
+  addTabs();
+}
+var showTab = () => {
+};
+function addTabs() {
+  const info = informationTab();
+  const views = { home: e("div", {}, [...x.childNodes]), information: info.el };
+  const links = { home: e("a", { href: "#home" }, "Home"), information: e("a", { href: "#information" }, "Information") };
+  x.replaceChildren(e("nav", { class: "tabs", "aria-label": "Your account" }, Object.values(links)), ...Object.values(views));
+  showTab = () => {
+    const at = location.hash === "#information" ? "information" : "home";
+    for (const k of Object.keys(views)) {
+      views[k].hidden = k !== at;
+      k === at ? links[k].setAttribute("aria-current", "page") : links[k].removeAttribute("aria-current");
+    }
+    if (at === "information") info.open();
+  };
+  showTab();
+}
+function informationTab() {
+  const status = e("p", { class: "status", role: "status", "aria-live": "polite" });
+  const save = e("button", { class: "btn primary", type: "submit" }, "Save");
+  const inputs = {
+    email: e("input", { id: "info-email", type: "email", autocomplete: "email", maxlength: "254" }),
+    phone: e("input", { id: "info-phone", type: "tel", autocomplete: "tel", maxlength: "30" }),
+    other: e("textarea", { id: "info-other", maxlength: "300" })
+  };
+  const labels = { email: "Email", phone: "Phone number", other: "Other ways to reach you" };
+  const errs = {};
+  const fields = Object.entries(inputs).map(([k, input]) => {
+    errs[k] = e("p", { id: `${input.id}-err`, class: "err", hidden: true });
+    input.setAttribute("aria-describedby", errs[k].id);
+    input.addEventListener("input", () => {
+      input.removeAttribute("aria-invalid"), errs[k].hidden = true, b(status, "");
+    });
+    return e("div", { class: "field" }, e("label", { for: input.id }, labels[k]), input, errs[k]);
+  });
+  const fill = (c) => {
+    for (const k of Object.keys(inputs)) inputs[k].value = c[k];
+  };
+  const form = e("form", { class: "info-form", novalidate: true, hidden: true }, fields, e("div", { class: "actions" }, save));
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault(), E(save, async () => {
+      b(status, "Saving…");
+      try {
+        const { contact, emailed } = await T("/api/me/contact", { method: "POST", body: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value])) });
+        fill(contact), b(status, emailed === "sent" ? `Saved. We sent ${contact.email} a link to confirm it.` : emailed ? "Saved, but we couldn't email you a link to confirm the address. Check it, or try again later." : contact.updated ? "Saved." : "Saved. You have no contact info on file.", "ok");
+      } catch (err) {
+        if (err.handled) return;
+        b(status, err.message, "error");
+        const wrong = Object.keys(inputs).filter((k) => err.fields?.[k]);
+        for (const k of wrong) inputs[k].setAttribute("aria-invalid", "true"), errs[k].textContent = err.fields[k], errs[k].hidden = false;
+        inputs[wrong[0]]?.focus();
+      }
+    });
+  });
+  const retry = e("button", { class: "btn", type: "button", hidden: true, onclick: () => open() }, "Try again");
+  let state = "new";
+  async function open() {
+    if (state !== "new") return;
+    state = "loading", retry.hidden = true, b(status, "Loading…");
+    try {
+      fill((await T("/api/me/contact")).contact);
+      state = "ready", form.hidden = false, b(status, "");
+    } catch (err) {
+      state = "new";
+      if (!err.handled) b(status, err.message, "error"), retry.hidden = false;
+    }
+  }
+  const el = e("section", { class: "panel info", "aria-labelledby": "info-h" }, e("h1", { id: "info-h" }, "Your information"), e("p", { class: "lede" }, "Put down how to contact you. Fill in only what you want to. To remove something, clear it and save."), e("p", { class: "info-note" }, "This isn't shown to other members, on other CAP sites or on the Founder's desk. When we email you, the Founder's office can see the address in its mailbox. If you're under 18, ask a parent or guardian first."), form, status, retry);
+  return { el, open };
+}
+function oe(t, s) {
+  return t.length ? e("ul", { class: "tiles" }, t.map((n) => e("li", {}, e("a", { class: "tile", href: /^(cards|cap-records|information)\.capgov\.workers\.dev$/.test(ae(n.url)) ? `https://${ae(n.url)}/#cap` : n.url }, e("span", { class: "tile-mark", style: `background:${se(n.name)}`, "aria-hidden": "true" }, re(n.name)), e("span", { class: "tile-name" }, n.name, R(n.created, s) ? J() : null, e("span", { class: "arrow", "aria-hidden": "true" }, "→")), n.blurb ? e("span", { class: "tile-blurb" }, n.blurb) : null, e("span", { class: "tile-host" }, ae(n.url)))))) : e("p", { class: "empty" }, "No sites are listed yet.");
+}
+function W(t, s) {
+  const n = e("section", { class: "panel", "aria-labelledby": "sites-h" }), a = () => {
+    const r = t.links.filter((d) => R(d.created, t.now)).length, i = e("div", { class: "panel-head" }, e("h2", { id: "sites-h" }, "Government sites"), e("p", {}, `${t.links.length} ${t.links.length === 1 ? "site" : "sites"}${r ? ` · ${r} new` : ""}`));
+    n.replaceChildren(...[i, oe(t.links, t.now), s && le(t, a)].filter(Boolean));
+  };
+  return a(), n;
+}
+function le(t, s) {
+  let n = null;
+  const a = e("div", { class: "manage" }), r = (d) => {
+    const l = e("p", { class: "status", role: "status", "aria-live": "polite" }), p = e("ol", { class: "manage-list", "aria-label": "Sites in display order" }, t.links.map((c, C2) => {
+      const h = e("button", { class: "btn small danger", type: "button" }, "Remove");
+      let w = 0;
+      return h.addEventListener("click", () => {
+        if (!h.classList.contains("armed")) {
+          h.classList.add("armed"), h.textContent = `Remove ${c.name}?`, clearTimeout(w), w = setTimeout(() => {
+            h.classList.remove("armed"), h.textContent = "Remove";
+          }, 4e3);
+          return;
+        }
+        E(h, () => i("/api/admin/links/delete", { id: c.id }, l, `${c.name} was removed.`));
+      }), e("li", {}, e("div", { class: "what" }, e("strong", {}, c.name), e("span", {}, c.url)), e("div", { class: "acts" }, e("button", { class: "btn small", type: "button", disabled: C2 === 0, "aria-label": `Move ${c.name} up`, "data-move": `${c.id}:-1`, onclick: (v) => E(v.currentTarget, () => i("/api/admin/links/move", { id: c.id, dir: -1 }, l, "", `[data-move="${c.id}:-1"]`)) }, "↑"), e("button", { class: "btn small", type: "button", disabled: C2 === t.links.length - 1, "aria-label": `Move ${c.name} down`, "data-move": `${c.id}:1`, onclick: (v) => E(v.currentTarget, () => i("/api/admin/links/move", { id: c.id, dir: 1 }, l, "", `[data-move="${c.id}:1"]`)) }, "↓"), e("button", { class: "btn small", type: "button", onclick: () => {
+        n = c.id, r("#link-name");
+      } }, "Edit"), h));
+    })), o = t.links.find((c) => c.id === n) ?? null, u = e("input", { id: "link-name", type: "text", maxlength: "60", value: o?.name ?? "", required: true }), g = e("input", { id: "link-url", type: "url", inputmode: "url", placeholder: "https://…", maxlength: "300", value: o?.url ?? "", required: true }), y = e("input", { id: "link-blurb", type: "text", maxlength: "160", value: o?.blurb ?? "" }), f = { name: e("p", { class: "err", hidden: true }), url: e("p", { class: "err", hidden: true }), blurb: e("p", { class: "err", hidden: true }) }, m = e("button", { class: "btn primary", type: "submit" }, o ? "Save changes" : "Add site"), k = e("p", { class: "status", role: "status", "aria-live": "polite" }), $ = e("form", { class: "link-form", novalidate: true }, e("h3", {}, o ? `Edit ${o.name}` : "Add a site"), e("div", { class: "field" }, e("label", { for: "link-name" }, "Name"), u, f.name), e("div", { class: "field" }, e("label", { for: "link-url" }, "Address"), g, f.url), e("div", { class: "field full" }, e("label", { for: "link-blurb" }, "What it's for (optional)"), y, f.blurb), e("div", { class: "actions" }, m, o ? e("button", { class: "btn", type: "button", onclick: () => {
+      n = null, r("#link-name");
+    } }, "Cancel") : null, k));
+    $.addEventListener("submit", (c) => {
+      c.preventDefault(), E(m, async () => {
+        for (const [h, w] of Object.entries(f)) w.hidden = true, { name: u, url: g, blurb: y }[h].removeAttribute("aria-invalid");
+        b(k, "Saving…");
+        const C2 = { name: u.value, url: g.value, blurb: y.value };
+        try {
+          const h = o ? await T("/api/admin/links/update", { method: "POST", body: { ...C2, id: o.id } }) : await T("/api/admin/links", { method: "POST", body: C2 });
+          t.links = h.links;
+          const w = o ? `${C2.name.trim()} was saved.` : `${C2.name.trim()} was added.`;
+          n = null, s();
+          const v = document.querySelector(".manage .link-form .status");
+          v && b(v, w, "ok"), document.getElementById("link-name")?.focus();
+        } catch (h) {
+          if (h.handled) return;
+          b(k, h.message, "error");
+          let w = null;
+          for (const [v, X] of Object.entries(h.fields ?? {})) {
+            if (!f[v]) continue;
+            f[v].textContent = X, f[v].hidden = false;
+            const D = { name: u, url: g, blurb: y }[v];
+            D.setAttribute("aria-invalid", "true"), w ??= D;
+          }
+          w?.focus();
+        }
+      });
+    }), a.replaceChildren(...[e("div", { class: "panel-head" }, e("h3", {}, "Manage the list"), e("p", {}, "Add each new CAP site here so every member can find it. New sites are marked for two weeks.")), t.links.length && p, l, $].filter(Boolean)), d && a.querySelector(d)?.focus();
+  };
+  async function i(d, l, p, o, u) {
+    try {
+      const g = await T(d, { method: "POST", body: l });
+      t.links = g.links, s();
+      const y = document.querySelector(".manage > .status");
+      if (y && o && b(y, o, "ok"), u) {
+        const f = document.querySelector(u);
+        (f && !f.disabled ? f : document.getElementById("link-name"))?.focus();
+      }
+    } catch (g) {
+      g.handled || b(p, g.message, "error");
+    }
+  }
+  return r(), a;
+}
+function ce(t) {
+  _(t), document.title = "Founder's desk · Cap Government", x.replaceChildren(e("section", { class: "greet" }, e("div", { class: "greet-copy" }, e("p", { class: "eyebrow" }, "Founder's desk"), e("h1", {}, `${V()}.`), e("p", { class: "lede" }, "You're signed in with the master code. Keep the site list current and see every member's account.")), e("div", { class: "stats" }, e("div", { class: "stat" }, e("b", {}, String(t.stats.total)), e("span", {}, t.stats.total === 1 ? "account" : "accounts")), e("div", { class: "stat" }, e("b", {}, String(t.stats.recent)), e("span", {}, "new in 2 weeks")), e("div", { class: "stat" }, e("b", {}, String(t.links.length)), e("span", {}, t.links.length === 1 ? "site" : "sites")))), e("div", { class: "stack" }, W(t, true), de()));
+}
+function de() {
+  const t = e("input", { id: "acct-q", type: "search", placeholder: "Name or code", autocomplete: "off" }), s = e("select", { id: "acct-rank" }, e("option", { value: "" }, "All ranks"), A.map((p) => e("option", { value: p.key }, `${p.title} (${p.tier})`))), n = e("p", { class: "status", role: "status", "aria-live": "polite" }), a = e("div", {}), r = e("p", { class: "count-note" });
+  let i = 0, d = 0;
+  async function l() {
+    const p = ++d;
+    b(n, "Loading accounts…");
+    try {
+      const o = new URLSearchParams({ q: t.value.trim(), rank: s.value }), u = await T(`/api/admin/accounts?${o}`);
+      if (p !== d) return;
+      b(n, ""), a.replaceChildren(ue(u.cards, u.now)), r.textContent = u.matched === u.total ? `${u.total} ${u.total === 1 ? "account" : "accounts"}, newest first.` : `${u.matched} of ${u.total} accounts match${u.truncated ? ` (showing the first ${u.cards.length})` : ""}.`;
+    } catch (o) {
+      !o.handled && p === d && b(n, o.message, "error");
+    }
+  }
+  return t.addEventListener("input", () => {
+    clearTimeout(i), i = setTimeout(l, 250);
+  }), s.addEventListener("change", l), l(), e("section", { class: "panel", "aria-labelledby": "acct-h" }, e("div", { class: "panel-head" }, e("h2", { id: "acct-h" }, "Everybody's accounts"), e("p", {}, "Every CAP card, newest first. New cards appear here the moment they're made. ", e("a", { href: N }, "Edit cards in CAP Cards"))), e("div", { class: "filters" }, e("div", { class: "field" }, e("label", { for: "acct-q" }, "Search"), t), e("div", { class: "field narrow" }, e("label", { for: "acct-rank" }, "Rank"), s)), n, a, r);
+}
+function ue(t, s) {
+  return t.length ? e("div", { class: "table-wrap" }, e("table", {}, e("caption", { class: "sr-only" }, "Member accounts"), e("thead", {}, e("tr", {}, e("th", { scope: "col" }, "Member"), e("th", { scope: "col" }, "Rank"), e("th", { scope: "col" }, "Code"), e("th", { scope: "col" }, "Issued"), e("th", { scope: "col" }, "Expires"))), e("tbody", {}, t.map((n) => {
+    const a = F(n.rank), r = j(n);
+    return e("tr", {}, e("td", {}, e("div", { class: "who-cell" }, photoButton(n, n.has_photo ? `/api/admin/photo?code=${n.code}&v=${n.updated}` : null, "thumb", `Open ${n.full_name}'s card`), e("span", {}, e("strong", {}, n.full_name), R(n.created, s) ? [" ", J()] : null))), e("td", {}, e("span", { class: "chip", style: "padding:2px 10px;font-size:14px" }, e("span", { class: "dot", style: `background:${a.dot}` }), a.title)), e("td", { class: "mono" }, H(n.code)), e("td", {}, r.issued ? S(r.issued) : "—"), e("td", {}, r.expires ? S(r.expires) : "—", " ", e("span", { class: `pill ${r.status.kind}` }, /^(Waiting|Not)/.test(r.status.label) ? r.status.label : r.status.kind === "ok" ? "Active" : r.status.kind === "bad" ? "Expired" : "Renew soon")));
+  })))) : e("p", { class: "empty" }, "No accounts match.");
+}
+readRequest();
+window.addEventListener("hashchange", () => {
+  readRequest(), going || confirming || verifying ? G() : showTab();
+});
+G();
