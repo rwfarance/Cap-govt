@@ -4,8 +4,8 @@
   const day = (n) => new Date(now - 7 * HOUR + n * DAY).toISOString().slice(0, 10);
   let next = 1;
   const id = () => `s${next++}`;
-  const names = { visitor: null, member: "Sample Member", official: "Sample Official" };
-  let role = "official";
+  const names = { visitor: null, member: "Sample Member", official: "Sample Official", admin: "Founder's office" };
+  let role = "admin";
   const post = (desk, ago, title, body, pinned = false) => ({ id: id(), desk, title, body, pinned, by_name: names.official, created: now - ago * DAY, updated: null });
   let posts = [
     post("news", 0.1, "The Bureau of Information is open", "Official news from the Cap Government now has its own place. Anyone can read it here, and members can sign in with their CAP card for messages and newsletters.\n\nThe calendar lists the meetings, votes and deadlines that are coming up.", true),
@@ -20,7 +20,8 @@
     event(16, "deadline", "Last day to send in newsletter stories", "", "", "", true),
   ];
   const people = [["Avery Sample", "citizen"], ["Jordan Sample", "archivist"], ["Morgan Example", "registrar"], ["Riley Example", "resident"]].map(([name, rank]) => ({ id: id(), name, rank }));
-  const records = [["Sample record: Mail rules", "SAMPLE-001"], ["Sample record: Calendar rules", "SAMPLE-002"]].map(([name, num]) => ({ id: id(), name, num }));
+  const records = [["Cap Law: Law Section 1", "CG-LW-001", "Law", "2026-12-18"], ["Document Custody, Creation, and Integrity Charter", "CG-DC-001", "Charter", "2026-12-17"], ["North Yasin Korea", "CG-NYK-001", "Act of Recognition", "2026-12-15"], ["Biltmore University School of Trade and Economics", "CG-BU-FA-003", "Act of Recognition", "2026-10-06"], ["Founder Representation and Signing Authorization", "CG-FA-001", "Authorization", "2026-08-15"]].map(([name, num, kind, date]) => ({ id: num.toLowerCase(), name, num, kind, date }));
+  const cards = people.map((p, i) => ({ ...p, code: `00000000000${i + 10}`, dob: `${1980 + i * 8}-03-1${i}`, registered: "2026-12-01", renewed: null, status: i === 3 ? "pending" : "approved", photo: false, ready: i !== 3, desks: i === 2 ? ["news"] : [] }));
   const msg = (mine, name, ago, text, extra = {}) => ({ id: id(), mine, name, created: now - ago * HOUR, text, files: [], records: [], ...extra });
   const chats = [
     { id: id(), to: people[1].id, name: people[1].name, unread: 1, blocked: false, messages: [msg(true, "", 5, "Hi Jordan, do you have the mail rules?"), msg(false, people[1].name, 3, "Yes, here is the record.", { records: [records[0]] })] },
@@ -41,7 +42,7 @@
     const chat = what === "chats" && chats.find((c) => c.id === key);
     switch (`${method} ${what}${key ? "/:id" : ""}${act ? `/${act}` : ""}`) {
       case "GET me":
-        return { me: role === "visitor" ? null : { name: names[role], approved: true, desks: role === "official" ? ["news", "distribution", "mail"] : [], newMail: chats.reduce((n, c) => n + c.unread, 0), newIssues: 0, reports: role === "official" ? reports.length : 0 } };
+        return { me: role === "visitor" ? null : { name: names[role], approved: true, admin: role === "admin", desks: role !== "member" ? ["news", "distribution", "mail"] : [], newMail: role === "admin" ? 0 : chats.reduce((n, c) => n + c.unread, 0), newIssues: 0, reports: role !== "member" ? reports.length : 0 } };
       case "POST logout":
         return setRole("visitor", false);
       case "GET posts":
@@ -86,6 +87,15 @@
       case "POST chats/:id/report":
         need(v, { reason: "Say what's wrong." });
         return {};
+      case "POST api/:id/review": // /cards/api/admin/review
+        Object.assign(cards.find((c) => c.code === v.code), { status: v.decision === "approve" ? "approved" : "rejected", ready: v.decision === "approve" });
+        return {};
+      case "POST api/:id/delete":
+        return cards.splice(cards.findIndex((c) => c.code === v.code), 1);
+      case "GET cards":
+        return { cards: [...cards] };
+      case "POST cards/:id/desks":
+        return { desks: (cards.find((c) => c.id === key).desks = v.desks) };
       case "GET reports":
         return { reports };
       case "GET reports/:id": {
@@ -101,7 +111,7 @@
 
   const bar = document.createElement("div");
   bar.className = "wrap preview-bar";
-  bar.innerHTML = `<span>Preview with sample content. Nothing here is sent or kept.</span><label for="as">See it as</label><select id="as"><option value="official">an official</option><option value="member">a member</option><option value="visitor">a visitor</option></select>`;
+  bar.innerHTML = `<span>Preview with sample content. Nothing here is sent or kept.</span><label for="as">See it as</label><select id="as"><option value="admin">the admin</option><option value="official">an official</option><option value="member">a member</option><option value="visitor">a visitor</option></select>`;
   document.body.prepend(bar);
   const css = document.createElement("style");
   css.textContent = `.preview-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding-block:8px;font-size:14px}.preview-bar span{flex:1 1 260px;color:var(--mute)}.preview-bar select{width:auto;min-height:44px;padding-block:6px}`;

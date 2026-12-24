@@ -8,11 +8,13 @@
 //   POST /api/posts, /api/posts/:id, /api/posts/:id/delete   -> officials of that desk
 //   GET  /api/events?from=&to=, /api/events/:id.ics; POST /api/events, /api/events/:id, /api/events/:id/delete
 //   GET  /api/people?q=               -> members to write to, by name; never their contact details
-//   GET  /api/records?q=              -> public documents of Government Records, to share in a message
+//   GET  /api/records?q=              -> the public documents of Government Records (anyone)
 //   GET  /api/chats, /api/chats/:id   -> the member's conversations
 //   POST /api/chats {to}              -> opens the conversation with that member
 //   POST /api/chats/:id/send (form: body, record, file), /block, /report
 //   GET  /api/files/:id               -> a document from a conversation
+//   GET  /api/cards, /api/cards/:id/photo; POST /api/cards/:id/desks -> every card, for the master login only
+//        /cards/...                 -> CAP Cards itself, shown here with this site's sign-in
 //   GET  /api/reports, /api/reports/:id; POST /api/reports/:id/close -> officials of the Department of Mail
 
 import { seal, sealJson, unseal, unsealJson } from "./seal.js";
@@ -88,6 +90,7 @@ async function route(request, env) {
   const url = new URL(request.url);
   const { pathname: path } = url;
   const { method } = request;
+  if (path === "/cards" || path.startsWith("/cards/")) return cardsSite(request, env, url);
   if (!path.startsWith("/api/")) {
     if (method !== "GET" && method !== "HEAD") throw new HttpError(405, "Method not allowed.");
     switch (path) {
@@ -136,24 +139,31 @@ async function route(request, env) {
     case "POST events/:id/delete":
       return deleteEvent(env, await identify(request, env), id);
     case "GET people":
-      return people(env, member(await identify(request, env)), url.searchParams.get("q") ?? "");
+      return people(env, cardholder(await identify(request, env)), url.searchParams.get("q") ?? "");
     case "GET records":
-      member(await identify(request, env));
       return json({ records: await findRecords(env, url.searchParams.get("q") ?? "") });
     case "GET chats":
-      return listChats(env, member(await identify(request, env)));
+      return listChats(env, cardholder(await identify(request, env)));
     case "POST chats":
-      return startChat(env, member(await identify(request, env)), await body(request));
+      return startChat(env, cardholder(await identify(request, env)), await body(request));
     case "GET chats/:id":
-      return openChat(env, member(await identify(request, env)), id);
+      return openChat(env, cardholder(await identify(request, env)), id);
     case "POST chats/:id/send":
-      return send(env, member(await identify(request, env)), id, request);
+      return send(env, cardholder(await identify(request, env)), id, request);
     case "POST chats/:id/block":
-      return block(env, member(await identify(request, env)), id, await body(request));
+      return block(env, cardholder(await identify(request, env)), id, await body(request));
     case "POST chats/:id/report":
-      return report(env, member(await identify(request, env)), id, await body(request));
+      return report(env, cardholder(await identify(request, env)), id, await body(request));
     case "GET files/:id":
-      return download(env, member(await identify(request, env)), id);
+      return download(env, cardholder(await identify(request, env)), id);
+    case "GET cards":
+      return listCards(env, master(await identify(request, env)));
+    case "GET cards/:id/photo":
+      master(await identify(request, env));
+      return photo(env, id);
+    case "POST cards/:id/desks":
+      master(await identify(request, env));
+      return setDesks(env, id, await body(request));
     case "GET reports":
       return listReports(env, official(await identify(request, env), "mail"));
     case "GET reports/:id":
@@ -172,6 +182,8 @@ async function identify(request, env) {
   const ref = cookieOf(request);
   const who = ref ? await env.HOME.check(SITE, ref) : null;
   if (!who) return null;
+  // The master login, which Home carries only here. It has no card, so it can't write or read mail; it can do the rest.
+  if (who.master) return { master: true, card_id: null, epoch: null, name: "Founder's office", approved: true, desks: ALL_DESKS };
   const approved = who.status === "approved" && !!who.pin_epoch;
   // Powers come from this table alone. A card's rank gives none: anyone can choose any rank.
   const row = approved ? await env.DB.prepare("SELECT desks FROM staff WHERE card_id = ? AND epoch = ?").bind(who.card_id, who.pin_epoch).first() : null;
@@ -184,6 +196,17 @@ function member(who) {
   return who;
 }
 
+/** A member with a card of their own, which mail needs. */
+function cardholder(who) {
+  if (member(who).master) throw new HttpError(403, "The admin sign-in has no card. Sign in with your own card to use mail.");
+  return who;
+}
+
+function master(who) {
+  if (!who?.master) throw new HttpError(403, "Only the admin sign-in can open the cards.");
+  return who;
+}
+
 function official(who, desk) {
   if (!member(who).desks.includes(desk)) throw new HttpError(403, "Only an official of that department can do that.");
   return who;
@@ -191,7 +214,7 @@ function official(who, desk) {
 
 async function me(env, who) {
   if (!who) return { me: null };
-  const out = { name: who.name, approved: who.approved, desks: who.desks, newMail: 0, newIssues: 0, reports: 0 };
+  const out = { name: who.name, approved: who.approved, admin: !!who.master, desks: who.desks, newMail: 0, newIssues: 0, reports: 0 };
   if (who.approved) {
     const [mail, issues, reports] = await env.DB.batch([
       env.DB.prepare("SELECT COALESCE(SUM(unread), 0) AS n FROM parties WHERE card_id = ? AND epoch = ?").bind(who.card_id, who.epoch),
@@ -199,7 +222,7 @@ async function me(env, who) {
       env.DB.prepare(`SELECT COUNT(*) AS n FROM reports r WHERE closed IS NULL AND ${NOT_IN_IT}`).bind(who.card_id),
     ]);
     out.newMail = mail.results[0].n;
-    out.newIssues = issues.results[0].n;
+    if (!who.master) out.newIssues = issues.results[0].n;
     if (who.desks.includes("mail")) out.reports = reports.results[0].n;
   }
   return { me: out };
@@ -215,6 +238,7 @@ async function sso(env, input) {
 // ---------- news and newsletters ----------
 
 const DESKS = ["news", "distribution"];
+const ALL_DESKS = [...DESKS, "mail"];
 const deskOf = (v) => {
   if (!DESKS.includes(v)) throw new HttpError(400, "Unknown department.");
   return v;
@@ -230,7 +254,7 @@ async function listPosts(env, who, q) {
   const rows = (await find("pinned = 0 AND created < ? ORDER BY created DESC LIMIT ?", before ?? Number.MAX_SAFE_INTEGER, LIMITS.page + 1)).results;
   const pinned = before ? [] : (await find("pinned = 1 ORDER BY created DESC")).results;
   let seen = null;
-  if (desk === "distribution" && !before) {
+  if (desk === "distribution" && !before && !who.master) {
     seen = (await env.DB.prepare("SELECT at FROM seen WHERE card_id = ?").bind(who.card_id).first())?.at ?? 0;
     await env.DB.prepare("INSERT INTO seen (card_id, at) VALUES (?, ?) ON CONFLICT (card_id) DO UPDATE SET at = excluded.at").bind(who.card_id, Date.now()).run();
   }
@@ -247,7 +271,7 @@ async function addPost(env, who, input) {
   official(who, desk);
   const p = cleanPost(input);
   const row = await env.DB.prepare(`INSERT INTO posts (id, desk, title, body, pinned, by_name, by_card, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING ${POST_COLUMNS}`)
-    .bind(newId(), desk, p.title, p.body, p.pinned, who.name, who.card_id, Date.now())
+    .bind(newId(), desk, p.title, p.body, p.pinned, who.name, who.card_id ?? "master", Date.now())
     .first();
   return json({ post: { ...row, pinned: !!row.pinned } }, 201);
 }
@@ -304,7 +328,7 @@ async function saveEvent(env, who, id, input) {
   const values = [input.kind, v.title, input.day, time, v.place, v.details, input.open === true ? 1 : 0, now];
   if (!id) {
     id = newId();
-    await env.DB.prepare("INSERT INTO events (kind, title, day, time, place, details, open, updated, id, by_card, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(...values, id, who.card_id, now).run();
+    await env.DB.prepare("INSERT INTO events (kind, title, day, time, place, details, open, updated, id, by_card, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(...values, id, who.card_id ?? "master", now).run();
   } else {
     const done = await env.DB.prepare("UPDATE events SET kind = ?, title = ?, day = ?, time = ?, place = ?, details = ?, open = ?, updated = ? WHERE id = ?").bind(...values, id).run();
     if (!done.meta.changes) throw new HttpError(404, "That date is gone.");
@@ -451,7 +475,7 @@ async function send(env, who, id, request) {
     if (!typeOf(f.name)) throw new HttpError(415, `"${f.name}" can't be sent. Send a PDF, picture, text, Word, Excel, PowerPoint, Pages, Numbers or Keynote file.`);
   }
   const all = wanted.length ? await publicRecords(env) : [];
-  const records = wanted.map((r) => all.find((x) => x.id === r));
+  const records = wanted.map((r) => all.find((x) => x.id === r)).map((r) => r && { id: r.id, name: r.name });
   if (records.includes(undefined)) throw new HttpError(404, "One of those records is no longer public.");
 
   const pin = await env.CARDS_DB.prepare(`SELECT p.epoch FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.card_id = ? AND ${REACHABLE}`).bind(them.card_id).first();
@@ -576,12 +600,60 @@ async function closeReport(env, who, id) {
 async function publicRecords(env) {
   const res = await env.RECORDS.fetch(`${RECORDS}/api/col/docs`);
   if (!res.ok) throw new HttpError(503, "Government Records didn't answer. Please try again.");
-  return (await res.json()).docs.map(({ id, data }) => ({ id, name: String(data.name || data.title || id).slice(0, 200), num: String(data.num || "") }));
+  return (await res.json()).docs
+    .map(({ id, data }) => ({ id, name: String(data.name || data.title || id).slice(0, 200), num: String(data.num || ""), kind: String(data.kind || ""), date: String(data.date || "") }))
+    .filter((r) => r.kind !== "Template")
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 }
 
 async function findRecords(env, q) {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  return (await publicRecords(env)).filter((r) => words.every((w) => `${r.name} ${r.num}`.toLowerCase().includes(w))).slice(0, 30);
+  return (await publicRecords(env)).filter((r) => words.every((w) => `${r.name} ${r.num} ${r.kind}`.toLowerCase().includes(w))).slice(0, 200);
+}
+
+// ---------- CAP Cards, under /cards/ ----------
+
+/** Cards answers as it does at its own address, except that it asks Home about the sign-in used here. */
+function cardsSite(request, env, url) {
+  if (url.pathname === "/cards") return Response.redirect(`${url.origin}/cards/`, 302);
+  if (request.method !== "GET" && request.method !== "HEAD" && request.headers.get("Origin") !== url.origin) throw new HttpError(403, "Requests from other sites aren't allowed.");
+  const headers = new Headers(request.headers);
+  for (const h of ["Origin", "Cookie", "X-Cap-Ref"]) headers.delete(h);
+  const ref = cookieOf(request);
+  if (ref) headers.set("X-Cap-Ref", ref);
+  return env.CARDS.fetch(new Request(`https://cards.capgov.workers.dev${url.pathname.slice(6)}`, { method: request.method, headers, body: request.body, redirect: "manual" }));
+}
+
+// ---------- the card database ----------
+// Everything on every card, birth dates and member numbers included, so only for the master login. The page changes cards through /cards/api/admin.
+
+async function listCards(env) {
+  const [cards, staff] = await Promise.all([
+    env.CARDS_DB.prepare(
+      `SELECT c.card_id AS id, c.code, c.full_name AS name, c.rank, c.dob, c.registered, c.renewed, c.status, c.has_photo AS photo, c.updated, p.epoch
+       FROM cards c LEFT JOIN pins p ON p.card_id = c.card_id ORDER BY c.full_name COLLATE NOCASE, c.code LIMIT 2000`,
+    ).all(),
+    env.DB.prepare("SELECT card_id, epoch, desks FROM staff").all(),
+  ]);
+  const desks = new Map(staff.results.map((r) => [`${r.card_id}:${r.epoch}`, r.desks.split(",").filter(Boolean)]));
+  // `ready`: approved, with a PIN, so it can be made an official.
+  return json({ cards: cards.results.map(({ epoch, ...c }) => ({ ...c, photo: !!c.photo, ready: c.status === "approved" && !!epoch, desks: desks.get(`${c.id}:${epoch}`) ?? [] })) });
+}
+
+async function photo(env, id) {
+  const row = await env.CARDS_DB.prepare("SELECT p.photo FROM cards c JOIN photos p ON p.code = c.code WHERE c.card_id = ?").bind(id).first();
+  if (!row) throw new HttpError(404, "No photo.");
+  return new Response(Uint8Array.from(atob(row.photo), (c) => c.charCodeAt(0)), { headers: { ...SECURITY, "Content-Type": "image/jpeg", "Cache-Control": "private, no-store" } });
+}
+
+/** Makes the card's owner an official of these desks, or of none. */
+async function setDesks(env, id, input) {
+  const desks = ALL_DESKS.filter((d) => Array.isArray(input.desks) && input.desks.includes(d));
+  const card = await env.CARDS_DB.prepare("SELECT p.epoch FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.card_id = ? AND c.status = 'approved'").bind(id).first();
+  if (desks.length && !card) throw new HttpError(409, "Approve this card first, and have its owner choose a PIN.");
+  if (desks.length) await env.DB.prepare("INSERT INTO staff (card_id, epoch, desks, added) VALUES (?, ?, ?, ?) ON CONFLICT (card_id) DO UPDATE SET epoch = excluded.epoch, desks = excluded.desks, added = excluded.added").bind(id, card.epoch, desks.join(","), Date.now()).run();
+  else await env.DB.prepare("DELETE FROM staff WHERE card_id = ?").bind(id).run();
+  return json({ desks });
 }
 
 // ---------- helpers ----------

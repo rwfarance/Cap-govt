@@ -21,6 +21,7 @@
 // Member numbers never travel in URLs. Photos are base64 JPEG strings, checked from their first
 // few KB and then passed through untouched, so the Worker stays inside the Free plan's 10 ms of CPU.
 
+import { WorkerEntrypoint } from "cloudflare:workers";
 import { checkPin, hashPin, MEMBER_PIN_MIN_LENGTH, PIN_MAX_LENGTH, PIN_MIN_LENGTH, safeEqual, signToken, verifyToken, type Session } from "./auth";
 import { CARD_STATUSES, isEmail, nameKey, PHOTO_MAX_BYTES, photoHeadProblem, searchKey, validateFields, type CardFields, type CardRecord, type CardStatus } from "./shared/card";
 import { utcToday } from "./shared/dates";
@@ -34,9 +35,11 @@ export interface Env {
   /** Random key that signs sign-in tokens (secret). */
   SESSION_KEY: string;
   /** Home's Sso entrypoint (home/src/worker.js), where members sign in once for every CAP site. */
+  /** Once set, such as "https://information.capgov.workers.dev/cards/", these pages open there instead. */
+  MOVED_TO?: string;
   HOME?: {
     redeem(site: string, pass: string, verifier: string): Promise<{ ref: string; card_id: string } | null>;
-    check(site: string, ref: string): Promise<{ card_id: string } | null>;
+    check(site: string, ref: string): Promise<{ card_id: string; master?: undefined } | { master: true } | null>;
     end(site: string, ref: string): Promise<void>;
     /** Emails a new member: a link and a code to sign in with, or with `pin` the starter PIN of a card the master made. */
     welcome(m: { card_id: string; code: string; name: string; email: string; pin?: string }): Promise<Emailed>;
@@ -108,15 +111,37 @@ const CSP = [
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    try {
-      return await route(request, env);
-    } catch (err) {
-      if (err instanceof HttpError) return json({ error: err.message, ...err.extra }, err.status);
-      console.error("Unhandled error", err instanceof Error ? err.stack : err);
-      return json({ error: "Something went wrong. Please try again." }, 500);
-    }
+    const { pathname } = new URL(request.url);
+    // A browser takes the fragment along, so personal photo links keep working.
+    if (env.MOVED_TO && (pathname === "/" || pathname === "/index.html")) return Response.redirect(env.MOVED_TO, 302);
+    return respond(request, env);
   },
 } satisfies ExportedHandler<Env>;
+
+/**
+ * The same pages and API for the Bureau of Information, which shows them under /cards/ (a service binding with
+ * entrypoint "Bureau"; it can't be reached from the internet). The Bureau names its sign-in in X-Cap-Ref; Home says
+ * whose it is. A page that signed in here by itself, with a number and PIN, sends its own token, which goes first.
+ */
+export class Bureau extends WorkerEntrypoint<Env> {
+  override async fetch(request: Request): Promise<Response> {
+    const headers = new Headers(request.headers);
+    const ref = headers.get("X-Cap-Ref");
+    headers.delete("X-Cap-Ref");
+    if (ref && this.env.SESSION_KEY && !(await tokenOf(request, this.env))) headers.set("Authorization", `Bearer ${await signToken({ role: "bureau", ref }, this.env.SESSION_KEY)}`);
+    return respond(new Request(request, { headers }), this.env);
+  }
+}
+
+async function respond(request: Request, env: Env): Promise<Response> {
+  try {
+    return await route(request, env);
+  } catch (err) {
+    if (err instanceof HttpError) return json({ error: err.message, ...err.extra }, err.status);
+    console.error("Unhandled error", err instanceof Error ? err.stack : err);
+    return json({ error: "Something went wrong. Please try again." }, 500);
+  }
+}
 
 async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
@@ -486,9 +511,12 @@ async function capSignIn(env: Env, key: string, input: Record<string, unknown>):
 
 async function logout(request: Request, env: Env): Promise<Response> {
   const s = await tokenOf(request, env);
-  if (s?.role === "cap") await env.HOME?.end("cards", s.ref);
+  if (s?.role === "cap" || s?.role === "bureau") await env.HOME?.end(SITE[s.role], s.ref);
   return json({ ok: true });
 }
+
+/** What Home calls the site a sign-in was carried to. */
+const SITE = { cap: "cards", bureau: "information" } as const;
 
 async function tokenOf(request: Request, env: Env): Promise<Session | null> {
   const auth = request.headers.get("Authorization") ?? "";
@@ -498,9 +526,10 @@ async function tokenOf(request: Request, env: Env): Promise<Session | null> {
 async function session(request: Request, env: Env): Promise<Who> {
   const s = await tokenOf(request, env);
   if (!s) throw new HttpError(401, "Please enter your member number again.");
-  if (s.role === "cap") {
-    const who = await env.HOME?.check("cards", s.ref);
+  if (s.role === "cap" || s.role === "bureau") {
+    const who = await env.HOME?.check(SITE[s.role], s.ref);
     if (!who) throw new HttpError(401, "Your CAP sign-in has ended. Please sign in again.");
+    if (who.master) return { role: "master", pinVer: await getPinVer(env) };
     return { role: "member", id: who.card_id, tag: null };
   }
   if (s.role === "master" && s.pinVer !== (await getPinVer(env))) {

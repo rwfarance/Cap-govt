@@ -98,6 +98,25 @@ textarea { min-height: 150px; resize: vertical; }
 .tag.plain { background: var(--soft); color: var(--mute); border: 1px solid var(--line); }
 .empty { padding: 28px; border: 1px dashed var(--line); border-radius: 14px; color: var(--mute); text-align: center; }
 
+/* documents and cards */
+.papers, .cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
+.papers { grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); }
+.papers a { height: 100%; min-height: 150px; display: grid; grid-template-rows: auto 1fr auto; gap: 8px; padding: 18px; background: light-dark(#fffdf7, #12224a); border: 1px solid var(--line); border-top: 4px solid var(--gold); border-radius: 3px 3px 10px 10px; box-shadow: var(--shadow); color: var(--ink); text-decoration: none; }
+.papers a:hover b { text-decoration: underline; }
+.papers b { font: 700 19px/1.25 var(--serif); overflow-wrap: anywhere; }
+.filters { display: flex; flex-wrap: wrap; gap: 14px; }
+.filters .field { flex: 1 1 180px; }
+.filters .field:first-child { flex: 3 1 280px; }
+.cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); align-items: start; }
+.cards .panel { padding: 16px; display: grid; gap: 12px; }
+.idcard { aspect-ratio: 3.375 / 2.125; display: grid; grid-template-columns: 30% minmax(0, 1fr); align-items: center; gap: 16px; padding: 18px; border-radius: 12px; background: linear-gradient(135deg, #0b1f47, #163a7e 60%, #1d4593); color: #fff; }
+.idcard img, .idcard .face { width: 100%; height: auto; aspect-ratio: 624 / 800; border-radius: 6px; object-fit: cover; border: 2px solid #ffffff80; background: #ffffff1f; font-size: 26px; }
+.idcard .number { margin-top: 10px; font-weight: 700; letter-spacing: .04em; font-size: 15px; color: #e2cd8f; }
+.cards dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 0; font-size: 15px; }
+.cards dt { color: var(--mute); }
+.cards dd { margin: 0; font-weight: 600; }
+summary { min-height: 32px; cursor: pointer; font-weight: 600; font-size: 15px; }
+
 /* calendar */
 .notice { background: var(--gold); color: #2a1d00; }
 .notice a { display: block; padding-block: 11px; color: inherit; font-weight: 700; }

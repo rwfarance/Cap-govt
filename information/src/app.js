@@ -1,4 +1,4 @@
-// The page. Views are named in the address: #news, #calendar, #mail, #distribution, #chat-<id>, #report-<id>.
+// The page. Views are named in the address: #news, #documents, #calendar, #cards, #mail, #distribution, #chat-<id>, #report-<id>.
 
 const HOME = "https://home.capgov.workers.dev/";
 const DEPT = { mail: "Department of Mail", distribution: "Department of Distribution of Information" };
@@ -17,7 +17,7 @@ function el(tag, props = {}, ...kids) {
     else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
     else n.setAttribute(k, v === true ? "" : v);
   }
-  n.append(...kids.flat().filter((k) => k != null && k !== false));
+  n.append(...kids.flat(Infinity).filter((k) => k != null && k !== false));
   return n;
 }
 
@@ -31,7 +31,7 @@ async function api(method, path, body) {
     throw Object.assign(new Error("Couldn't reach the server. Check your connection and try again."), { status: 0 });
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || "Something went wrong. Please try again."), { status: res.status, fields: data.fields });
+  if (!res.ok) throw Object.assign(new Error(data.error || "Something went wrong. Please try again."), { status: res.status, fields: data.fields, unconfirmed: data.unconfirmed });
   return data;
 }
 
@@ -234,7 +234,11 @@ function feed(desk, posts, more, empty) {
 // ---------- views ----------
 
 async function newsView() {
-  const [{ posts, more }, { events }] = await Promise.all([api("GET", "/api/posts?desk=news"), api("GET", `/api/events?from=${today()}`)]);
+  const [{ posts, more }, { events }, { records }] = await Promise.all([
+    api("GET", "/api/posts?desk=news"),
+    api("GET", `/api/events?from=${today()}`),
+    api("GET", "/api/records?q=").catch(() => ({ records: null })), // the news doesn't wait for Government Records
+  ]);
   const soon = events[0] && daysTo(events[0].day) <= 7 ? events[0] : null;
   const [first, ...rest] = posts;
   const { open, place } = writer("news", "Post news", "Post for everyone");
@@ -244,18 +248,46 @@ async function newsView() {
     el("section", { class: "front" }, el("div", { class: "wrap front-row" },
       el("div", { class: "front-copy" },
         el("h1", {}, "Bureau of Information"),
-        el("p", {}, "Official news from the Cap Government, open for everyone to read."),
-        el("div", { class: "acts" }, can("news") ? open : null, el("a", { class: "btn on-navy", href: "#calendar" }, "See the calendar"))),
+        el("p", {}, "News, documents and dates from the Cap Government, in one place."),
+        el("div", { class: "acts" }, can("news") ? open : null, el("a", { class: "btn on-navy", href: "#documents" }, "Read the documents"), el("a", { class: "btn on-navy", href: "#calendar" }, "See the calendar"))),
       first ? post(first, { heading: "h2", sheet: true }) : el("div", { class: "sheet" }, el("h2", {}, "No news yet"), el("p", {}, "The first official notice will appear here.")))),
     el("div", { class: "wrap page" }, place,
+      el("section", { class: "stack", "aria-labelledby": "docs-h" },
+        el("div", { class: "page-head" }, el("h2", { id: "docs-h" }, "Government documents"), records && el("a", { href: "#documents" }, `All ${records.length} documents`)),
+        records ? papers(records.slice(0, 4)) : el("p", { class: "empty" }, "The documents can't be shown right now. ", el("a", { href: RECORDS }, "Open Government Records"))),
       el("div", { class: "cols" },
         el("section", { class: "stack", "aria-labelledby": "more-h" }, el("h2", { id: "more-h" }, "More news"), feed("news", rest, more, "Older news will be kept here.")),
         el("div", { class: "stack" },
+          el("section", { class: "panel dept", "aria-labelledby": "cards-h" }, el("h2", { id: "cards-h" }, "CAP cards"), el("p", { class: "mute" }, me?.admin ? "Make, change, approve and delete cards." : me ? "See your card, or change its photo." : "Make a member card, or open yours."), el("div", { class: "acts" }, cardButtons())),
           el("section", { class: "panel stack", "aria-labelledby": "soon-h" }, el("h2", { id: "soon-h" }, "Coming up"), events.length ? el("div", { class: "dates" }, events.slice(0, 3).map((e) => dateRow(e, false))) : el("p", { class: "mute" }, "Nothing is planned yet."), el("a", { href: "#calendar" }, "Whole calendar")),
           el("section", { class: "stack", "aria-labelledby": "dept-h" }, el("h2", { id: "dept-h" }, "Departments"),
           dept("mail", "Find any member by name and send them a private message or a document.", "Open Mail"),
           dept("distribution", "Newsletters for members, all kept in one place.", "Open Newsletters"))))),
   ];
+}
+
+const papers = (records) =>
+  records.length
+    ? el("ul", { class: "papers" }, records.map((r) => el("li", {}, el("a", { href: `${RECORDS}#${encodeURIComponent(r.id)}`, target: "_blank", rel: "noopener" }, el("span", { class: "small mute" }, r.kind), el("b", {}, r.name), el("span", { class: "small mute" }, [r.num, isDay(r.date) && dayText(r.date, { month: "short", day: "numeric", year: "numeric" })].filter(Boolean).join(" · "))))))
+    : el("p", { class: "empty" }, "No document matches that.");
+const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d);
+
+async function documentsView() {
+  const { records } = await api("GET", "/api/records?q=");
+  const kinds = [...new Set(records.map((r) => r.kind).filter(Boolean))].sort();
+  const list = el("div");
+  const count = el("p", { class: "mute", role: "status" });
+  const draw = () => {
+    const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const found = records.filter((r) => (!kind.value || r.kind === kind.value) && words.every((w) => `${r.name} ${r.num} ${r.kind}`.toLowerCase().includes(w)));
+    count.textContent = `${found.length} of ${records.length} documents`;
+    list.replaceChildren(papers(found));
+  };
+  const q = el("input", { type: "search", id: "docs-q", oninput: draw });
+  const kind = el("select", { id: "docs-kind", onchange: draw }, el("option", { value: "" }, "All kinds"), kinds.map((k) => el("option", {}, k)));
+  draw();
+  return [el("div", { class: "wrap page" }, pageHead("Government documents", "Laws, charters, agreements and other public records. They open in Government Records."),
+    el("div", { class: "filters" }, el("div", { class: "field" }, el("label", { for: "docs-q" }, "Search by name or number"), q), el("div", { class: "field" }, el("label", { for: "docs-kind" }, "Kind"), kind)), count, list)];
 }
 
 async function distributionView() {
@@ -383,14 +415,22 @@ function mailSide(chats, reports, current) {
   return el("div", { class: "stack side" },
     el("section", { class: "panel stack", "aria-label": "Conversations" }, search.box,
       chats.length ? el("ul", { class: "box" }, chats.map((c) => el("li", {}, el("a", { href: `#chat-${c.id}`, "aria-current": c.id === current ? "true" : null }, face(c.name), el("span", {}, el("b", {}, c.name), el("span", { class: "mute" }, whenExact(c.updated))), c.unread ? el("span", { class: "count", "aria-label": `${c.unread} new` }, String(c.unread)) : null)))) : el("p", { class: "mute" }, "Your conversations will be kept here.")),
-    reports && el("section", { class: "panel stack", "aria-labelledby": "reports-h" }, el("h3", { id: "reports-h" }, "Reported to you"),
-      reports.length ? el("ul", { class: "box" }, reports.map((r) => el("li", {}, el("a", { href: `#report-${r.id}` }, face(r.about), el("span", {}, el("b", {}, r.about), el("span", { class: "mute" }, `Reported by ${r.by_name}`)))))) : el("p", { class: "mute" }, "No reports are waiting.")));
+    reports && reportList(reports));
 }
+
+const reportList = (reports) => el("section", { class: "panel stack", "aria-labelledby": "reports-h" }, el("h3", { id: "reports-h" }, "Reported conversations"),
+  reports.length ? el("ul", { class: "box" }, reports.map((r) => el("li", {}, el("a", { href: `#report-${r.id}` }, face(r.about), el("span", {}, el("b", {}, r.about), el("span", { class: "mute" }, `Reported by ${r.by_name}`)))))) : el("p", { class: "mute" }, "No reports are waiting."));
 
 async function mailPage(current, load) {
   const head = pageHead(DEPT.mail, "Private messages between members. You only need a name.");
   const blocked = gate("You can write to other members");
   if (blocked) return [el("div", { class: "wrap page" }, head, blocked)];
+  if (me.admin && !current?.report) {
+    const { reports } = await api("GET", "/api/reports");
+    return [el("div", { class: "wrap page" }, head, el("p", { class: "note" }, "The admin sign-in has no card, so it can't send or read mail. Sign in with your own card for that. Conversations that members report are listed here."), reportList(reports))];
+  }
+  if (me.admin) return [el("div", { class: "wrap page" }, head, await load())];
+  if (current?.report) current = current.report;
   const main = await load?.();
   const [{ chats }, reports] = await Promise.all([api("GET", "/api/chats"), can("mail") ? api("GET", "/api/reports") : null]);
   if (current) await refreshMe();
@@ -459,7 +499,7 @@ function chatView(id) {
 }
 
 function reportView(id) {
-  return mailPage(id, async () => {
+  return mailPage({ report: id }, async () => {
     const { report: r, messages } = await api("GET", `/api/reports/${id}`);
     const done = el("button", { class: "btn primary", type: "button", onclick: () => busy(done, async () => { await api("POST", `/api/reports/${id}/close`, {}); location.hash = "mail"; }) }, "Close the report");
     return el("section", { class: "panel stack" }, el("a", { href: "#mail" }, "← All mail"), el("h2", {}, `Report about ${r.about}`), el("p", { class: "mute" }, `From ${r.by_name}, ${whenExact(r.created)}`), prose(r.reason),
@@ -476,9 +516,108 @@ function watch(reload, node) {
   }, 15e3);
 }
 
+// ---------- cards ----------
+
+/** Opens CAP Cards on this site. `what`: "design" for a visitor's new card, "new" or a member number for the admin. */
+function openCards(what) {
+  if (globalThis.preview) return say("The card designer opens here once the site is live. It's the one from CAP Cards.");
+  if (what) sessionStorage.setItem("cap-cards-open", what);
+  location.assign("/cards/");
+}
+const cardButtons = () => [
+  me && !me.admin && el("button", { class: "btn primary", type: "button", onclick: () => openCards() }, "Open my card"),
+  !me && el("button", { class: "btn primary", type: "button", onclick: () => openCards("design") }, "Make a card"),
+  !me && el("button", { class: "btn", type: "button", onclick: () => openCards() }, "Open my card"),
+  me?.admin && el("button", { class: "btn primary", type: "button", onclick: () => openCards("new") }, "Make a card"),
+  me?.admin && el("a", { class: "btn", href: "#cards" }, "See all cards"),
+];
+
+
+const STATUS = { approved: "Approved", pending: "Waiting for approval", rejected: "Rejected" };
+const JOBS = { news: "Post news and run the calendar", distribution: "Send newsletters", mail: "Handle reported conversations" };
+
+function memberCard(c, redraw) {
+  const date = (d) => (d && isDay(d) ? dayText(d, { month: "short", day: "numeric", year: "numeric" }) : "None");
+  const row = (k, v) => [el("dt", {}, k), el("dd", {}, v)];
+  const jobs = el("p", { class: "small mute" });
+  const drawJobs = () => (jobs.textContent = c.desks.length ? "Official of the Bureau" : "");
+  drawJobs();
+  const status = el("p", { class: "small", role: "status" });
+  const boxes = Object.entries(JOBS).map(([d, text]) => {
+    const input = el("input", { type: "checkbox", id: `${d}-${c.id}`, checked: c.desks.includes(d), onchange: async () => {
+      const wanted = input.checked ? [...c.desks, d] : c.desks.filter((x) => x !== d);
+      for (const i of details.querySelectorAll("input")) i.disabled = true;
+      try {
+        c.desks = (await api("POST", `/api/cards/${c.id}/desks`, { desks: wanted })).desks;
+        status.textContent = "Saved.";
+      } catch (err) {
+        input.checked = !input.checked;
+        status.textContent = err.message;
+      }
+      for (const i of details.querySelectorAll("input")) i.disabled = false;
+      drawJobs();
+    } });
+    return el("label", { class: "check small", for: `${d}-${c.id}` }, input, text);
+  });
+  const change = async (work) => { await work(); await redraw(); };
+  const review = (decision, label) => el("button", { class: "btn", type: "button", onclick: (e) => busy(e.currentTarget, async () => {
+    const ask = (anyway) => api("POST", "/cards/api/admin/review", { code: c.code, decision, anyway });
+    const b = e.target;
+    try {
+      await change(() => ask(b.dataset.sure === "1"));
+    } catch (err) {
+      if (!err.unconfirmed) throw err;
+      (b.dataset.sure = "1"), (b.textContent = "Email not confirmed. Approve anyway?");
+    }
+  }) }, label);
+  let sure = false;
+  const actions = el("div", { class: "acts" },
+    c.status !== "approved" && review("approve", "Approve"),
+    c.status === "pending" && review("reject", "Reject"),
+    el("button", { class: "btn", type: "button", onclick: () => openCards(c.code) }, "Edit"),
+    el("button", { class: "btn danger", type: "button", onclick: (e) => {
+      const b = e.currentTarget;
+      if (!sure) return (sure = true), (b.textContent = "Delete for good?");
+      busy(b, () => change(() => api("POST", "/cards/api/admin/delete", { code: c.code })));
+    } }, "Delete"));
+  const details = el("details", {}, el("summary", {}, "What they can do here"), c.ready ? [boxes, status] : el("p", { class: "small mute" }, "Available once the card is approved and its owner has chosen a PIN."));
+  return el("li", { class: "panel" },
+    el("div", { class: "idcard" },
+      c.photo ? el("img", { src: globalThis.preview ? "" : `/api/cards/${c.id}/photo`, alt: "", loading: "lazy" }) : face(c.name),
+      el("div", {}, el("h3", {}, c.name), el("p", {}, RANKS[c.rank] ?? c.rank), el("p", { class: "number" }, c.code))),
+    el("dl", {}, row("Status", STATUS[c.status] ?? c.status), row("Born", date(c.dob)), row("Issued", date(c.registered)), row("Renewed", date(c.renewed))),
+    actions, jobs, details);
+}
+
+async function cardsView() {
+  if (!me?.admin) return [el("div", { class: "wrap page" }, pageHead("CAP cards", "Make a member card, or open yours.", ...cardButtons().filter(Boolean)),
+    !me && el("section", { class: "panel dept" }, el("h2", {}, "Card database"), el("p", {}, "Every card in one place, for the admin sign-in only."), el("button", { class: "btn", type: "button", onclick: (e) => busy(e.currentTarget, signIn) }, "Sign in as admin")))];
+  let { cards } = await api("GET", "/api/cards");
+  const redraw = async () => { ({ cards } = await api("GET", "/api/cards")); draw(); };
+  const list = el("ul", { class: "cards" });
+  const count = el("p", { class: "mute", role: "status" });
+  const draw = () => {
+    const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const found = cards.filter((c) => (!rank.value || c.rank === rank.value) && (!state.value || c.status === state.value) && words.every((w) => `${c.name} ${c.code}`.toLowerCase().includes(w)));
+    count.textContent = `${found.length} of ${cards.length} cards`;
+    list.replaceChildren(...found.map((c) => memberCard(c, redraw)));
+  };
+  const q = el("input", { type: "search", id: "cards-q", oninput: draw });
+  const pick = (id, all, options) => el("select", { id, onchange: draw }, el("option", { value: "" }, all), Object.entries(options).map(([value, text]) => el("option", { value }, text)));
+  const rank = pick("cards-rank", "All ranks", RANKS), state = pick("cards-state", "Any status", STATUS);
+  draw();
+  const field = (label, input) => el("div", { class: "field" }, el("label", { for: input.id }, label), input);
+  return [el("div", { class: "wrap page" }, pageHead("Card database", "Every CAP card. Only the admin sign-in can see this page.", cardButtons()[3], el("button", { class: "btn", type: "button", onclick: () => openCards() }, "Print cards")),
+    el("div", { class: "filters" }, field("Search by name or number", q), field("Rank", rank), field("Status", state)), count, list)];
+}
+
 // ---------- moving between views ----------
 
-const VIEWS = { news: newsView, calendar: calendarView, mail: mailView, distribution: distributionView };
+const VIEWS = { news: newsView, documents: documentsView, cards: cardsView, "enter-cards": enterCards, calendar: calendarView, mail: mailView, distribution: distributionView };
+/** CAP Cards sends people here to sign in, and gets them back. */
+async function enterCards() {
+  return me ? location.replace("/cards/") : signIn();
+}
 const viewName = () => {
   const h = location.hash.slice(1);
   return VIEWS[h] || /^(chat|report)-[\w-]+$/.test(h) ? h : "news";
@@ -497,7 +636,7 @@ async function show({ moved = false, trouble = "" } = {}) {
   } catch (err) {
     nodes = [el("div", { class: "wrap page" }, el("h1", {}, "That didn't work"), el("p", {}, err.message), el("div", { class: "acts" }, el("button", { class: "btn primary", type: "button", onclick: () => show() }, "Try again"), el("a", { class: "btn", href: "#news" }, "Go to News")))];
   }
-  if (mine !== turn) return;
+  if (mine !== turn || !nodes) return;
   app.replaceChildren(...nodes.filter(Boolean));
   document.title = name === "news" ? "Bureau of Information" : `${app.querySelector("h1").textContent} · Bureau of Information`;
   if (moved) scrollTo(0, 0), app.focus({ preventScroll: true });

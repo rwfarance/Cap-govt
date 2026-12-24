@@ -36,7 +36,8 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const SITES = {
   cards: { name: "CAP Cards", origin: "https://cards.capgov.workers.dev" },
   records: { name: "Government Records", origin: "https://cap-records.capgov.workers.dev" },
-  information: { name: "Bureau of Information", origin: "https://information.capgov.workers.dev" },
+  // `master`: the master login can be carried here too. Only for a site that keeps everyone else out of what it opens.
+  information: { name: "Bureau of Information", origin: "https://information.capgov.workers.dev", master: true },
 };
 const RANKS = ["founder", "governor", "chancellor", "magistrate", "bureau-director", "treasurer", "registrar", "archivist", "schoolmaster", "chartered-member", "citizen", "resident"];
 
@@ -103,10 +104,12 @@ export class Sso extends WorkerEntrypoint {
   async check(site, ref) {
     if (!TOKEN_RE.test(ref ?? "")) return null;
     const s = await this.env.DB.prepare(
-      "SELECT s.* FROM grants g JOIN sessions s ON s.id = g.session WHERE g.ref = ? AND g.site = ? AND g.used IS NOT NULL AND s.until > ? AND s.role = 'member'",
+      "SELECT s.* FROM grants g JOIN sessions s ON s.id = g.session WHERE g.ref = ? AND g.site = ? AND g.used IS NOT NULL AND s.until > ?",
     )
       .bind(ref, site, Date.now())
       .first();
+    // The master login has no card. Sites that take it get only {master, until}.
+    if (s?.role === "master") return SITES[site]?.master && s.pin_ver === (await masterPinVer(this.env)) ? { master: true, until: s.until } : null;
     const card = s && (await sessionCard(this.env, s));
     return card ? { card_id: s.card_id, code: card.code, full_name: card.full_name, rank: card.rank, status: card.status, pin_epoch: card.pin_epoch, until: s.until } : null;
   }
@@ -412,7 +415,7 @@ async function me(request, env) {
 async function makePass(env, s, input) {
   const site = Object.hasOwn(SITES, input.site) ? input.site : null;
   if (!site || !/^[0-9a-f]{64}$/.test(input.challenge ?? "")) throw new HttpError(400, "That sign-in request isn't valid. Go back and try again.");
-  if (s.role !== "member") throw new HttpError(403, `The master login works only here. Sign in to ${SITES[site].name} on its own page.`);
+  if (s.role !== "member" && !SITES[site].master) throw new HttpError(403, `The master login works only here. Sign in to ${SITES[site].name} on its own page.`);
   const pass = randomToken();
   await env.DB.prepare("INSERT INTO grants (ref, pass, session, site, challenge, pass_until) VALUES (?, ?, ?, ?, ?, ?)")
     .bind(randomToken(), await sha256(pass), s.id, site, input.challenge, Date.now() + PASS_MS)

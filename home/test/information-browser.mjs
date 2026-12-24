@@ -2,7 +2,7 @@
 //   npm run test:browser (in information/)
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { HOME, INFORMATION, start } from "./setup.mjs";
+import { INFORMATION, MASTER, MASTER_PIN, start } from "./setup.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const { mf, makeCard, cards, information } = await start();
@@ -33,17 +33,17 @@ try {
   const ada = await cards.prepare("SELECT c.card_id, p.epoch FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE full_name = 'Ada Official'").first();
   await information.prepare("INSERT INTO staff (card_id, epoch, desks, added) VALUES (?, ?, 'news,distribution,mail', 0)").bind(ada.card_id, ada.epoch).run();
 
-  const enter = async (code) => {
+  const enter = async (code, pin = "a-test-pin-1", view = "mail", done = "Write to a member") => {
     const p = await open();
-    await p.goto(`${INFORMATION}/#mail`);
-    await p.getByRole("button", { name: "Sign in with CAP" }).click();
+    await p.goto(`${INFORMATION}/#${view}`);
+    await p.getByRole("button", { name: /^Sign in (with CAP|as admin)$/ }).click();
     await p.getByText("Sign in to continue to Bureau of Information.").waitFor();
     await p.getByLabel("13-digit code").fill(code);
     await p.getByRole("button", { name: "Continue" }).click();
-    await p.getByLabel("PIN or password", { exact: true }).fill("a-test-pin-1");
+    await p.getByLabel("PIN or password", { exact: true }).fill(pin);
     await p.getByRole("button", { name: "Sign in", exact: true }).click();
-    await p.getByRole("heading", { name: "Write to a member" }).waitFor();
-    assert.equal(p.url(), `${INFORMATION}/#mail`);
+    await p.getByRole("heading", { name: done }).waitFor();
+    assert.equal(p.url(), `${INFORMATION}/#${view}`);
     return p;
   };
   const a = await enter("5000000000001"), b = await enter("5000000000002");
@@ -82,6 +82,47 @@ try {
   await visitor.getByRole("heading", { name: "First news" }).waitFor();
   assert.equal(await visitor.getByRole("button", { name: "Edit" }).count(), 0);
   ok("news and dates show for visitors");
+
+  const boss = await enter(MASTER, MASTER_PIN, "cards", "Card database");
+  await boss.getByText("2 of 2 cards").waitFor();
+  await boss.getByLabel("Search by name or number").fill("ben");
+  await boss.getByText("What they can do here").click();
+  await boss.getByLabel("Send newsletters").check();
+  await boss.getByText("Saved.").waitFor();
+  await b.goto(`${INFORMATION}/#distribution`);
+  await b.getByRole("button", { name: "Write a newsletter" }).waitFor();
+  await boss.getByRole("button", { name: "Make a card" }).click();
+  await boss.getByRole("heading", { name: "New card" }).waitFor();
+  assert.equal(boss.url(), `${INFORMATION}/cards/`);
+  await boss.getByLabel("Full name").fill("Cam Newmember");
+  await boss.getByLabel("Date of birth").fill("2001-01-01");
+  await boss.getByRole("button", { name: "Save card" }).click();
+  await boss.getByText("Saved Cam Newmember's card.").waitFor();
+  if (process.env.SHOTS) await boss.screenshot({ path: `${process.env.SHOTS}/cards-at-bureau.png` });
+  await boss.getByRole("link", { name: "Bureau", exact: true }).click();
+  await boss.getByRole("link", { name: "See all cards" }).click();
+  await boss.getByText("3 of 3 cards").waitFor();
+  await boss.getByLabel("Search by name or number").fill("cam");
+  await boss.getByRole("button", { name: "Edit" }).click();
+  await boss.getByRole("heading", { name: "Edit Cam Newmember's card" }).waitFor();
+  await boss.goto(`${INFORMATION}/#cards`);
+  await boss.getByLabel("Search by name or number").fill("cam");
+  await boss.getByRole("button", { name: "Delete" }).click();
+  await boss.getByRole("button", { name: "Delete for good?" }).click();
+  await boss.getByText("0 of 2 cards").waitFor();
+  ok("the admin makes, opens and deletes a card without leaving the site");
+  await b.goto(`${INFORMATION}/cards/`);
+  await b.getByRole("heading", { name: "Ben Member's card" }).waitFor();
+  await visitor.goto(`${INFORMATION}/cards/`);
+  await visitor.getByRole("button", { name: "Sign in with CAP" }).click();
+  await visitor.getByText("Sign in to continue to Bureau of Information.").waitFor();
+  await visitor.getByLabel("13-digit code").fill("5000000000001");
+  await visitor.getByRole("button", { name: "Continue" }).click();
+  await visitor.getByLabel("PIN or password", { exact: true }).fill("a-test-pin-1");
+  await visitor.getByRole("button", { name: "Sign in", exact: true }).click();
+  await visitor.getByRole("heading", { name: "Ada Official's card" }).waitFor();
+  ok("members open their own card there with the same sign-in");
+  ok("the admin sign-in opens the card database and makes an official");
   assert.deepEqual(errors, []);
 } catch (err) {
   failed = true;

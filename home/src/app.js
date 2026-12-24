@@ -143,7 +143,7 @@ async function G() {
   x.replaceChildren(e("p", { class: "loading", role: "status" }, "Loading\u2026"));
   try {
     const t = await I("/api/me");
-    if (going && t.role === "member") return await carryOn();
+    if (going && (t.role === "member" || t.role === "master" && going.site === "information")) return await carryOn();
     if (going && t.role === "master") going = null;
     t.role === "master" ? ce(t) : t.role === "member" ? ie(t) : P(t.message ?? "");
   } catch (t) {

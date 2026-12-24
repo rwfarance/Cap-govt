@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { after, before, test } from "node:test";
-import { HOME, INFORMATION, start } from "./setup.mjs";
+import { HOME, INFORMATION, MASTER, MASTER_PIN, start } from "./setup.mjs";
 
 let mf, makeCard, cards, db, records;
 const who = {};
@@ -25,13 +25,18 @@ async function signIn(name, code, dob, status = "approved") {
   assert.equal(made.status, 201);
   await cards.prepare("UPDATE cards SET status = ? WHERE code = ?").bind(status, code).run();
   const home = cookie(await homePost("/api/login", { code, pin: `pin-of-${name}` }));
+  who[name] = { home, cookie: await carry(home) };
+  const row = await cards.prepare("SELECT c.card_id AS id, p.epoch FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.code = ?").bind(code).first();
+  Object.assign(who[name], row);
+}
+/** Carries a sign-in on Home to the Bureau. Returns its cookie there. */
+async function carry(home) {
   const verifier = randomBytes(32).toString("base64url");
   const { url } = await (await homePost("/api/pass", { site: "information", challenge: createHash("sha256").update(verifier).digest("hex") }, home)).json();
   assert.ok(url.startsWith(`${INFORMATION}/#pass=`));
   const r = await mf.dispatchFetch(`${INFORMATION}/api/sso`, { method: "POST", headers: { Origin: INFORMATION }, body: JSON.stringify({ pass: url.split("=")[1], verifier }) });
   assert.equal(r.status, 200);
-  const row = await cards.prepare("SELECT c.card_id AS id, p.epoch FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.code = ?").bind(code).first();
-  who[name] = { ...row, home, cookie: cookie(r) };
+  return cookie(r);
 }
 async function call(name, method, path, body, headers = {}) {
   const r = await mf.dispatchFetch(INFORMATION + path, { method, headers: { ...(name ? { Cookie: who[name].cookie } : {}), ...(method === "POST" ? { Origin: INFORMATION } : {}), ...headers }, body: body instanceof Uint8Array ? body : body && JSON.stringify(body) });
@@ -142,7 +147,7 @@ test("documents: only known kinds and sizes; public records can be shared, priva
   const add = (rid, data) => records.prepare("INSERT INTO records (col, id, data, updated) VALUES ('docs', ?, ?, 0)").bind(rid, JSON.stringify(data)).run();
   await add("cg-open", { name: "Open law", num: "CG-1" });
   await add("cg-hidden", { name: "Hidden law", num: "CG-2", private: true });
-  assert.deepEqual((await get("teen", "/api/records?q=law")).data.records, [{ id: "cg-open", name: "Open law", num: "CG-1" }]);
+  assert.deepEqual((await get(null, "/api/records?q=law")).data.records, [{ id: "cg-open", name: "Open law", num: "CG-1", kind: "", date: "" }]);
   assert.equal((await send("teen", id, "", [], ["cg-hidden"])).status, 404);
   assert.equal((await send("teen", id, "", [], ["cg-open"])).status, 201);
   assert.equal((await get("teen2", `/api/chats/${id}`)).data.messages.at(-1).records[0].name, "Open law");
@@ -175,6 +180,55 @@ test("officials read a conversation only while it is reported, and never judge t
   await send("teen", own, "Hello");
   await post("teen", `/api/chats/${own}/report`, { reason: "Rude" });
   assert.equal((await get("boss", "/api/reports")).data.reports.length, 0);
+});
+
+test("only the admin sign-in sees the card database, and can choose officials", async () => {
+  for (const name of [null, "waiting", "teen", "boss"]) {
+    assert.equal((await get(name, "/api/cards")).status, 403);
+    assert.equal((await get(name, `/api/cards/${who.teen.id}/photo`)).status, 403);
+    assert.equal((await post(name, `/api/cards/${who.adult.id}/desks`, { desks: ["news"] })).status, 403);
+  }
+  const home = cookie(await homePost("/api/login", { code: MASTER, pin: MASTER_PIN }));
+  who.admin = { home, cookie: await carry(home) };
+  // Home still refuses to carry the master login anywhere else.
+  assert.equal((await homePost("/api/pass", { site: "records", challenge: "0".repeat(64) }, home)).status, 403);
+
+  await cards.prepare("INSERT INTO photos (code, photo) VALUES ('4000000000003', ?)").bind(Buffer.from("jpeg").toString("base64")).run();
+  const list = (await get("admin", "/api/cards")).data.cards;
+  assert.equal(list.length, 5);
+  const teen = list.find((c) => c.id === who.teen.id);
+  assert.deepEqual([teen.code, teen.dob, teen.ready, "epoch" in teen], ["4000000000003", "2012-05-05", true, false]);
+  assert.equal(new TextDecoder().decode((await get("admin", `/api/cards/${teen.id}/photo`)).data), "jpeg");
+
+  assert.equal((await post("admin", `/api/cards/${who.waiting.id}/desks`, { desks: ["news"] })).status, 409);
+  assert.deepEqual((await post("admin", `/api/cards/${who.adult.id}/desks`, { desks: ["news", "cards", "x"] })).data.desks, ["news"]);
+  assert.equal((await post("adult", "/api/posts", { desk: "news", title: "By adult", body: "x" })).status, 201);
+  await post("admin", `/api/cards/${who.adult.id}/desks`, { desks: [] });
+  assert.equal((await post("adult", "/api/posts", { desk: "news", title: "x", body: "x" })).status, 403);
+
+  assert.equal((await post("admin", "/api/posts", { desk: "distribution", title: "From the office", body: "x" })).data.post.by_name, "Founder's office");
+  assert.equal((await get("admin", "/api/posts?desk=distribution")).status, 200);
+  assert.equal((await get("admin", "/api/chats")).status, 403);
+  assert.equal((await get("admin", "/api/people?q=test")).status, 403);
+  assert.equal((await get("admin", "/api/reports")).data.reports.length, 1); // the one about an official's own conversation
+
+  // CAP Cards, shown on this site, takes the same sign-ins.
+  const page = await get(null, "/cards/");
+  assert.match(new TextDecoder().decode(page.data), /<title>CAP Cards<\/title>/);
+  assert.equal((await get("admin", "/cards/api/me")).data.role, "master");
+  assert.equal((await get("teen", "/cards/api/me")).data.card.code, "4000000000003");
+  assert.equal((await get(null, "/cards/api/me")).status, 401);
+  assert.equal((await call(null, "GET", "/cards/api/me", undefined, { "X-Cap-Ref": who.admin.cookie.split("=")[1] })).status, 401);
+  assert.equal((await mf.dispatchFetch("https://cards.capgov.workers.dev/api/me", { headers: { "X-Cap-Ref": who.admin.cookie.split("=")[1] } })).status, 401);
+  assert.equal((await post("boss", "/cards/api/admin/delete", { code: "4000000000005" })).status, 403);
+  assert.equal((await call("admin", "POST", "/cards/api/admin/delete", { code: "4000000000005" }, { Origin: HOME })).status, 403);
+  assert.equal((await post("admin", "/cards/api/admin/save", { code: "4000000000009", full_name: "Made Here", rank: "citizen", dob: "2000-01-01", registered: "2026-12-01", renewed: null })).status, 201);
+  assert.equal((await post("admin", "/cards/api/admin/delete", { code: "4000000000005" })).status, 200);
+  assert.deepEqual((await get("admin", "/api/cards")).data.cards.map((c) => c.name).filter((n) => /Made|waiting/.test(n)), ["Made Here"]);
+
+  await homePost("/api/logout", {}, home);
+  assert.equal((await get("admin", "/api/cards")).status, 403);
+  assert.equal((await get("admin", "/cards/api/me")).status, 401);
 });
 
 test("a PIN reset closes old conversations and takes powers away", async () => {

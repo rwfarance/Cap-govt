@@ -17,6 +17,8 @@ Everyone signs in here once, with their CAP code and their PIN or password. A ca
 3. The site's Worker calls `HOME.redeem(site, pass, verifier)` and keeps the `ref` it gets.
 4. On every request the site calls `HOME.check(site, ref)`. Signing out anywhere, changing or resetting the PIN, or deleting the card ends it at once.
 
+The master login is carried only to the Bureau of Information, where `check` returns `{master, until}` and no card.
+
 `check` also says whether the card is approved. Give powers to approved cards only.
 
 `pin_epoch` changes when the master resets a PIN, but not when the member changes it. Whoever has the member number chooses the PIN after a reset, so a site that gives a card special powers must tie them to `pin_epoch` as well (Government Records does).

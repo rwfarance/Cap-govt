@@ -15,7 +15,8 @@
   ],
   "services": [
     { "binding": "HOME", "service": "home", "entrypoint": "Sso" },
-    { "binding": "RECORDS", "service": "cap-records" }
+    { "binding": "RECORDS", "service": "cap-records" },
+    { "binding": "CARDS", "service": "cards", "entrypoint": "Bureau" }
   ],
   // Secret (never committed): MAIL_KEY = 32 random bytes in base64. Losing it loses every message.
   "observability": { "enabled": true }
