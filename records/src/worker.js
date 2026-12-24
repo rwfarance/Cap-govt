@@ -225,6 +225,8 @@ async function identify(req, env) {
   if (!cap) return { official: null, member: null };
   const { who } = cap, member = { name: who.full_name, approved: who.status === 'approved', relink: false };
   const o = await env.DB.prepare('SELECT * FROM officials WHERE card_id = ?').bind(who.card_id).first();
+  // A founder's CAP card is an admin on every site, so here it is a Founder too. Home says so only while that holds.
+  if (who.admin && member.approved) return { official: { ...(o ? view(o) : { id: 'cap-' + who.card_id, name: who.full_name, title: '' }), role: 'Founder', active: true, founder: true, perms: [...PERMS], cap: true }, member };
   if (!o || !o.active || !member.approved) return { official: null, member };
   // After a PIN reset, whoever has the member number chooses the next PIN. So the card gives an official's
   // powers only under the PIN it was connected with, until a Founder's new one-time link connects it again.
@@ -891,7 +893,7 @@ async function setVisibility(env, by, id, priv, seen) {
 }
 
 // For the Bureau of Information only (a service binding, not reachable from the web): its admin sign-in sees every
-// record there, and can make one public or private. Home is asked each time whose sign-in the `ref` is.
+// record there, can make one public or private, and sets what each CAP card may do here. Home is asked each time whose sign-in the `ref` is.
 export class Bureau extends WorkerEntrypoint {
   // Who changes it, for the history: the master login, or a member whose card Home has made an admin. Null for anyone else.
   async admin(ref) { const who = await this.env.HOME.check('information', ref); return who?.master ? 'Admin sign-in (Bureau of Information)' : who?.admin ? who.full_name : null; }
@@ -907,6 +909,49 @@ export class Bureau extends WorkerEntrypoint {
     await schema(this.env);
     const r = await setVisibility(this.env, by, String(id), priv, seen);
     return { status: r.status, error: (await r.json()).error };
+  }
+  // The officials with a CAP card, and the PIN their powers were given under.
+  async officials(ref) {
+    if (!await this.admin(ref)) return null;
+    await schema(this.env);
+    const rs = (await this.env.DB.prepare('SELECT * FROM officials WHERE card_id IS NOT NULL AND active = 1').all()).results;
+    return rs.map(o => ({ card_id: o.card_id, epoch: o.card_pin, founder: o.role === 'Founder', perms: permsOf(o) }));
+  }
+  // Makes the card's owner an official with these permissions. With none, the official is switched off, because any
+  // official can see the private records.
+  async setPerms(ref, cardId, perms) {
+    const { env } = this, fail = (status, error) => ({ status, error });
+    if (!await this.admin(ref)) return fail(403, 'Sign in again as the admin.');
+    if (!env.CARDS_DB) return fail(503, 'The CAP cards are not connected to Government Records.');
+    await schema(env);
+    const list = PERMS.filter(p => Array.isArray(perms) && perms.includes(p)), now = Date.now();
+    const o = await env.DB.prepare('SELECT * FROM officials WHERE card_id = ?').bind(cardId).first();
+    if (o?.role === 'Founder') return fail(409, 'They are a Founder in Government Records. Change that on its Officials page.');
+    if (!list.length) {
+      if (o) await env.DB.batch([
+        env.DB.prepare("UPDATE officials SET perms = '[]', active = 0, sess = ?, updated = ? WHERE id = ? AND role != 'Founder'").bind(rand(), now, o.id),
+        env.DB.prepare('DELETE FROM link_tokens WHERE official = ? AND used IS NULL').bind(o.id),
+      ]);
+      return { status: 200, perms: [] };
+    }
+    const card = await env.CARDS_DB.prepare("SELECT c.full_name, p.epoch FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.card_id = ? AND c.status = 'approved'").bind(cardId).first();
+    if (!card?.epoch) return fail(409, 'Approve this card first, and have its owner choose a PIN.');
+    if (o) {
+      await env.DB.prepare("UPDATE officials SET perms = ?, active = 1, card_pin = ?, card_name = ?, updated = ? WHERE id = ? AND role != 'Founder'").bind(JSON.stringify(list), card.epoch, card.full_name, now, o.id).run();
+      return { status: 200, perms: list };
+    }
+    // Someone who already signs in there with a code would become two officials.
+    if (await env.DB.prepare('SELECT 1 AS x FROM officials WHERE card_id IS NULL AND active = 1 AND name = ? COLLATE NOCASE').bind(card.full_name).first())
+      return fail(409, `${card.full_name} is already an official in Government Records with a sign-in code. On its Officials page, make them a one-time link and have them connect their CAP card. Then you can set this here.`);
+    const code = newCode();
+    try {
+      await env.DB.prepare("INSERT INTO officials (id, name, role, title, code, code_hash, perms, active, sess, created, updated, card_id, card_pin, card_name) VALUES (?, ?, 'Official', '', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)")
+        .bind('o' + hex(crypto.getRandomValues(new Uint8Array(6))), card.full_name, code, await codeHash(code), JSON.stringify(list), rand(), now, now, cardId, card.epoch, card.full_name).run();
+    } catch (e) {
+      if (/UNIQUE/i.test(e.message)) return fail(409, 'This card changed at the same moment. Try again.');
+      throw e;
+    }
+    return { status: 200, perms: list };
   }
 }
 

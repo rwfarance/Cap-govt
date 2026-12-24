@@ -19,11 +19,13 @@ Everyone signs in here once, with their CAP code and their PIN or password. A ca
 
 The master login is carried only to the Bureau of Information, where `check` returns `{master, until}` and no card.
 
-**Admin cards.** A card in the table `admins` (`migrations/0005`) also opens what the master login opens, on Home, the Bureau of Information and CAP Cards. It needs the card's number and its PIN, as always. `check` then says `admin: true`, only to the Bureau. The row names the PIN's epoch, so a PIN reset ends it. Add one by hand, only after the owner has chosen a PIN and somebody has confirmed that it was them:
+**Admin cards.** Every approved founder's card is an admin: it opens what the master login opens, on Home, the Bureau of Information, CAP Cards and Government Records (there `check` says `admin: true`). The rank alone isn't enough, because anyone can choose it for a new card. The card must also be in the table `admins` (`migrations/0005`) with the epoch of its present PIN, so a PIN reset ends it. `Sso.trustFounder` puts it there:
 
-```sql
-INSERT OR REPLACE INTO admins (card_id, epoch, added) VALUES ('<card_id>', '<pins.epoch of that card>', unixepoch() * 1000);
-```
+- by itself when an admin approves a founder's card, makes one, or gives a card the rank;
+- after a PIN reset, or for a founder who chose a PIN later, when an admin presses **Turn on admin tools** in the Bureau's card database, once they have checked who chose the PIN;
+- by itself for the card whose number is the master number (`ADMIN_CODE` on Cards), when it is opened with the master PIN. That number and PIN then open the card and the admin tools together, and changing the PIN on Home changes the master PIN.
+
+Changing the rank ends it at once.
 
 `check` also says whether the card is approved. Give powers to approved cards only.
 

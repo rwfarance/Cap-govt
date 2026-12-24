@@ -557,20 +557,23 @@ const cardButtons = () => [
 
 const STATUS = { approved: "Approved", pending: "Waiting for approval", rejected: "Rejected" };
 const JOBS = { news: "Post news and run the calendar", distribution: "Send newsletters", mail: "Handle reported conversations" };
+const RECORD_JOBS = { draft: "Draft documents", file: "File PDFs", seal: "Seal records", notarize: "Notarize", amend: "Open amendments" };
 
 function memberCard(c, redraw) {
   const date = (d) => (d && isDay(d) ? dayText(d, { month: "short", day: "numeric", year: "numeric" }) : "None");
   const row = (k, v) => [el("dt", {}, k), el("dd", {}, v)];
   const jobs = el("p", { class: "small mute" });
-  const drawJobs = () => (jobs.textContent = c.desks.length ? "Official of the Bureau" : "");
+  const drawJobs = () => (jobs.textContent = c.admin ? "Administrator" : [c.desks.length && "Official of the Bureau", c.records.length && (c.records === "founder" ? "Founder in Government Records" : "Official of Government Records")].filter(Boolean).join(" · "));
   drawJobs();
   const status = el("p", { class: "small", role: "status" });
-  const boxes = Object.entries(JOBS).map(([d, text]) => {
-    const input = el("input", { type: "checkbox", id: `${d}-${c.id}`, checked: c.desks.includes(d), onchange: async () => {
-      const wanted = input.checked ? [...c.desks, d] : c.desks.filter((x) => x !== d);
+  /** Checkboxes for one site's permissions. `key` is both where they are on the card and the address that saves them. */
+  const group = (title, names, key, field, note) => el("fieldset", { class: "perms" }, el("legend", {}, title), Object.entries(names).map(([p, text]) => {
+    const id = `${key}-${p}-${c.id}`;
+    const input = el("input", { type: "checkbox", id, checked: c[key].includes(p), onchange: async () => {
+      const wanted = input.checked ? [...c[key], p] : c[key].filter((x) => x !== p);
       for (const i of details.querySelectorAll("input")) i.disabled = true;
       try {
-        c.desks = (await api("POST", `/api/cards/${c.id}/desks`, { desks: wanted })).desks;
+        c[key] = (await api("POST", `/api/cards/${c.id}/${key}`, { [field]: wanted }))[key];
         status.textContent = "Saved.";
       } catch (err) {
         input.checked = !input.checked;
@@ -579,8 +582,19 @@ function memberCard(c, redraw) {
       for (const i of details.querySelectorAll("input")) i.disabled = false;
       drawJobs();
     } });
-    return el("label", { class: "check small", for: `${d}-${c.id}` }, input, text);
-  });
+    return el("label", { class: "check small", for: id }, input, text);
+  }), note && el("p", { class: "small mute" }, note));
+  const permissions = () => {
+    if (c.admin) return el("p", { class: "small" }, "Founders are admins. They can do everything on every site.");
+    if (!c.ready) return el("p", { class: "small mute" }, "Available once the card is approved and its owner has chosen a PIN.");
+    if (c.rank === "founder") return [
+      el("p", { class: "small" }, "This founder's PIN is new. Ask them if they chose it themself, then turn on their admin tools."),
+      el("button", { class: "btn", type: "button", onclick: (e) => busy(e.currentTarget, () => change(() => api("POST", `/api/cards/${c.id}/admin`))) }, "Turn on admin tools")];
+    return [
+      group("Bureau of Information", JOBS, "desks", "desks"),
+      c.records === "founder" ? el("p", { class: "small mute" }, "In Government Records they are a Founder and can do everything.") : group("Government Records", RECORD_JOBS, "records", "perms", "Any of these also lets them see the private documents."),
+      status];
+  };
   const change = async (work) => { await work(); await redraw(); };
   const review = (decision, label) => el("button", { class: "btn", type: "button", onclick: (e) => busy(e.currentTarget, async () => {
     const ask = (anyway) => api("POST", "/cards/api/admin/review", { code: c.code, decision, anyway });
@@ -589,7 +603,7 @@ function memberCard(c, redraw) {
       await change(() => ask(b.dataset.sure === "1"));
     } catch (err) {
       if (!err.unconfirmed) throw err;
-      (b.dataset.sure = "1"), (b.textContent = "Email not confirmed. Approve anyway?");
+      (b.dataset.sure = "1"), (b.textContent = "Approve anyway?"), (jobs.textContent = err.message);
     }
   }) }, label);
   let sure = false;
@@ -602,7 +616,7 @@ function memberCard(c, redraw) {
       if (!sure) return (sure = true), (b.textContent = "Delete for good?");
       busy(b, () => change(() => api("POST", "/cards/api/admin/delete", { code: c.code })));
     } }, "Delete"));
-  const details = el("details", {}, el("summary", {}, "What they can do here"), c.ready ? [boxes, status] : el("p", { class: "small mute" }, "Available once the card is approved and its owner has chosen a PIN."));
+  const details = el("details", {}, el("summary", {}, "Permissions"), permissions());
   return el("li", { class: "panel" },
     el("div", { class: "idcard" },
       c.photo ? el("img", { src: globalThis.preview ? "" : `/api/cards/${c.id}/photo`, alt: "", loading: "lazy" }) : face(c.name),

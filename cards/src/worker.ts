@@ -47,6 +47,8 @@ export interface Env {
     verifyCode(cardId: string, code: string): Promise<boolean>;
     emailState(cardId: string): Promise<"confirmed" | "waiting" | "none">;
     forget(cardId: string): Promise<void>;
+    /** Gives an approved founder's card the admin tools on every site. */
+    trustFounder(cardId: string): Promise<boolean>;
   };
 }
 
@@ -332,7 +334,7 @@ async function login(env: Env, key: string, input: Record<string, unknown>): Pro
     if (!(await checkPin(pin, stored))) throw new HttpError(401, "That PIN isn't right.");
     await attempt.release();
     const pinVer = await getPinVer(env);
-    return json({ role: "master", token: await signToken({ role: "master", pinVer }, env.SESSION_KEY) });
+    return json({ role: "master", token: await signToken({ role: "master", pinVer }, env.SESSION_KEY), ...(await masterCard(env, pin)) });
   }
 
   const card = await getCard(env, code);
@@ -411,6 +413,15 @@ async function firstPin(env: Env, id: string, pin: string): Promise<string | nul
     .bind(id, await hashPin(pin), tag, Date.now())
     .first();
   return row ? tag : null;
+}
+
+/** The master number can also be the number of a member's card. That card then belongs to the master login and has the
+ *  same PIN: `member` is its sign-in, for Home, which opens the card and the admin tools together. */
+async function masterCard(env: Env, pin: string): Promise<{ member?: string }> {
+  if ((await getCard(env, env.ADMIN_CODE))?.status !== "approved") return {};
+  const { id, pin: stored } = await cardPin(env, env.ADMIN_CODE);
+  const tag = stored?.tag ?? (await firstPin(env, id, pin)) ?? (await cardPin(env, env.ADMIN_CODE)).pin?.tag;
+  return tag ? { member: await signToken({ role: "member", id, tag }, env.SESSION_KEY) } : {};
 }
 
 /** Checks a member's PIN. The try is counted against the card first, so parallel guesses can't slip past. */
@@ -764,14 +775,26 @@ async function reviewCard(env: Env, input: Record<string, unknown>): Promise<Res
   if (!/^\d{13}$/.test(code) || (decision !== "approve" && decision !== "reject")) throw new HttpError(400, "Bad request.");
   const status: CardStatus = decision === "approve" ? "approved" : "rejected";
   if (status === "approved" && input.anyway !== true) {
-    const { card_id } = (await env.DB.prepare("SELECT card_id FROM cards WHERE code = ?").bind(code).first<{ card_id: string | null }>()) ?? {};
+    const { card_id, rank } = (await env.DB.prepare("SELECT card_id, rank FROM cards WHERE code = ?").bind(code).first<{ card_id: string | null; rank: string }>()) ?? {};
     // If Home can't say, the master decides.
     const state = card_id ? await env.HOME?.emailState(card_id).catch(() => undefined) : undefined;
-    if (state === "waiting" || state === "none") throw new HttpError(409, "This member hasn't confirmed their email yet.", { unconfirmed: true });
+    const why = [
+      ...(rank === "founder" ? ["This card says Founder, and founders get every admin tool. Approve it only if you know them."] : []),
+      ...(state === "waiting" || state === "none" ? ["This member hasn't confirmed their email yet."] : []),
+    ];
+    if (why.length) throw new HttpError(409, why.join(" "), { unconfirmed: true });
   }
   const res = await env.DB.prepare("UPDATE cards SET status = ?1, updated = ?2, unverified = CASE WHEN ?1 = 'approved' THEN 0 ELSE unverified END WHERE code = ?3 RETURNING code").bind(status, Date.now(), code).all();
   if (!res.results.length) throw new HttpError(404, "That card no longer exists.");
+  if (status === "approved") await trustFounder(env, code);
   return json({ card: await getCard(env, code) });
+}
+
+/** An admin just approved this card or made it a founder's: a founder is an admin on every site. Home refuses any other
+ *  card. If Home doesn't answer, an admin can still turn it on in the card database. */
+async function trustFounder(env: Env, code: string): Promise<void> {
+  const row = await env.DB.prepare("SELECT card_id FROM cards WHERE code = ? AND rank = 'founder'").bind(code).first<{ card_id: string | null }>();
+  if (row?.card_id) await env.HOME?.trustFounder(row.card_id).catch((err: unknown) => console.error("A founder wasn't made an admin", err));
 }
 
 /** The cards with these numbers, as they are now; numbers no longer in use are simply absent. */
@@ -807,10 +830,12 @@ async function adminSave(env: Env, input: Record<string, unknown>): Promise<Resp
     const emailed = (await welcome(env, { card_id: made.id, code: fields.code, name: fields.full_name, email, pin })) === "sent";
     // Nobody was told the starter PIN, so let the member choose one instead.
     if (!emailed) await env.DB.prepare("DELETE FROM pins WHERE card_id = ? AND tag = ?").bind(made.id, made.tag).run();
+    else await trustFounder(env, fields.code);
     return json({ card: await getCard(env, fields.code), emailed }, 201);
   }
 
-  if (!(await getCard(env, original))) throw new HttpError(404, "That card no longer exists.");
+  const before = await getCard(env, original);
+  if (!before) throw new HttpError(404, "That card no longer exists.");
   if (fields.code !== original && (await getCard(env, fields.code))) throw takenError();
   const sets = ["code = ?", "full_name = ?", "name_key = ?", "rank = ?", "dob = ?", "registered = ?", "renewed = ?", "updated = ?"];
   const args: unknown[] = [fields.code, fields.full_name, nameKey(fields.full_name), fields.rank, fields.dob, fields.registered, fields.renewed, now];
@@ -854,6 +879,7 @@ async function adminSave(env: Env, input: Record<string, unknown>): Promise<Resp
     throw err;
   }
   if (!updated) throw new HttpError(404, "That card no longer exists.");
+  if (before.rank !== "founder") await trustFounder(env, fields.code);
   return json({ card: await getCard(env, fields.code) });
 }
 
@@ -891,11 +917,14 @@ async function changePin(env: Env, key: string, input: Record<string, unknown>):
   }
   await attempt.release();
   const pinVer = (await getPinVer(env)) + 1;
+  const hash = await hashPin(next);
   await env.DB.batch([
-    env.DB.prepare("INSERT INTO meta (k, v) VALUES ('pin', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v").bind(await hashPin(next)),
+    env.DB.prepare("INSERT INTO meta (k, v) VALUES ('pin', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v").bind(hash),
+    // The card with the master number has the same PIN; the new tag ends its sign-ins too.
+    env.DB.prepare("UPDATE pins SET hash = ?, tag = ?, updated = ? WHERE card_id = (SELECT card_id FROM cards WHERE code = ?)").bind(hash, randomId(), Date.now(), env.ADMIN_CODE),
     env.DB.prepare("INSERT INTO meta (k, v) VALUES ('pin_ver', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v").bind(String(pinVer)),
   ]);
-  return json({ token: await signToken({ role: "master", pinVer }, env.SESSION_KEY) });
+  return json({ token: await signToken({ role: "master", pinVer }, env.SESSION_KEY), ...(await masterCard(env, next)) });
 }
 
 // ---------- data helpers ----------

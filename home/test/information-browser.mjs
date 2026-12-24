@@ -86,9 +86,12 @@ try {
   const boss = await enter(MASTER, MASTER_PIN, "cards", "Card database");
   await boss.getByText("2 of 2 cards").waitFor();
   await boss.getByLabel("Search by name or number").fill("ben");
-  await boss.getByText("What they can do here").click();
+  await boss.getByText("Permissions").click();
   await boss.getByLabel("Send newsletters").check();
   await boss.getByText("Saved.").waitFor();
+  await boss.getByLabel("Seal records").check();
+  await boss.getByText("Official of the Bureau · Official of Government Records").waitFor();
+  if (process.env.SHOTS) await boss.screenshot({ path: `${process.env.SHOTS}/permissions.png`, fullPage: true });
   await b.goto(`${INFORMATION}/#distribution`);
   await b.getByRole("button", { name: "Write a newsletter" }).waitFor();
   await boss.getByRole("button", { name: "Make a card" }).click();
@@ -149,6 +152,7 @@ try {
   await seen(0);
   ok("the admin makes a document public and private on the Documents page");
 
+  await cards.prepare("UPDATE cards SET rank = 'founder' WHERE card_id = ?").bind(ada.card_id).run();
   await home.prepare("INSERT INTO admins (card_id, epoch, added) VALUES (?, ?, 0)").bind(ada.card_id, ada.epoch).run();
   await a.goto("https://home.capgov.workers.dev/");
   await a.getByRole("heading", { name: "Manage the list" }).waitFor();

@@ -305,3 +305,124 @@ test("a member's card can be made an admin: what the master login opens, plus th
   await shut();
   await cards.prepare("UPDATE pins SET epoch = ? WHERE card_id = ?").bind(who.adult.epoch, who.adult.id).run();
 });
+
+test("a card with the admin number and the admin sign-in are one account: one number, one PIN", async () => {
+  await cards.prepare("INSERT INTO cards (code, full_name, rank, dob, registered, created, updated, status, card_id, name_key) VALUES (?, 'Test chief', 'founder', '1980-01-01', '2026-12-01', 1, 1, 'pending', 'chief-card', 'test chief')").bind(MASTER).run();
+  const login = (pin) => homePost("/api/login", { code: MASTER, pin });
+  const me = async (c) => (await mf.dispatchFetch(`${HOME}/api/me`, { headers: { Cookie: c } })).json();
+  assert.equal((await me(cookie(await login(MASTER_PIN)))).role, "master", "a card that isn't approved gives nothing");
+  await cards.prepare("UPDATE cards SET status = 'approved' WHERE card_id = 'chief-card'").run();
+  // The number alone never offers to choose a PIN, and a made-up one is refused.
+  assert.deepEqual(await (await homePost("/api/login", { code: MASTER })).json(), { needPin: true });
+  assert.equal((await homePost("/api/login", { code: MASTER, newPin: "a-new-pin-1234" })).headers.get("Set-Cookie"), null);
+  assert.equal((await login("a-new-pin-1234")).status, 401);
+
+  const home = cookie(await login(MASTER_PIN));
+  const chief = await me(home);
+  assert.deepEqual([chief.role, chief.admin, chief.card.full_name], ["member", true, "Test chief"]);
+  who.chief = { home, cookie: await carry(home) };
+  assert.equal((await get("chief", "/api/cards")).status, 200);
+  assert.equal((await get("chief", "/api/chats")).status, 200);
+  assert.equal((await get("chief", "/cards/api/me")).data.role, "master");
+  assert.ok((await get("adult", "/api/people?q=chief")).data.people.length === 1, "members can find the card's owner");
+
+  // Changing the PIN on Home changes the admin PIN and ends every other sign-in.
+  const other = cookie(await login(MASTER_PIN));
+  const next = "another-admin-pin-77";
+  assert.equal((await homePost("/api/password", { current: MASTER_PIN, next: "short-one" }, home)).status, 400);
+  assert.equal((await homePost("/api/password", { current: MASTER_PIN, next }, home)).status, 200);
+  assert.equal((await me(home)).admin, true);
+  assert.equal((await me(other)).role, null);
+  assert.equal((await login(MASTER_PIN)).status, 401);
+  const again = cookie(await login(next));
+  assert.equal((await me(again)).admin, true);
+  assert.equal((await homePost("/api/password", { current: next, next: MASTER_PIN }, again)).status, 200);
+  // Resetting the card's PIN from the card list leaves the admin PIN as it is.
+  who.chief.home = cookie(await login(MASTER_PIN));
+  who.chief.cookie = await carry(who.chief.home);
+  assert.equal((await post("chief", "/cards/api/admin/reset-pin", { code: MASTER })).status, 200);
+  assert.equal((await me(who.chief.home)).role, null);
+  assert.equal((await me(cookie(await login(MASTER_PIN)))).admin, true);
+});
+
+test("every approved founder is an admin on all the sites, once an admin has vouched for them", async () => {
+  await cards.prepare("DELETE FROM cards WHERE card_id = 'chief-card'").run();
+  const home = cookie(await homePost("/api/login", { code: MASTER, pin: MASTER_PIN }));
+  who.admin = { home, cookie: await carry(home) };
+  const review = (body) => post("admin", "/cards/api/admin/review", { decision: "approve", ...body });
+  const isAdmin = async (name) => (await get(name, "/api/me")).data.me.admin;
+  const card = async (id) => (await get("admin", "/api/cards")).data.cards.find((c) => c.id === id);
+
+  // Calling yourself a founder on a new card gives nothing until an admin approves it, and they are warned first.
+  await signIn("fresh", "4000000000021", "1985-01-01", "pending");
+  assert.equal(await isAdmin("fresh"), false);
+  const asked = await review({ code: "4000000000021" });
+  assert.deepEqual([asked.status, asked.data.unconfirmed], [409, true]);
+  assert.match(asked.data.error, /founders get every admin tool/);
+  assert.equal((await review({ code: "4000000000021", anyway: true })).status, 200);
+  assert.equal(await isAdmin("fresh"), true);
+  assert.equal((await card(who.fresh.id)).admin, true);
+  assert.equal((await get("fresh", "/cards/api/me")).data.role, "master");
+
+  // Another rank ends it at once, and the rank given by an admin brings it back.
+  const save = (rank) => post("fresh", "/cards/api/admin/save", { original_code: "4000000000021", code: "4000000000021", full_name: "Test fresh", rank, dob: "1985-01-01", registered: "2026-12-01", renewed: null });
+  assert.equal((await save("citizen")).status, 200);
+  assert.equal(await isAdmin("fresh"), false);
+  assert.equal((await save("founder")).status, 403);
+  const { data } = await post("admin", "/cards/api/admin/save", { original_code: "4000000000021", code: "4000000000021", full_name: "Test fresh", rank: "founder", dob: "1985-01-01", registered: "2026-12-01", renewed: null });
+  assert.equal(data.card.rank, "founder");
+  assert.equal(await isAdmin("fresh"), true);
+
+  // After a PIN reset, whoever has the number chooses the PIN: an admin has to turn it on again.
+  await post("admin", "/cards/api/admin/reset-pin", { code: "4000000000021" });
+  assert.equal((await post("admin", `/api/cards/${who.fresh.id}/admin`)).status, 409);
+  const again = cookie(await homePost("/api/login", { code: "4000000000021", newPin: "a-chosen-pin-55" }));
+  who.fresh.home = again;
+  who.fresh.cookie = await carry(again);
+  assert.equal(await isAdmin("fresh"), false);
+  assert.equal((await post("fresh", `/api/cards/${who.fresh.id}/admin`)).status, 403);
+  assert.equal((await post("admin", `/api/cards/${who.fresh.id}/admin`)).status, 200);
+  assert.equal(await isAdmin("fresh"), true);
+  // Nobody who isn't a founder can be made one this way.
+  await cards.prepare("UPDATE cards SET rank = 'governor' WHERE card_id = ?").bind(who.boss.id).run();
+  assert.equal((await post("fresh", `/api/cards/${who.boss.id}/admin`)).status, 409);
+});
+
+test("a founder sets what others may do in the Bureau and in Government Records", async () => {
+  const RECORDS = "https://cap-records.capgov.workers.dev";
+  const recordsMe = async (name) => {
+    const verifier = randomBytes(32).toString("base64url");
+    const { url } = await (await homePost("/api/pass", { site: "records", challenge: createHash("sha256").update(verifier).digest("hex") }, who[name].home)).json();
+    const r = await mf.dispatchFetch(`${RECORDS}/api/sso`, { method: "POST", headers: { Origin: RECORDS, "x-cg": "1" }, body: JSON.stringify({ pass: url.split("=")[1], verifier }) });
+    assert.equal(r.status, 200);
+    const c = r.headers.getSetCookie().map((x) => x.split(";")[0]).find((x) => x.startsWith("__Host-cg_c="));
+    return async () => (await (await mf.dispatchFetch(`${RECORDS}/api/session`, { headers: { Cookie: c } })).json()).official;
+  };
+  const chief = await (await recordsMe("fresh"))();
+  assert.deepEqual([chief.founder, chief.name], [true, "Test fresh"]);
+
+  const set = (by, perms) => post(by, `/api/cards/${who.boss.id}/records`, { perms });
+  const theirs = await recordsMe("boss");
+  assert.equal(await theirs(), null);
+  assert.equal((await set("boss", ["seal"])).status, 403);
+  assert.equal((await set("teen", ["seal"])).status, 403);
+  assert.deepEqual((await set("fresh", ["seal", "draft", "founder"])).data.records, ["draft", "seal"]);
+  assert.deepEqual([(await theirs()).perms, (await theirs()).founder], [["draft", "seal"], false]);
+  assert.deepEqual((await get("fresh", "/api/cards")).data.cards.find((c) => c.id === who.boss.id).records, ["draft", "seal"]);
+  assert.deepEqual((await post("fresh", `/api/cards/${who.boss.id}/desks`, { desks: ["news"] })).data.desks, ["news"]);
+  assert.deepEqual((await set("fresh", [])).data.records, []);
+  assert.equal(await theirs(), null, "with no permissions they no longer see private records");
+  assert.deepEqual((await set("fresh", ["file"])).data.records, ["file"]);
+  assert.equal((await records.prepare("SELECT COUNT(*) AS n FROM officials WHERE card_id = ?").bind(who.boss.id).first()).n, 1);
+  // Not under a PIN chosen after a reset.
+  await cards.prepare("UPDATE pins SET epoch = 'after-a-reset' WHERE card_id = ?").bind(who.boss.id).run();
+  assert.equal(await theirs(), null);
+  assert.deepEqual((await get("fresh", "/api/cards")).data.cards.find((c) => c.id === who.boss.id).records, []);
+
+  // A Founder of Government Records, and an official who still signs in with a code, are managed there.
+  await records.prepare("UPDATE officials SET role = 'Founder' WHERE card_id = ?").bind(who.boss.id).run();
+  assert.equal((await set("fresh", [])).status, 409);
+  await records.prepare("INSERT INTO officials (id, name, role, code, code_hash, created, updated) VALUES ('o1', 'test ADULT', 'Official', 'x', 'x', 0, 0)").run();
+  const twin = await post("fresh", `/api/cards/${who.adult.id}/records`, { perms: ["draft"] });
+  assert.deepEqual([twin.status, /one-time link/.test(twin.data.error)], [409, true]);
+});

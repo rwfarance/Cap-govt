@@ -11,5 +11,6 @@ export class Sso extends WorkerEntrypoint {
   verifyCode(id, code) { return code === "123456"; }
   emailState() { return "confirmed"; }
   forget() {}
+  trustFounder() { return true; }
 }
 export default { fetch: () => new Response("stub") };

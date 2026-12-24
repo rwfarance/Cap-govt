@@ -21,7 +21,7 @@
   ];
   const people = [["Avery Sample", "citizen"], ["Jordan Sample", "archivist"], ["Morgan Example", "registrar"], ["Riley Example", "resident"]].map(([name, rank]) => ({ id: id(), name, rank }));
   const records = [["Cap Law: Law Section 1", "CG-LW-001", "Law", "2026-12-18"], ["Document Custody, Creation, and Integrity Charter", "CG-DC-001", "Charter", "2026-12-17"], ["North Yasin Korea", "CG-NYK-001", "Act of Recognition", "2026-12-15"], ["Biltmore University School of Trade and Economics", "CG-BU-FA-003", "Act of Recognition", "2026-10-06"], ["Founder Representation and Signing Authorization", "CG-FA-001", "Authorization", "2026-08-15"]].map(([name, num, kind, date]) => ({ id: num.toLowerCase(), name, num, kind, date, private: num === "CG-FA-001", fixed: false }));
-  const cards = people.map((p, i) => ({ ...p, code: `00000000000${i + 10}`, dob: `${1980 + i * 8}-03-1${i}`, registered: "2026-12-01", renewed: null, status: i === 3 ? "pending" : "approved", photo: false, ready: i !== 3, desks: i === 2 ? ["news"] : [] }));
+  const cards = people.map((p, i) => ({ ...p, code: `00000000000${i + 10}`, dob: `${1980 + i * 8}-03-1${i}`, registered: "2026-12-01", renewed: null, status: i === 3 ? "pending" : "approved", photo: false, ready: i !== 3, desks: i === 2 ? ["news"] : [], records: i === 2 ? ["draft"] : [], admin: p.rank === "founder" }));
   const msg = (mine, name, ago, text, extra = {}) => ({ id: id(), mine, name, created: now - ago * HOUR, text, files: [], records: [], ...extra });
   const chats = [
     { id: id(), to: people[1].id, name: people[1].name, unread: 1, blocked: false, messages: [msg(true, "", 5, "Hi Jordan, do you have the mail rules?"), msg(false, people[1].name, 3, "Yes, here is the record.", { records: [records[0]] })] },
@@ -101,6 +101,8 @@
         return { cards: [...cards] };
       case "POST cards/:id/desks":
         return { desks: (cards.find((c) => c.id === key).desks = v.desks) };
+      case "POST cards/:id/records":
+        return { records: (cards.find((c) => c.id === key).records = v.perms) };
       case "GET reports":
         return { reports };
       case "GET reports/:id": {

@@ -18,7 +18,9 @@ News, the public documents of Government Records, a calendar, member mail, newsl
 
 Sign-in is Home's (`../home/README.md`). Officials are rows in `staff`, tied to the card's permanent id and its PIN epoch. A card's rank gives no powers.
 
-**The admin sign-in** is the master login of CAP Cards, which Home carries only to this site. It has every desk, chooses the officials and is the only one that can open the card database (every card, with photo, number and birth date). It also sees the private documents of Government Records and can make a document public or private (the `Bureau` entrypoint of `cap-records`, which must be deployed first). It has no card, so it can't use mail. A member's card that Home has made an admin (`../home/README.md`) opens the same and keeps its own mail; the rule about under-18s still holds for it.
+**The admin sign-in** is the master login of CAP Cards, which Home carries only to this site. It has every desk, sets everyone's permissions and is the only one that can open the card database (every card, with photo, number and birth date). It also sees the private documents of Government Records and can make a document public or private (the `Bureau` entrypoint of `cap-records`, which must be deployed first). It has no card, so it can't use mail. A founder's card (`../home/README.md`) opens the same and keeps its own mail; the rule about under-18s still holds for it.
+
+**Permissions** are set under each card in the card database: the departments of this site (`staff`), and what the member may do in Government Records (its `officials`, through its `Bureau` entrypoint). Both are tied to the card's present PIN.
 
 **CAP Cards is shown here too**, under `/cards/`: the same pages and API as `cards.capgov.workers.dev`, through the `Bureau` entrypoint of the `cards` Worker, with this site's sign-in. The variable `MOVED_TO` = `https://information.capgov.workers.dev/cards/` on `cards` makes the old address open here: keep it when you deploy Cards. **Never delete the `cards` Worker or its database**: Home checks every PIN with it, and all the cards are in it.
 

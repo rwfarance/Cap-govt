@@ -1200,7 +1200,7 @@ async function renderMaster(message = ""): Promise<void> {
           try {
             const res = await api.review(c.code, decision).catch((e: unknown) => {
               if (!(e instanceof ApiError && e.unconfirmed)) throw e;
-              return confirm(`${c.full_name} hasn't confirmed their email yet. Approve the card anyway?`) ? api.review(c.code, decision, true) : null;
+              return confirm(`${c.full_name}: ${e.message} Approve the card anyway?`) ? api.review(c.code, decision, true) : null;
             });
             if (!res) return;
             // Reviewing gives the card a new version: an unsaved edit of it moves along.

@@ -9,8 +9,8 @@ Bindings: `DB` (cap-records), `CARDS_DB` (cap-cards, only read), `HOME` (service
 ## Signing in
 
 - **With CAP.** Home checks the member number and PIN and sends the member back with a single-use pass (`home/README.md`). The server then asks Home on every request, so signing out anywhere, a changed PIN or a withdrawn approval counts at once.
-- **Who has powers.** Only an approved card that is connected to an official. A card's rank gives nothing. Any other member just sees their name.
-- **Connecting a card.** A Founder presses **Copy one-time link** on the Officials page. The official opens it, signs in with CAP and confirms. The link is then used up. One card belongs to one official.
+- **Who has powers.** An approved card that is connected to an official, and the card of an admin (`../home/README.md`: an approved founder an admin has vouched for), who is a Founder here. The rank alone gives nothing. Any other member just sees their name.
+- **Connecting a card.** A Founder presses **Copy one-time link** on the Officials page. The official opens it, signs in with CAP and confirms. The link is then used up. One card belongs to one official. An admin can also set a card's permissions in the card database of the Bureau of Information, which makes its owner an official or, with none ticked, switches them off.
 - **After a PIN reset** the card must be connected again with a new link, because whoever has the member number chooses the next PIN. Changing your own PIN keeps the connection.
 - **The older ways** (an official's code, a permanent link, the recovery key) still work until every official has moved.
 

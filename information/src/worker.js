@@ -14,7 +14,7 @@
 //   POST /api/chats {to}              -> opens the conversation with that member
 //   POST /api/chats/:id/send (form: body, record, file), /block, /report
 //   GET  /api/files/:id               -> a document from a conversation
-//   GET  /api/cards, /api/cards/:id/photo; POST /api/cards/:id/desks -> every card, for the master login only
+//   GET  /api/cards, /api/cards/:id/photo; POST /api/cards/:id/desks, /records, /admin -> every card and what its owner may do, for admins only
 //        /cards/...                 -> CAP Cards itself, shown here with this site's sign-in
 //   GET  /api/reports, /api/reports/:id; POST /api/reports/:id/close -> officials of the Department of Mail
 
@@ -161,13 +161,24 @@ async function route(request, env) {
     case "GET files/:id":
       return download(env, cardholder(await identify(request, env)), id);
     case "GET cards":
-      return listCards(env, master(await identify(request, env)));
+      master(await identify(request, env));
+      return listCards(env, cookieOf(request));
     case "GET cards/:id/photo":
       master(await identify(request, env));
       return photo(env, id);
     case "POST cards/:id/desks":
       master(await identify(request, env));
       return setDesks(env, id, await body(request));
+    case "POST cards/:id/records": {
+      master(await identify(request, env));
+      const { status, error, perms } = await env.RECORDS_DESK.setPerms(cookieOf(request), id, (await body(request)).perms);
+      if (error) throw new HttpError(status, error);
+      return json({ records: perms });
+    }
+    case "POST cards/:id/admin":
+      master(await identify(request, env));
+      if (!(await env.HOME.trustFounder(id))) throw new HttpError(409, "Only an approved founder who has chosen a PIN can be an admin.");
+      return json({ admin: true });
     case "GET reports":
       return listReports(env, official(await identify(request, env), "mail"));
     case "GET reports/:id":
@@ -649,17 +660,22 @@ function cardsSite(request, env, url) {
 // ---------- the card database ----------
 // Everything on every card, birth dates and member numbers included, so only for the master login. The page changes cards through /cards/api/admin.
 
-async function listCards(env) {
-  const [cards, staff] = await Promise.all([
+async function listCards(env, ref) {
+  const [cards, staff, officials, admins] = await Promise.all([
     env.CARDS_DB.prepare(
       `SELECT c.card_id AS id, c.code, c.full_name AS name, c.rank, c.dob, c.registered, c.renewed, c.status, c.has_photo AS photo, c.updated, p.epoch
        FROM cards c LEFT JOIN pins p ON p.card_id = c.card_id ORDER BY c.full_name COLLATE NOCASE, c.code LIMIT 2000`,
     ).all(),
     env.DB.prepare("SELECT card_id, epoch, desks FROM staff").all(),
+    env.RECORDS_DESK.officials(ref),
+    env.HOME.admins(),
   ]);
+  const inRecords = new Map((officials ?? []).map((o) => [`${o.card_id}:${o.epoch}`, o.founder ? "founder" : o.perms]));
+  const trusted = new Set(admins.map((a) => `${a.card_id}:${a.epoch}`));
   const desks = new Map(staff.results.map((r) => [`${r.card_id}:${r.epoch}`, r.desks.split(",").filter(Boolean)]));
-  // `ready`: approved, with a PIN, so it can be made an official.
-  return json({ cards: cards.results.map(({ epoch, ...c }) => ({ ...c, photo: !!c.photo, ready: c.status === "approved" && !!epoch, desks: desks.get(`${c.id}:${epoch}`) ?? [] })) });
+  // `ready`: approved, with a PIN, so it can be given permissions. `records`: what they may do in Government Records.
+  // `admin`: a founder with every power on every site.
+  return json({ cards: cards.results.map(({ epoch, ...c }) => ({ ...c, photo: !!c.photo, ready: c.status === "approved" && !!epoch, desks: desks.get(`${c.id}:${epoch}`) ?? [], records: inRecords.get(`${c.id}:${epoch}`) ?? [], admin: c.rank === "founder" && c.status === "approved" && trusted.has(`${c.id}:${epoch}`) })) });
 }
 
 async function photo(env, id) {

@@ -61,6 +61,8 @@ form { display: grid; gap: 16px; }
 .field { display: grid; gap: 6px; }
 label { font-weight: 600; }
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.perms { border: 0; margin: 0 0 8px; padding: 0; }
+.perms legend { padding: 0; font-weight: 600; font-size: 14px; }
 .check input { width: 20px; height: 20px; accent-color: var(--pri); }
 input[type="text"], input[type="search"], input[type="date"], input[type="time"], select, textarea { width: 100%; min-height: 46px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); color: var(--ink); font: 16px/1.5 var(--sans); }
 textarea { min-height: 150px; resize: vertical; }
