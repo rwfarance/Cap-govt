@@ -8,7 +8,8 @@
 //   POST /api/posts, /api/posts/:id, /api/posts/:id/delete   -> officials of that desk
 //   GET  /api/events?from=&to=, /api/events/:id.ics; POST /api/events, /api/events/:id, /api/events/:id/delete
 //   GET  /api/people?q=               -> members to write to, by name; never their contact details
-//   GET  /api/records?q=              -> the public documents of Government Records (anyone)
+//   GET  /api/records?q=              -> the public documents of Government Records (anyone), the private ones too for the
+//                                        master login; POST /api/records/:id {private, seen} -> it makes one public or private
 //   GET  /api/chats, /api/chats/:id   -> the member's conversations
 //   POST /api/chats {to}              -> opens the conversation with that member
 //   POST /api/chats/:id/send (form: body, record, file), /block, /report
@@ -141,7 +142,10 @@ async function route(request, env) {
     case "GET people":
       return people(env, cardholder(await identify(request, env)), url.searchParams.get("q") ?? "");
     case "GET records":
-      return json({ records: await findRecords(env, url.searchParams.get("q") ?? "") });
+      return json({ records: await findRecords(env, url.searchParams.get("q") ?? "", (await identify(request, env))?.master ? cookieOf(request) : null) });
+    case "POST records/:id":
+      master(await identify(request, env));
+      return setPrivate(env, cookieOf(request), decodeURIComponent(id), await body(request));
     case "GET chats":
       return listChats(env, cardholder(await identify(request, env)));
     case "POST chats":
@@ -600,15 +604,31 @@ async function closeReport(env, who, id) {
 async function publicRecords(env) {
   const res = await env.RECORDS.fetch(`${RECORDS}/api/col/docs`);
   if (!res.ok) throw new HttpError(503, "Government Records didn't answer. Please try again.");
-  return (await res.json()).docs
-    .map(({ id, data }) => ({ id, name: String(data.name || data.title || id).slice(0, 200), num: String(data.num || ""), kind: String(data.kind || ""), date: String(data.date || "") }))
-    .filter((r) => r.kind !== "Template")
-    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  return tidy((await res.json()).docs.map(({ id, data }) => ({ ...data, id }))).map(({ id, name, num, kind, date }) => ({ id, name, num, kind, date }));
 }
 
-async function findRecords(env, q) {
+/** Every record, for the master login. Government Records asks Home itself whether this sign-in is the master login. */
+async function everyRecord(env, ref) {
+  const docs = await env.RECORDS_DESK.docs(ref);
+  if (!docs) throw new HttpError(403, "Sign in again as the admin.");
+  return tidy(docs);
+}
+
+const tidy = (docs) =>
+  docs
+    .map((d) => ({ id: d.id, name: String(d.name || d.title || d.id).slice(0, 200), num: String(d.num || ""), kind: String(d.kind || ""), date: String(d.date || ""), private: !!d.private, fixed: !!d.fixed, updated: d.updated }))
+    .filter((r) => r.kind !== "Template")
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+
+async function setPrivate(env, ref, id, input) {
+  const { status, error } = await env.RECORDS_DESK.setPrivate(ref, id, input.private, input.seen);
+  if (error) throw new HttpError(status, error);
+  return json({ record: (await everyRecord(env, ref)).find((r) => r.id === id) });
+}
+
+async function findRecords(env, q, admin) {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  return (await publicRecords(env)).filter((r) => words.every((w) => `${r.name} ${r.num} ${r.kind}`.toLowerCase().includes(w))).slice(0, 200);
+  return (admin ? await everyRecord(env, admin) : await publicRecords(env)).filter((r) => words.every((w) => `${r.name} ${r.num} ${r.kind}`.toLowerCase().includes(w))).slice(0, 200);
 }
 
 // ---------- CAP Cards, under /cards/ ----------

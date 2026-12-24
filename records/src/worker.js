@@ -8,6 +8,7 @@
 // The server, not the page, decides what a change may touch. Every record is checked against a fixed
 // schema; each step in a record's life (drafting, sealing, notarizing, amending) may change only its
 // own fields; and the server itself writes the seal, the history, the amendment snapshot and who did it.
+import { WorkerEntrypoint } from 'cloudflare:workers';
 import HTML from './index.html';
 import SHIM from './shim.txt';
 import PDFJS from './lib-pdf.txt';
@@ -134,7 +135,7 @@ const DOC = {
   nb: vo({ on: vbool, state: vstr(200), county: vstr(200) }), drive: vurl,
   file: vnull(vo(FILE, ['asset', 'sha'])), a4: vnull(vo(A4, ['asset', 'sha', 'pages'])),
   notary: vnull(vo(NOTARY, ['name', 'date'])), seal: vnull(vo(SEAL, ['hash', 'v'])), amend: vnull(vo(AMEND, ['method'])),
-  private: vbool,   // only signed-in officials may see it; set when the record is made and never changed
+  private: vbool,   // only signed-in officials may see it; changed only by setVisibility(), never by an ordinary save
   log: varr(vo({ at: vint, what: vstr(4000), by: vstr(200), file: vhex32 }, ['at', 'what']), 5000), created: vint, updated: vint,
 };
 const NOTE = { notary: vstr(200), doc: vstr(200), docId: vid, date: vdate, note: vstr(2000), created: vint, by: vstr(200) };
@@ -849,6 +850,64 @@ const HIDDEN = {
 };
 const shown = (col, me) => me || !own(HIDDEN, col) ? '' : ` AND NOT COALESCE(${HIDDEN[col]}, 0)`;
 
+/* ---------- public or private ---------- */
+// Makes a record public or private, with everything that belongs to it: its earlier versions, its Notary book lines
+// (HIDDEN looks them up) and its files. It isn't part of the document, so the seal and the fingerprint stay as they
+// are, and the history says who changed it. Registration records name members, many of them children: always private.
+async function setVisibility(env, by, id, priv, seen) {
+  if (typeof priv !== 'boolean') return bad('Choose public or private.', 400);
+  const row = await env.DB.prepare("SELECT data FROM records WHERE col = 'docs' AND id = ?").bind(id).first();
+  if (!row) return bad('No such record.', 404);
+  const cur = JSON.parse(row.data);
+  if (cur.status === 'template') return bad('Templates are always public.', 409);
+  if (id.startsWith('reg-')) return bad('Registration records are always private.', 403);
+  if (!!cur.private === priv) return json({ ok: true, data: cur });
+  if (seen !== (cur.updated ?? 0)) return bad('This record changed since you opened it. Look at it again, then try again.', 409);
+  const now = Date.now();
+  if (await env.DB.prepare('SELECT 1 AS x FROM locks WHERE id = ? AND until > ?').bind(id, now).first()) return bad('Someone is editing this record right now. Try again when they have finished.', 409);
+  const mark = ({ private: _, ...d }) => priv ? { ...d, private: true } : d;
+  const next = { ...mark(cur), updated: now, log: [...(cur.log || []), { at: now, what: priv ? 'Made private: only officials can see it' : 'Made public', by }] };
+  const text = JSON.stringify(next), files = new Set();
+  const collect = d => { for (const a of [d.file?.asset, d.file?.thumb, d.a4?.asset, ...(d.log || []).map(l => l.file)]) if (HEX32.test(a || '')) files.add(a); };
+  collect(cur);
+  let delta = text.length - row.data.length;
+  const olds = (await env.DB.prepare("SELECT id, data FROM records WHERE col = 'versions' AND json_extract(data, '$.doc') = ?").bind(id).all()).results.map(v => {
+    const d = JSON.parse(v.data); collect(d.snap);
+    const t = JSON.stringify({ ...d, snap: mark(d.snap) }); delta += t.length - v.data.length;
+    return [t, v.id];
+  });
+  const flag = 'w:' + rand(), MINE = 'EXISTS (SELECT 1 FROM meta WHERE k = ?)';
+  const r = await env.DB.batch([   // all of it or none, as in record() below
+    env.DB.prepare("INSERT INTO meta (k, v) SELECT ?, '1' WHERE EXISTS (SELECT 1 FROM records WHERE col = 'docs' AND id = ? AND data = ?)").bind(flag, id, row.data),
+    env.DB.prepare(`UPDATE records SET data = ?, updated = ? WHERE col = 'docs' AND id = ? AND ${MINE}`).bind(text, now, id, flag),
+    ...olds.map(([t, vid]) => env.DB.prepare(`UPDATE records SET data = ? WHERE col = 'versions' AND id = ? AND ${MINE}`).bind(t, vid, flag)),
+    // A file that another record on the other side also uses stays as that record needs it.
+    env.DB.prepare(`UPDATE files SET priv = ? WHERE id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM records o WHERE o.col = 'docs' AND o.id != ? AND COALESCE(json_extract(o.data, '$.private'), 0) != ? AND instr(o.data, files.id) > 0) AND ${MINE}`).bind(+priv, JSON.stringify([...files]), id, +priv, flag),
+    env.DB.prepare(`UPDATE meta SET v = CAST(CAST(v AS INTEGER) + ? AS TEXT) WHERE k = 'bytes' AND ${MINE}`).bind(delta, flag),
+    ...['docs', 'versions', 'notary'].map(c => env.DB.prepare(`INSERT INTO meta (k, v) SELECT ?, '1' WHERE ${MINE} ON CONFLICT (k) DO UPDATE SET v = CAST(CAST(v AS INTEGER) + 1 AS TEXT)`).bind('gen:' + c, flag)),
+    env.DB.prepare('DELETE FROM meta WHERE k = ?').bind(flag),
+  ]);
+  return r[0].meta.changes ? json({ ok: true, data: next }) : bad('This record changed at the same moment. Try again.', 409);
+}
+
+// For the Bureau of Information only (a service binding, not reachable from the web): its admin sign-in sees every
+// record there, and can make one public or private. Home is asked each time whose sign-in the `ref` is.
+export class Bureau extends WorkerEntrypoint {
+  async admin(ref) { return !!(await this.env.HOME.check('information', ref))?.master; }
+  async docs(ref) {
+    if (!await this.admin(ref)) return null;
+    await schema(this.env);
+    const rs = (await this.env.DB.prepare("SELECT id, data FROM records WHERE col = 'docs' ORDER BY id").all()).results;
+    return rs.map(({ id, data }) => { const d = JSON.parse(data); return { id, name: d.name, title: d.title, num: d.num, kind: d.kind, date: d.date, status: d.status, private: !!d.private, fixed: id.startsWith('reg-') || d.status === 'template', updated: d.updated ?? 0 }; });
+  }
+  async setPrivate(ref, id, priv, seen) {
+    if (!await this.admin(ref)) return { status: 403, error: 'Sign in again as the admin.' };
+    await schema(this.env);
+    const r = await setVisibility(this.env, 'Admin sign-in (Bureau of Information)', String(id), priv, seen);
+    return { status: r.status, error: (await r.json()).error };
+  }
+}
+
 /* ---------- folders ---------- */
 // Everyone else sees a folder only while it holds a record they can see, and is never told that a private record is
 // in one. So a folder's name stays with the officials until a public record is put in it.
@@ -1103,6 +1162,11 @@ async function handle(req, env) {
   if (p === '/api/registrations') return registrations(req, env, me);
   if (m = /^\/api\/folders(?:\/([a-z0-9]{1,40}))?$/.exec(p)) return folders(req, env, me, m[1]);
   if (p === '/api/upload' && method === 'POST') return upload(req, env, me);
+  if ((m = /^\/api\/visibility\/([^/]+)$/.exec(p)) && method === 'POST') {
+    if (!me.founder) return bad('Only a Founder can make a record public or private.', 403);
+    const b = await readJSON(req, 1024);
+    return setVisibility(env, me.name, decodeURIComponent(m[1]), b.private, b.seen);
+  }
   if (m = /^\/api\/lock\/([^/]+)$/.exec(p)) {
     const id = decodeURIComponent(m[1]);
     if (!ID.test(id)) return bad('Unknown record.', 404);

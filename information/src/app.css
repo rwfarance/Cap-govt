@@ -102,6 +102,10 @@ textarea { min-height: 150px; resize: vertical; }
 .papers, .cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
 .papers { grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); }
 .papers a { height: 100%; min-height: 150px; display: grid; grid-template-rows: auto 1fr auto; gap: 8px; padding: 18px; background: light-dark(#fffdf7, #12224a); border: 1px solid var(--line); border-top: 4px solid var(--gold); border-radius: 3px 3px 10px 10px; box-shadow: var(--shadow); color: var(--ink); text-decoration: none; }
+.papers li { display: flex; flex-direction: column; gap: 8px; }
+.papers li a { flex: 1; height: auto; }
+.vis { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.vis p { flex: 1 0 100%; margin: 0; }
 .papers a:hover b { text-decoration: underline; }
 .papers b { font: 700 19px/1.25 var(--serif); overflow-wrap: anywhere; }
 .filters { display: flex; flex-wrap: wrap; gap: 14px; }

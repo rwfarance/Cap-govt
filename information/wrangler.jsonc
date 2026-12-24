@@ -8,14 +8,14 @@
   "workers_dev": true,
   "preview_urls": false,
   "d1_databases": [
-    // Not made yet: `wrangler d1 create cap-information` gives the id.
-    { "binding": "DB", "database_name": "cap-information", "database_id": "TO-BE-CREATED", "migrations_dir": "migrations" },
+    { "binding": "DB", "database_name": "cap-information", "database_id": "a30412f7-576a-4b06-b4b7-eef9ca560020", "migrations_dir": "migrations" },
     // Only read: names, ranks and birth dates.
     { "binding": "CARDS_DB", "database_name": "cap-cards", "database_id": "c54dd1e4-10ab-419c-94ad-4d2a5724a7e1" }
   ],
   "services": [
     { "binding": "HOME", "service": "home", "entrypoint": "Sso" },
     { "binding": "RECORDS", "service": "cap-records" },
+    { "binding": "RECORDS_DESK", "service": "cap-records", "entrypoint": "Bureau" },
     { "binding": "CARDS", "service": "cards", "entrypoint": "Bureau" }
   ],
   // Secret (never committed): MAIL_KEY = 32 random bytes in base64. Losing it loses every message.

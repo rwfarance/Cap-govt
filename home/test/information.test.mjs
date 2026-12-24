@@ -231,6 +231,26 @@ test("only the admin sign-in sees the card database, and can choose officials", 
   assert.equal((await get("admin", "/cards/api/me")).status, 401);
 });
 
+test("the admin sign-in sees every document and makes one public or private; nobody else can", async () => {
+  const home = cookie(await homePost("/api/login", { code: MASTER, pin: MASTER_PIN }));
+  who.admin = { home, cookie: await carry(home) };
+  const names = async (as) => (await get(as, "/api/records?q=")).data.records.map((r) => r.id);
+  const all = (await get("admin", "/api/records?q=")).data.records;
+  const secret = all.find((r) => r.private), open = all.find((r) => !r.private);
+  assert.ok(secret && open);
+  for (const as of [null, "adult", "boss"]) {
+    assert.ok(!(await names(as)).includes(secret.id));
+    assert.equal((await post(as, `/api/records/${secret.id}`, { private: false, seen: secret.updated ?? 0 })).status, 403);
+  }
+  const r = await post("admin", `/api/records/${secret.id}`, { private: false, seen: secret.updated ?? 0 });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.record.private, false);
+  assert.ok((await names(null)).includes(secret.id));
+  assert.equal((await post("admin", `/api/records/${secret.id}`, { private: true, seen: 5 })).status, 409);
+  assert.equal((await post("admin", `/api/records/${secret.id}`, { private: true, seen: r.data.record.updated })).status, 200);
+  assert.ok(!(await names(null)).includes(secret.id));
+});
+
 test("a PIN reset closes old conversations and takes powers away", async () => {
   const id = await chatWith("teen", "teen2");
   await cards.prepare("UPDATE pins SET epoch = 'new' WHERE card_id = ?").bind(who.teen2.id).run();

@@ -1,6 +1,6 @@
 # Bureau of Information: `information.capgov.workers.dev`
 
-News, the public documents of Government Records, a calendar, member mail, newsletters and the admin's card database. A Cloudflare Worker with its own D1 database (`cap-information`). **Not live yet.**
+News, the public documents of Government Records, a calendar, member mail, newsletters and the admin's card database. A Cloudflare Worker with its own D1 database (`cap-information`). Live since December 24, 2026.
 
 - `src/worker.js`: the server. `src/seal.js`: encryption of messages and documents.
 - `src/app.js`, `src/app.css`, `src/index.html`: the page.
@@ -18,9 +18,9 @@ News, the public documents of Government Records, a calendar, member mail, newsl
 
 Sign-in is Home's (`../home/README.md`). Officials are rows in `staff`, tied to the card's permanent id and its PIN epoch. A card's rank gives no powers.
 
-**The admin sign-in** is the master login of CAP Cards, which Home carries only to this site. It has every desk, chooses the officials and is the only one that can open the card database (every card, with photo, number and birth date). It has no card, so it can't use mail. 
+**The admin sign-in** is the master login of CAP Cards, which Home carries only to this site. It has every desk, chooses the officials and is the only one that can open the card database (every card, with photo, number and birth date). It also sees the private documents of Government Records and can make a document public or private (the `Bureau` entrypoint of `cap-records`, which must be deployed first). It has no card, so it can't use mail.
 
-**CAP Cards is shown here too**, under `/cards/`: the same pages and API as `cards.capgov.workers.dev`, through the `Bureau` entrypoint of the `cards` Worker, with this site's sign-in. To retire the old address, set the variable `MOVED_TO` = `https://information.capgov.workers.dev/cards/` on `cards`: its page then opens here. **Never delete the `cards` Worker or its database**: Home checks every PIN with it, and all the cards are in it.
+**CAP Cards is shown here too**, under `/cards/`: the same pages and API as `cards.capgov.workers.dev`, through the `Bureau` entrypoint of the `cards` Worker, with this site's sign-in. The variable `MOVED_TO` = `https://information.capgov.workers.dev/cards/` on `cards` makes the old address open here: keep it when you deploy Cards. **Never delete the `cards` Worker or its database**: Home checks every PIN with it, and all the cards are in it.
 
 ## Mail
 
@@ -32,10 +32,10 @@ Sign-in is Home's (`../home/README.md`). Officials are rows in `staff`, tied to 
 - Documents: up to 4 in a message, 5 MB each, always downloaded and never shown as a page of this site. Records are shared as links, and only public ones.
 - Messages of a deleted card stay with the other member. Nothing is deleted by itself.
 
-## First deploy
+## First deploy (done)
 
 1. `wrangler d1 create cap-information`, put its id in `wrangler.jsonc`, and apply `migrations/`.
-2. Set the secret `MAIL_KEY` (`openssl rand -base64 32`) and keep a copy somewhere safe: without it no message can be read.
+2. Set the secret `MAIL_KEY` (`openssl rand -base64 32`) and keep it on every later deploy: without it no message can be read. Cloudflare holds the only copy, so never delete this Worker.
 3. Deploy Home and Cards from this branch, because they must know this site, then this Worker, then `mail/`.
 4. Sign in with the master login, open **Cards** and choose the officials. Add the site to the list on Home.
 

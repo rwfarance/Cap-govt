@@ -2,10 +2,10 @@
 //   npm run test:browser (in information/)
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { INFORMATION, MASTER, MASTER_PIN, start } from "./setup.mjs";
+import { INFORMATION, MASTER, MASTER_PIN, RECORDS, start } from "./setup.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
-const { mf, makeCard, cards, information } = await start();
+const { mf, makeCard, cards, information, records } = await start();
 const browser = await chromium.launch();
 const errors = [];
 async function open() {
@@ -121,8 +121,33 @@ try {
   await visitor.getByLabel("PIN or password", { exact: true }).fill("a-test-pin-1");
   await visitor.getByRole("button", { name: "Sign in", exact: true }).click();
   await visitor.getByRole("heading", { name: "Ada Official's card" }).waitFor();
+  // CAP Cards opened from Home (#cap): signed in at Home already, so nothing is asked.
+  await visitor.goto("https://home.capgov.workers.dev/");
+  await visitor.context().clearCookies({ name: "__Host-cap_information" });
+  await visitor.goto(`${INFORMATION}/cards/#cap`);
+  await visitor.getByRole("heading", { name: "Ada Official's card" }).waitFor();
+  assert.equal(visitor.url(), `${INFORMATION}/cards/`);
   ok("members open their own card there with the same sign-in");
   ok("the admin sign-in opens the card database and makes an official");
+
+  await mf.dispatchFetch(`${RECORDS}/api/session`); // makes the tables
+  const d = { format: "drafted", status: "draft", private: true, name: "Quiet plan", kind: "Law", updated: 1 };
+  await records.prepare("INSERT INTO records (col, id, data, updated) VALUES ('docs', 'quiet', ?, 1)").bind(JSON.stringify(d)).run();
+  const seen = async (n) => { await visitor.goto(`${INFORMATION}/#news`); await visitor.goto(`${INFORMATION}/#documents`); await visitor.getByText(`${n} of ${n} documents`).waitFor(); };
+  await boss.goto(`${INFORMATION}/#documents`);
+  await boss.getByLabel("Who can see it").selectOption("private");
+  await boss.getByText("Quiet plan").waitFor();
+  await seen(0);
+  await boss.getByRole("button", { name: "Make public: Quiet plan" }).click();
+  if (process.env.SHOTS) await boss.screenshot({ path: `${process.env.SHOTS}/documents-admin.png` });
+  await boss.getByRole("button", { name: "Yes, make public" }).click();
+  await boss.getByRole("button", { name: "Make private: Quiet plan" }).waitFor();
+  await seen(1);
+  await boss.getByRole("button", { name: "Make private: Quiet plan" }).click();
+  await boss.getByRole("button", { name: "Yes, make private" }).click();
+  await boss.getByRole("button", { name: "Make public: Quiet plan" }).waitFor();
+  await seen(0);
+  ok("the admin makes a document public and private on the Documents page");
   assert.deepEqual(errors, []);
 } catch (err) {
   failed = true;

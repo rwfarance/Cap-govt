@@ -20,7 +20,7 @@
     event(16, "deadline", "Last day to send in newsletter stories", "", "", "", true),
   ];
   const people = [["Avery Sample", "citizen"], ["Jordan Sample", "archivist"], ["Morgan Example", "registrar"], ["Riley Example", "resident"]].map(([name, rank]) => ({ id: id(), name, rank }));
-  const records = [["Cap Law: Law Section 1", "CG-LW-001", "Law", "2026-12-18"], ["Document Custody, Creation, and Integrity Charter", "CG-DC-001", "Charter", "2026-12-17"], ["North Yasin Korea", "CG-NYK-001", "Act of Recognition", "2026-12-15"], ["Biltmore University School of Trade and Economics", "CG-BU-FA-003", "Act of Recognition", "2026-10-06"], ["Founder Representation and Signing Authorization", "CG-FA-001", "Authorization", "2026-08-15"]].map(([name, num, kind, date]) => ({ id: num.toLowerCase(), name, num, kind, date }));
+  const records = [["Cap Law: Law Section 1", "CG-LW-001", "Law", "2026-12-18"], ["Document Custody, Creation, and Integrity Charter", "CG-DC-001", "Charter", "2026-12-17"], ["North Yasin Korea", "CG-NYK-001", "Act of Recognition", "2026-12-15"], ["Biltmore University School of Trade and Economics", "CG-BU-FA-003", "Act of Recognition", "2026-10-06"], ["Founder Representation and Signing Authorization", "CG-FA-001", "Authorization", "2026-08-15"]].map(([name, num, kind, date]) => ({ id: num.toLowerCase(), name, num, kind, date, private: num === "CG-FA-001", fixed: false }));
   const cards = people.map((p, i) => ({ ...p, code: `00000000000${i + 10}`, dob: `${1980 + i * 8}-03-1${i}`, registered: "2026-12-01", renewed: null, status: i === 3 ? "pending" : "approved", photo: false, ready: i !== 3, desks: i === 2 ? ["news"] : [] }));
   const msg = (mine, name, ago, text, extra = {}) => ({ id: id(), mine, name, created: now - ago * HOUR, text, files: [], records: [], ...extra });
   const chats = [
@@ -64,7 +64,12 @@
       case "GET people":
         return { people: people.filter((p) => p.name.toLowerCase().includes(q.get("q").toLowerCase())) };
       case "GET records":
-        return { records: records.filter((r) => r.name.toLowerCase().includes(q.get("q").toLowerCase())) };
+        return { records: records.filter((r) => (role === "admin" || !r.private) && r.name.toLowerCase().includes(q.get("q").toLowerCase())) };
+      case "POST records/:id": {
+        const record = records.find((r) => r.id === decodeURIComponent(key));
+        record.private = v.private;
+        return { record: { ...record } };
+      }
       case "GET chats":
         return { chats: chats.filter((c) => c.messages.length).map((c) => ({ ...c, updated: c.messages.at(-1).created })).sort((a, b) => b.updated - a.updated) };
       case "POST chats": {

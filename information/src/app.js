@@ -237,7 +237,7 @@ async function newsView() {
   const [{ posts, more }, { events }, { records }] = await Promise.all([
     api("GET", "/api/posts?desk=news"),
     api("GET", `/api/events?from=${today()}`),
-    api("GET", "/api/records?q=").catch(() => ({ records: null })), // the news doesn't wait for Government Records
+    api("GET", "/api/records?q=").then((r) => ({ records: r.records.filter((d) => !d.private) })).catch(() => ({ records: null })), // the news doesn't wait for Government Records
   ]);
   const soon = events[0] && daysTo(events[0].day) <= 7 ? events[0] : null;
   const [first, ...rest] = posts;
@@ -266,9 +266,10 @@ async function newsView() {
   ];
 }
 
-const papers = (records) =>
+/** The documents as sheets. `foot` adds something under one. */
+const papers = (records, foot) =>
   records.length
-    ? el("ul", { class: "papers" }, records.map((r) => el("li", {}, el("a", { href: `${RECORDS}#${encodeURIComponent(r.id)}`, target: "_blank", rel: "noopener" }, el("span", { class: "small mute" }, r.kind), el("b", {}, r.name), el("span", { class: "small mute" }, [r.num, isDay(r.date) && dayText(r.date, { month: "short", day: "numeric", year: "numeric" })].filter(Boolean).join(" · "))))))
+    ? el("ul", { class: "papers" }, records.map((r) => el("li", {}, el("a", { href: `${RECORDS}#${encodeURIComponent(r.id)}`, target: "_blank", rel: "noopener" }, el("span", { class: "small mute" }, r.kind), el("b", {}, r.name), el("span", { class: "small mute" }, [r.num, isDay(r.date) && dayText(r.date, { month: "short", day: "numeric", year: "numeric" })].filter(Boolean).join(" · "))), foot?.(r))))
     : el("p", { class: "empty" }, "No document matches that.");
 const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d);
 
@@ -279,15 +280,36 @@ async function documentsView() {
   const count = el("p", { class: "mute", role: "status" });
   const draw = () => {
     const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
-    const found = records.filter((r) => (!kind.value || r.kind === kind.value) && words.every((w) => `${r.name} ${r.num} ${r.kind}`.toLowerCase().includes(w)));
+    const found = records.filter((r) => (!kind.value || r.kind === kind.value) && (!seen.value || r.private === (seen.value === "private")) && words.every((w) => `${r.name} ${r.num} ${r.kind}`.toLowerCase().includes(w)));
     count.textContent = `${found.length} of ${records.length} documents`;
-    list.replaceChildren(papers(found));
+    list.replaceChildren(papers(found, me?.admin ? visibility : null));
   };
   const q = el("input", { type: "search", id: "docs-q", oninput: draw });
   const kind = el("select", { id: "docs-kind", onchange: draw }, el("option", { value: "" }, "All kinds"), kinds.map((k) => el("option", {}, k)));
+  const seen = el("select", { id: "docs-seen", onchange: draw }, Object.entries({ "": "Public and private", public: "Public only", private: "Private only" }).map(([value, text]) => el("option", { value }, text)));
+  // The admin sign-in makes a document public or private here, in two presses.
+  const visibility = (r) => {
+    const box = el("div", { class: "vis" });
+    const rest = (focus) => {
+      const b = r.fixed ? el("span", { class: "small mute" }, "Always private") : el("button", { type: "button", class: "btn", onclick: ask, "aria-label": `${r.private ? "Make public" : "Make private"}: ${r.name}` }, r.private ? "Make public" : "Make private");
+      box.replaceChildren(el("span", { class: r.private ? "tag" : "tag plain" }, r.private ? "Private" : "Public"), b);
+      if (focus) b.focus();
+    };
+    const ask = () => {
+      const yes = el("button", { type: "button", class: "btn primary", onclick: () => busy(yes, async () => {
+        Object.assign(r, (await api("POST", `/api/records/${encodeURIComponent(r.id)}`, { private: !r.private, seen: r.updated })).record);
+        say("");
+        rest(true);
+      }) }, r.private ? "Yes, make public" : "Yes, make private");
+      box.replaceChildren(el("p", { class: "small" }, r.private ? "Anyone will be able to read it, with its files, history and earlier versions." : "Only officials will see it. People who already saved it keep their copy."), yes, el("button", { type: "button", class: "btn", onclick: () => rest(true) }, "Cancel"));
+      yes.focus();
+    };
+    rest();
+    return box;
+  };
   draw();
-  return [el("div", { class: "wrap page" }, pageHead("Government documents", "Laws, charters, agreements and other public records. They open in Government Records."),
-    el("div", { class: "filters" }, el("div", { class: "field" }, el("label", { for: "docs-q" }, "Search by name or number"), q), el("div", { class: "field" }, el("label", { for: "docs-kind" }, "Kind"), kind)), count, list)];
+  return [el("div", { class: "wrap page" }, pageHead("Government documents", me?.admin ? "Every record, public and private. Private ones open in Government Records only when you're signed in there as an official." : "Laws, charters, agreements and other public records. They open in Government Records."),
+    el("div", { class: "filters" }, el("div", { class: "field" }, el("label", { for: "docs-q" }, "Search by name or number"), q), el("div", { class: "field" }, el("label", { for: "docs-kind" }, "Kind"), kind), me?.admin && el("div", { class: "field" }, el("label", { for: "docs-seen" }, "Who can see it"), seen)), count, list)];
 }
 
 async function distributionView() {

@@ -690,10 +690,18 @@ function openRmFolder(id){
   openDlg(`<h2>Delete the folder ${esc(S.folders.get(id))}?</h2><p>The files in it are kept. They go back to the main list.</p>${FOOT('Delete folder')}`,async()=>{setFolders(await S.fold.remove(id));location.hash='registry'});
 }
 
+// Who can see a record. Only officials see a private one; a Founder can change it later.
+const PRIV='<fieldset><legend>Who can see it?</legend><label class="chk"><input type="radio" name="npriv" value="" checked> Public: anyone can read it</label><label class="chk"><input type="radio" name="npriv" value="1"> Private: only officials</label></fieldset>';
+const privPut=f=>$('[name=npriv]:checked',f)?.value?{private:true}:{};
+const canVis=d=>!!S.vis&&d.status!=='template'&&!d.id.startsWith('reg-');
+function openVis(d){
+  const pub=!d.private;
+  openDlg(`<h2>${pub?'Make it private?':'Make it public?'}</h2><p>${pub?`Only signed-in officials will see <b>${esc(d.num||dispName(d))}</b>, its files, its history and its lines in the Notary book. Anyone who already opened or saved it keeps their copy.`:`Anyone will be able to read <b>${esc(d.num||dispName(d))}</b> without signing in, with its files, its history, its earlier versions and its lines in the Notary book.`}</p>${d.seal?'<p class="hint">The seal and the fingerprint stay the same.</p>':''}${FOOT(pub?'Make private':'Make public')}`,async()=>{await S.vis.set(d.id,pub,d.updated??0);VERS.delete(d.id);loadFolders()});
+}
 function openNew(){
-  openDlg(`<h2>Create a file</h2><p>Choose what to start from. Text in {braces} stays highlighted until you replace it.</p><label class="chk"><input type="checkbox" id="npriv"> Officials only: hide it from the public. This can’t be changed later.</label>${folderSel()}<div class="tpls">${Object.entries(TPL).map(([k,t])=>`<button value="${k}"><b>${esc(t.label)}</b><span>${esc(t.note)}</span></button>`).join('')}</div><p class="err" role="alert"></p><div class="dfoot"><button value="cancel" formnovalidate>Cancel</button></div>`,async(f,sub)=>{
+  openDlg(`<h2>Create a file</h2><p>Choose what to start from. Text in {braces} stays highlighted until you replace it.</p>${PRIV}${folderSel()}<div class="tpls">${Object.entries(TPL).map(([k,t])=>`<button value="${k}"><b>${esc(t.label)}</b><span>${esc(t.note)}</span></button>`).join('')}</div><p class="err" role="alert"></p><div class="dfoot"><button value="cancel" formnovalidate>Cancel</button></div>`,async(f,sub)=>{
     const t=TPL[sub.value];if(!t)return;const id='d-'+rid();
-    await S.db.doc('docs/'+id).set({format:'drafted',status:'draft',from:t.label,name:'',drive:'',...($('#npriv',f).checked?{private:true}:{}),...folderPut(f),...t.d(S.off)});loadFolders();
+    await S.db.doc('docs/'+id).set({format:'drafted',status:'draft',from:t.label,name:'',drive:'',...privPut(f),...folderPut(f),...t.d(S.off)});loadFolders();
     location.hash='edit-'+id;
   });
 }
@@ -716,7 +724,7 @@ function openFile(){
   infoCache=null;
   const f=openDlg(`<h2>File a PDF</h2><p>Store an executed document in the registry. The details below fill in from the PDF's first page; check them before filing.</p>
 <label for="fp">PDF file</label><input type="file" id="fp" accept="application/pdf,.pdf">
-<p class="hint" id="fprog"></p>${fileFields()}${folderSel()}
+<p class="hint" id="fprog"></p>${fileFields()}${PRIV}${folderSel()}
 ${can('seal')?'<label class="chk"><input type="checkbox" id="fseal" checked> Seal on filing (locks the record)</label>':''}
 <p class="hint">Filed by ${esc(who())}.</p>
 ${FOOT('File it')}`,async f=>{
@@ -739,7 +747,7 @@ ${FOOT('File it')}`,async f=>{
     const id=newId(num),drive=v('fu');
     const d={format:'file',kind:$('#fk',f).value,name:v('fn'),title:$('#ft',f).value.trim(),numLabel:v('fl')||'ACT NO.',num,lead:$('#fs',f).value.trim(),date:$('#fd',f).value,drive,
       file:{asset:up.id,name:pdfName(file.name),size:file.size,sha:fsha,thumb,pages:info?.pages||0,a4:info?info.a4:null},status:$('#fseal',f)?.checked?'sealed':'draft'};
-    prog('Saving the record…');await S.db.doc('docs/'+id).set({...d,...folderPut(f)});loadFolders();
+    prog('Saving the record…');await S.db.doc('docs/'+id).set({...d,...privPut(f),...folderPut(f)});loadFolders();
     location.hash=id;
   });
   $('#fp',f).addEventListener('change',async e=>{
@@ -925,7 +933,7 @@ function matches(d){
 function card(d){
   const st=d.status||'draft';
   const vis=d.format==='file'?(d.file?.thumb?`<img src="/_blob/${esc(d.file.thumb)}" alt="" loading="lazy">`:`<div class="cover"><p>CAPITAL GOVERNMENT</p>${lines(d.title).map(l=>`<p>${esc(l)}</p>`).join('')}</div>`):`<div class="mini">${docHTML(d)}</div>`;
-  return `<div class="cardw"><label class="pick"><input type="checkbox" data-pick="${esc(d.id)}"${SEL.has(d.id)?' checked':''}><span class="sr">Select ${esc(d.num||'')} ${esc(dispName(d))} to print</span></label><a class="card" href="#${esc(d.id)}"><div class="thumb">${vis}${d.notary?.name?`<span class="nseal">${sealSVG(RING_NOT,'NOTARY')}</span>`:''}<span class="stamp ${esc(st)}">${esc(STATUS[st]||st)}</span></div><div class="meta"><span class="num">${esc(d.num||'Unnumbered')}</span><span class="ttl">${esc(dispName(d))}</span><span class="sub">${esc(d.kind||'Document')}${d.date?' · '+esc(fmtDate(d.date)):''}${d.private?' · Officials only':''}${!cur.f&&folderOf(d.id)?' · In '+esc(S.folders.get(folderOf(d.id))):''}</span></div></a></div>`;
+  return `<div class="cardw"><label class="pick"><input type="checkbox" data-pick="${esc(d.id)}"${SEL.has(d.id)?' checked':''}><span class="sr">Select ${esc(d.num||'')} ${esc(dispName(d))} to print</span></label><a class="card" href="#${esc(d.id)}"><div class="thumb">${vis}${d.notary?.name?`<span class="nseal">${sealSVG(RING_NOT,'NOTARY')}</span>`:''}<span class="stamp ${esc(st)}">${esc(STATUS[st]||st)}</span></div><div class="meta"><span class="num">${esc(d.num||'Unnumbered')}</span><span class="ttl">${esc(dispName(d))}</span><span class="sub">${esc(d.kind||'Document')}${d.date?' · '+esc(fmtDate(d.date)):''}${d.private?' · Private':''}${!cur.f&&folderOf(d.id)?' · In '+esc(S.folders.get(folderOf(d.id))):''}</span></div></a></div>`;
 }
 function updRegistry(){
   const g=$('#grid');if(!g)return;
@@ -964,7 +972,7 @@ function updDoc(){
 function recordHTML(d){
   const st=d.status||'draft',s=d.seal,vr=VRES.get(d.id),edit=d.format==='file'?'file':'draft';
   const kv=(k,v)=>`<dt>${k}</dt><dd>${v}</dd>`;
-  let h=`<section class="panel"><div class="status ${esc(st)}">${esc(STATUS[st]||st)}</div><dl class="kv">${kv('Number',esc(d.num||'None'))}${kv('Kind',esc(d.kind||''))}${kv('Effective',esc(fmtDate(d.date)||'Not set'))}${d.private?kv('Visible to','Officials only'):''}${folderOf(d.id)?kv('Folder',`<a href="#folder-${esc(folderOf(d.id))}" style="color:inherit">${esc(S.folders.get(folderOf(d.id)))}</a>`):''}`;
+  let h=`<section class="panel"><div class="status ${esc(st)}">${esc(STATUS[st]||st)}</div><dl class="kv">${kv('Number',esc(d.num||'None'))}${kv('Kind',esc(d.kind||''))}${kv('Effective',esc(fmtDate(d.date)||'Not set'))}${st==='template'?'':kv('Visible to',d.private?'Private: only officials':'Public: anyone')}${folderOf(d.id)?kv('Folder',`<a href="#folder-${esc(folderOf(d.id))}" style="color:inherit">${esc(S.folders.get(folderOf(d.id)))}</a>`):''}`;
   if(s)h+=kv(st==='sealed'?'Sealed':'Last sealed',esc(fmtTs(s.at)))+kv('Sealed by',esc(s.by||''))+kv('Version',esc(+s.v>1?'Amendment '+(s.v-1):'Original'))+kv('Fingerprint',`<code title="SHA-256 ${esc(s.hash)}">${esc((s.hash||'').slice(0,16))}…</code>`);
   h+='</dl>';
   if(s&&st==='sealed')h+=`<div class="row"><button type="button" data-a="verify">Check integrity</button></div>${vr?`<p class="${vr.ok?'ok':'bad'}" role="status">${esc(vr.t)}</p>`:'<p class="hint">Recomputes the fingerprint and compares it with the one stored at sealing.</p>'}`;
@@ -974,6 +982,7 @@ function recordHTML(d){
     if(st==='template'&&can('draft'))b.push('<button type="button" class="pri" data-go="new">Start a new document</button>');
     if(st==='draft'&&can(edit))b.push('<button type="button" data-a="del">Delete draft</button>');
     if(canFold()&&S.folders.size)b.push('<button type="button" data-a="move">Move to folder</button>');
+    if(canVis(d))b.push(`<button type="button" data-a="vis">${d.private?'Make public':'Make private'}</button>`);
     if(b.length)h+=`<div class="row">${b.join('')}</div>`;
   }
   h+='</section>';
@@ -1024,7 +1033,7 @@ const ACT={
     catch(x){VRES.set(d.id,{ok:false,t:'Could not check: '+msg(x)})}
     const n=S.docs.get(d.id);if(n&&cur.id===d.id)$('#rec').innerHTML=recordHTML(n);
   },
-  move:d=>openMove([d.id]),seal:openSeal,notarize:openNotarize,amend:openAmend,del:openDelete,replace:openReplace,
+  move:d=>openMove([d.id]),vis:openVis,seal:openSeal,notarize:openNotarize,amend:openAmend,del:openDelete,replace:openReplace,
   dropbk(d){backupDropAll(d.id);$('#rec').innerHTML=recordHTML(d)},
   ver(d,b){const v=(VERS.get(d.id)||[]).find(x=>x.v===+b.dataset.v);if(v)openVersion(d,v)},
   async dlpdf(d){const m=$('#fmsg');try{const blob=await(await fetch('/_blob/'+d.file.asset)).blob();await S.dl.save({filename:pdfName(d.file.name||d.num||dispName(d)),data:blob});m.textContent='Saved.'}catch(x){m.textContent=x?.code==='declined'?'':'Could not save: '+msg(x)}},
@@ -1484,8 +1493,8 @@ if(hot?.ready)hot.ready(start);else start(hot?.data??{});
   const c=window.claude;
   if(!c?.use){S.dead=true;go();return}
   const use=n=>Promise.resolve().then(()=>c.use(n)).catch(()=>null);
-  const[db,assets,dl,offs,locks,regs,fold]=await Promise.all([use('db'),use('assets'),use('downloads'),use('officials'),use('locks'),use('registrations'),use('folders')]);
-  S.db=db;S.assets=assets;S.dl=dl;S.offs=offs;S.locks=locks;S.regs=regs;S.fold=fold;
+  const[db,assets,dl,offs,locks,regs,fold,vis]=await Promise.all([use('db'),use('assets'),use('downloads'),use('officials'),use('locks'),use('registrations'),use('folders'),use('visibility')]);
+  S.db=db;S.assets=assets;S.dl=dl;S.offs=offs;S.locks=locks;S.regs=regs;S.fold=fold;S.vis=vis;
   S.me=offs?await offs.me().catch(()=>null):null;
   $('#macts').hidden=!(can('draft')||(can('file')&&assets));$('#bnew').hidden=!can('draft');$('#bfile').hidden=!(assets&&can('file'));$('#bfold').hidden=!canFold();
   loadFolders();setInterval(()=>{if(document.visibilityState==='visible')loadFolders()},30000);

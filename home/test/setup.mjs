@@ -101,7 +101,7 @@ export async function start(extra = {}) {
         ],
         d1Databases: { DB: "information", CARDS_DB: "cards" },
         bindings: { MAIL_KEY: Buffer.alloc(32, 7).toString("base64") },
-        serviceBindings: { HOME: { name: "home", entrypoint: "Sso" }, RECORDS: "records", CARDS: { name: "cards", entrypoint: "Bureau" } },
+        serviceBindings: { HOME: { name: "home", entrypoint: "Sso" }, RECORDS: "records", RECORDS_DESK: { name: "records", entrypoint: "Bureau" }, CARDS: { name: "cards", entrypoint: "Bureau" } },
         routes: ["information.capgov.workers.dev/*"],
       },
       {

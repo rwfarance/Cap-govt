@@ -1628,6 +1628,7 @@ async function startOnce(): Promise<void> {
   const wanted = AT_BUREAU ? sessionStorage.getItem(OPEN_KEY) : null;
   sessionStorage.removeItem(OPEN_KEY);
   const photoToken = new URLSearchParams(location.hash.slice(1)).get("photo");
+  const fromHome = new URLSearchParams(location.hash.slice(1)).has("cap");
   const problem = photoToken ? await arriveFromPhotoLink(photoToken) : await arriveFromHome();
   if (getToken()) {
     const epoch = sessionEpoch;
@@ -1649,6 +1650,8 @@ async function startOnce(): Promise<void> {
       if (epoch !== sessionEpoch) return;
       if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
         setToken(null);
+        // Opened from Home, whose sign-in hasn't reached the Bureau yet: fetch it.
+        if (AT_BUREAU && fromHome) return await signInWithCap();
       } else {
         // Offline or a server hiccup: keep the sign-in and offer to try again.
         const retry = h("button", { type: "button", class: "btn primary", onclick: () => void start() }, "Try again");
