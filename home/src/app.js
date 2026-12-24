@@ -152,7 +152,7 @@ async function G() {
 }
 // ---------- being sent here to sign in to another CAP site ----------
 // The site opens Home with #to=<site>&c=<challenge>. Once a member is signed in, Home sends them back with a pass.
-const SITE_NAMES = { cards: "CAP Cards", records: "Government Records" };
+const SITE_NAMES = { cards: "CAP Cards", records: "Government Records", information: "Bureau of Information" };
 let going = null, confirming = null, verifying = null;
 function readRequest() {
   const q = new URLSearchParams(location.hash.slice(1));
@@ -432,7 +432,7 @@ function informationTab() {
   return { el, open };
 }
 function oe(t, s) {
-  return t.length ? e("ul", { class: "tiles" }, t.map((n) => e("li", {}, e("a", { class: "tile", href: /^(cards|cap-records)\.capgov\.workers\.dev$/.test(ae(n.url)) ? `https://${ae(n.url)}/#cap` : n.url }, e("span", { class: "tile-mark", style: `background:${se(n.name)}`, "aria-hidden": "true" }, re(n.name)), e("span", { class: "tile-name" }, n.name, R(n.created, s) ? J() : null, e("span", { class: "arrow", "aria-hidden": "true" }, "\u2192")), n.blurb ? e("span", { class: "tile-blurb" }, n.blurb) : null, e("span", { class: "tile-host" }, ae(n.url)))))) : e("p", { class: "empty" }, "No sites are listed yet.");
+  return t.length ? e("ul", { class: "tiles" }, t.map((n) => e("li", {}, e("a", { class: "tile", href: /^(cards|cap-records|information)\.capgov\.workers\.dev$/.test(ae(n.url)) ? `https://${ae(n.url)}/#cap` : n.url }, e("span", { class: "tile-mark", style: `background:${se(n.name)}`, "aria-hidden": "true" }, re(n.name)), e("span", { class: "tile-name" }, n.name, R(n.created, s) ? J() : null, e("span", { class: "arrow", "aria-hidden": "true" }, "\u2192")), n.blurb ? e("span", { class: "tile-blurb" }, n.blurb) : null, e("span", { class: "tile-host" }, ae(n.url)))))) : e("p", { class: "empty" }, "No sites are listed yet.");
 }
 function W(t, s) {
   const n = e("section", { class: "panel", "aria-labelledby": "sites-h" }), a = () => {

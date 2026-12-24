@@ -10,6 +10,7 @@ const read = (p) => readFileSync(at(p), "utf8");
 export const HOME = "https://home.capgov.workers.dev";
 export const CARDS = "https://cards.capgov.workers.dev";
 export const RECORDS = "https://cap-records.capgov.workers.dev";
+export const INFORMATION = "https://information.capgov.workers.dev";
 export const RECOVERY = "test-recovery-key-0001"; // made up
 export const MASTER = "5550100200300"; // made up
 export const MASTER_PIN = "test-master-pin-001";
@@ -53,6 +54,7 @@ export async function start(extra = {}) {
   const cards = at("../../cards/");
   execFileSync("npm", ["run", "bundle"], { cwd: cards, stdio: "pipe" }); // needs `npm ci` in cards/
   execFileSync("node", ["build.mjs"], { cwd: at("../../records/"), stdio: "pipe" });
+  execFileSync("node", ["build.mjs"], { cwd: at("../../information/"), stdio: "pipe" });
   const compatibilityDate = "2026-08-06"; // live is 2026-12-01; this is the newest that Miniflare 4 runs
   const mf = new Miniflare({
     ...extra,
@@ -91,6 +93,18 @@ export async function start(extra = {}) {
         routes: ["cap-records.capgov.workers.dev/*"],
       },
       {
+        name: "information",
+        compatibilityDate,
+        modules: [
+          ...["worker.js", "seal.js"].map((path) => ({ type: "ESModule", path, contents: read(`../../information/dist/${path}`) })),
+          ...["index.html", "app.js.txt", "app.css.txt", "favicon.svg.txt"].map((path) => ({ type: "Text", path, contents: read(`../../information/dist/${path}`) })),
+        ],
+        d1Databases: { DB: "information", CARDS_DB: "cards" },
+        bindings: { MAIL_KEY: Buffer.alloc(32, 7).toString("base64") },
+        serviceBindings: { HOME: { name: "home", entrypoint: "Sso" }, RECORDS: "records" },
+        routes: ["information.capgov.workers.dev/*"],
+      },
+      {
         name: "probe",
         compatibilityDate,
         modules: [{ type: "ESModule", path: "p.js", contents: "export default { async fetch(r, env) { const [m, ...a] = await r.json(); return Response.json((await env.SSO[m](...a)) ?? null); } }" }],
@@ -108,6 +122,8 @@ export async function start(extra = {}) {
   const cardsDb = await mf.getD1Database("DB", "cards");
   await migrate(home, "../migrations/");
   await migrate(cardsDb, "../../cards/migrations/");
+  const information = await mf.getD1Database("DB", "information");
+  await migrate(information, "../../information/migrations/");
   const { hashPin } = await import("./pin.mjs");
   await cardsDb.prepare("INSERT INTO meta (k, v) VALUES ('pin', ?), ('pin_ver', '1')").bind(await hashPin(MASTER_PIN)).run();
   /** Makes a card and types the emailed code, as its maker does. Returns the sign-in on Cards. */
@@ -119,5 +135,5 @@ export async function start(extra = {}) {
     const r = await post("/api/login", { code: fields.code, pin: fields.pin, emailCode });
     return new Response(r.body, { status: r.status === 200 ? 201 : r.status, headers: Object.fromEntries(r.headers) });
   };
-  return { mf, mails, makeCard, home, cards: cardsDb, records: await mf.getD1Database("DB", "records") };
+  return { mf, mails, makeCard, information, home, cards: cardsDb, records: await mf.getD1Database("DB", "records") };
 }

@@ -1,0 +1,11 @@
+{
+  "name": "cap-information",
+  "private": true,
+  "type": "module",
+  "description": "The Bureau of Information, served at information.capgov.workers.dev",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "cd ../home && npm run build && node --test test/information.test.mjs",
+    "test:browser": "cd ../home && npm run build && node test/information-browser.mjs"
+  }
+}

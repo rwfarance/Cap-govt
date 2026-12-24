@@ -1,0 +1,93 @@
+// The Bureau of Information in a real browser, signed in through Home.
+//   npm run test:browser (in information/)
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { HOME, INFORMATION, start } from "./setup.mjs";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const { mf, makeCard, cards, information } = await start();
+const browser = await chromium.launch();
+const errors = [];
+async function open() {
+  const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+  await ctx.route("**/*", async (route) => {
+    const q = route.request();
+    if (!/\.capgov\.workers\.dev$/.test(new URL(q.url()).hostname)) return route.abort();
+    const headers = await q.allHeaders();
+    for (const k of Object.keys(headers)) if (k.startsWith(":")) delete headers[k];
+    const res = await mf.dispatchFetch(q.url(), { method: q.method(), headers, body: q.postDataBuffer() ?? undefined, redirect: "manual" });
+    await route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body: Buffer.from(await res.arrayBuffer()) });
+  });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(8000);
+  page.on("pageerror", (e) => errors.push(e.message));
+  return page;
+}
+const ok = (name) => console.log(`PASS  ${name}`);
+let failed = false;
+try {
+  for (const [name, code] of [["Ada Official", "5000000000001"], ["Ben Member", "5000000000002"]]) {
+    assert.equal((await makeCard({ code, full_name: name, rank: "citizen", dob: "1990-02-03", registered: "2026-12-01", renewed: null, email: `${code}@example.com`, pin: "a-test-pin-1" })).status, 201);
+  }
+  await cards.prepare("UPDATE cards SET status = 'approved'").run();
+  const ada = await cards.prepare("SELECT c.card_id, p.epoch FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE full_name = 'Ada Official'").first();
+  await information.prepare("INSERT INTO staff (card_id, epoch, desks, added) VALUES (?, ?, 'news,distribution,mail', 0)").bind(ada.card_id, ada.epoch).run();
+
+  const enter = async (code) => {
+    const p = await open();
+    await p.goto(`${INFORMATION}/#mail`);
+    await p.getByRole("button", { name: "Sign in with CAP" }).click();
+    await p.getByText("Sign in to continue to Bureau of Information.").waitFor();
+    await p.getByLabel("13-digit code").fill(code);
+    await p.getByRole("button", { name: "Continue" }).click();
+    await p.getByLabel("PIN or password", { exact: true }).fill("a-test-pin-1");
+    await p.getByRole("button", { name: "Sign in", exact: true }).click();
+    await p.getByRole("heading", { name: "Write to a member" }).waitFor();
+    assert.equal(p.url(), `${INFORMATION}/#mail`);
+    return p;
+  };
+  const a = await enter("5000000000001"), b = await enter("5000000000002");
+  ok("Home signs members in and brings them back to Mail");
+
+  await a.getByLabel("Find a member by name").fill("ben");
+  await a.getByRole("button", { name: /Ben Member/ }).click();
+  await a.getByLabel("Message to Ben Member").fill("Here is <b>the plan</b>");
+  await a.locator("#pick").setInputFiles({ name: "plan.txt", mimeType: "text/plain", buffer: Buffer.from("the plan") });
+  await a.getByRole("button", { name: "Send", exact: true }).click();
+  await a.getByRole("link", { name: /plan\.txt/ }).waitFor();
+  assert.equal(await a.getByLabel("Message to Ben Member").inputValue(), "");
+  await b.reload();
+  await b.getByRole("link", { name: /Ada Official/ }).click();
+  await b.getByText("Here is <b>the plan</b>").waitFor();
+  const [saved] = await Promise.all([b.waitForEvent("download"), b.getByRole("link", { name: /plan\.txt/ }).click()]);
+  assert.equal(saved.suggestedFilename(), "plan.txt");
+  ok("a message with a document arrives");
+
+  await a.goto(`${INFORMATION}/#news`);
+  await a.getByRole("button", { name: "Post news" }).click();
+  await a.getByLabel("Title").fill("First news");
+  await a.getByLabel("Text", { exact: true }).fill("Read https://example.com/a.");
+  await a.getByRole("button", { name: "Post for everyone" }).click();
+  await a.getByRole("heading", { name: "First news" }).waitFor();
+  await a.goto(`${INFORMATION}/#calendar`);
+  await a.getByRole("button", { name: "Add a date" }).click();
+  await a.getByLabel("Title").fill("Big vote");
+  await a.getByLabel("What is it?").selectOption("vote");
+  await a.getByLabel(/Show it to everyone/).check();
+  await a.getByRole("button", { name: "Add to the calendar" }).click();
+  await a.getByRole("heading", { name: "Big vote" }).waitFor();
+  const visitor = await open();
+  await visitor.goto(INFORMATION);
+  await visitor.getByRole("link", { name: "Today: Big vote" }).waitFor();
+  await visitor.getByRole("heading", { name: "First news" }).waitFor();
+  assert.equal(await visitor.getByRole("button", { name: "Edit" }).count(), 0);
+  ok("news and dates show for visitors");
+  assert.deepEqual(errors, []);
+} catch (err) {
+  failed = true;
+  console.error(err);
+} finally {
+  await browser.close();
+  await mf.dispose();
+}
+process.exit(failed ? 1 : 0);

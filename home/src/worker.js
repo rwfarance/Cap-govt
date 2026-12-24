@@ -36,6 +36,7 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const SITES = {
   cards: { name: "CAP Cards", origin: "https://cards.capgov.workers.dev" },
   records: { name: "Government Records", origin: "https://cap-records.capgov.workers.dev" },
+  information: { name: "Bureau of Information", origin: "https://information.capgov.workers.dev" },
 };
 const RANKS = ["founder", "governor", "chancellor", "magistrate", "bureau-director", "treasurer", "registrar", "archivist", "schoolmaster", "chartered-member", "citizen", "resident"];
 
