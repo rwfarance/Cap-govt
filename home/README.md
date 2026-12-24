@@ -17,6 +17,16 @@ Everyone signs in here once, with their CAP code and their PIN or password. A ca
 3. The site's Worker calls `HOME.redeem(site, pass, verifier)` and keeps the `ref` it gets.
 4. On every request the site calls `HOME.check(site, ref)`. Signing out anywhere, changing or resetting the PIN, or deleting the card ends it at once.
 
+The master login is carried only to the Bureau of Information, where `check` returns `{master, until}` and no card.
+
+**Admin cards.** Every approved founder's card is an admin: it opens what the master login opens, on Home, the Bureau of Information, CAP Cards and Government Records (there `check` says `admin: true`). The rank alone isn't enough, because anyone can choose it for a new card. The card must also be in the table `admins` (`migrations/0005`) with the epoch of its present PIN, so a PIN reset ends it. `Sso.trustFounder` puts it there:
+
+- by itself when an admin approves a founder's card, makes one, or gives a card the rank;
+- after a PIN reset, or for a founder who chose a PIN later, when an admin presses **Turn on admin tools** in the Bureau's card database, once they have checked who chose the PIN;
+- by itself for the card whose number is the master number (`ADMIN_CODE` on Cards), when it is opened with the master PIN. That number and PIN then open the card and the admin tools together, and changing the PIN on Home changes the master PIN.
+
+Changing the rank ends it at once.
+
 `check` also says whether the card is approved. Give powers to approved cards only.
 
 `pin_epoch` changes when the master resets a PIN, but not when the member changes it. Whoever has the member number chooses the PIN after a reset, so a site that gives a card special powers must tie them to `pin_epoch` as well (Government Records does).

@@ -1,7 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { hashPin } from "../src/auth";
-import { LIMITS, rateKey } from "../src/worker";
+import worker, { LIMITS, rateKey } from "../src/worker";
 import { fakeJpeg, toBase64, type FakeJpegOptions } from "./jpeg-fixture";
 
 const MASTER = "5550100200300"; // made-up test master number (matches vitest.config.ts)
@@ -61,12 +61,19 @@ beforeAll(async () => {
 });
 
 describe("pages", () => {
+  it("opens at its new address once MOVED_TO is set, and keeps its API", async () => {
+    const moved = { ...env, MOVED_TO: "https://new.example/cards/" };
+    const page = await worker.fetch(new Request("https://cards.test/"), moved);
+    expect([page.status, page.headers.get("Location")]).toEqual([302, "https://new.example/cards/"]);
+    expect((await worker.fetch(new Request("https://cards.test/api/me"), moved)).status).toBe(401);
+  });
+
   it("serves the page with security headers, and its script", async () => {
     const r = await call("/");
     expect(r.status).toBe(200);
     expect(r.headers.get("Content-Security-Policy")).toContain("script-src 'self'");
     expect(r.headers.get("X-Frame-Options")).toBe("DENY");
-    const js = /\/app\.[0-9a-f]+\.js/.exec(r.text)![0];
+    const js = `/${/app\.[0-9a-f]+\.js/.exec(r.text)![0]}`;
     const s = await call(js);
     expect(s.status).toBe(200);
     expect(s.headers.get("Content-Type")).toContain("javascript");

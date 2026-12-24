@@ -1,0 +1,23 @@
+{
+  // The Bureau of Information: https://information.capgov.workers.dev
+  "name": "information",
+  "main": "dist/worker.js",
+  "no_bundle": true,
+  "rules": [{ "type": "Text", "globs": ["**/*.html", "**/*.txt"] }, { "type": "ESModule", "globs": ["**/*.js"] }],
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [
+    { "binding": "DB", "database_name": "cap-information", "database_id": "a30412f7-576a-4b06-b4b7-eef9ca560020", "migrations_dir": "migrations" },
+    // Only read: names, ranks and birth dates.
+    { "binding": "CARDS_DB", "database_name": "cap-cards", "database_id": "c54dd1e4-10ab-419c-94ad-4d2a5724a7e1" }
+  ],
+  "services": [
+    { "binding": "HOME", "service": "home", "entrypoint": "Sso" },
+    { "binding": "RECORDS", "service": "cap-records" },
+    { "binding": "RECORDS_DESK", "service": "cap-records", "entrypoint": "Bureau" },
+    { "binding": "CARDS", "service": "cards", "entrypoint": "Bureau" }
+  ],
+  // Secret (never committed): MAIL_KEY = 32 random bytes in base64. Losing it loses every message.
+  "observability": { "enabled": true }
+}

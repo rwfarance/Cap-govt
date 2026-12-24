@@ -17,6 +17,9 @@
   ],
   // Home's sign-in, for "Sign in with CAP" (home/src/worker.js, class Sso).
   "services": [{ "binding": "HOME", "service": "home", "entrypoint": "Sso" }],
+  // MOVED_TO is set on the live Worker only (https://information.capgov.workers.dev/cards/): the page opens inside the
+  // Bureau of Information. A deploy keeps it. The API here stays, for Home and the Bureau.
+  "keep_vars": true,
   // Secrets (never committed): ADMIN_CODE = the master member number, SESSION_KEY = random signing key.
   // The master PIN is stored only as a salted hash in D1 (table meta).
   "observability": { "enabled": true }

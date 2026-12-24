@@ -40,7 +40,8 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
   if (body !== undefined) headers["Content-Type"] = "application/json";
   let res: Response;
   try {
-    res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    // Relative, because the Bureau of Information shows this page under /cards/.
+    res = await fetch(path.slice(1), { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
     throw new ApiError(0, "Can't reach the card office. Check your connection and try again.");
   }

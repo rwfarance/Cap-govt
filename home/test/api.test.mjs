@@ -27,7 +27,7 @@ async function call(origin, path, { body, cookie, token, ip, headers = {} } = {}
   return { status: res.status, data, text, cookie: res.headers.get("Set-Cookie")?.split(";")[0] };
 }
 const sso = async (...a) => (await w.mf.dispatchFetch("https://probe.test/", { method: "POST", body: JSON.stringify(a) })).json();
-const person = (code) => ({ code, full_name: "Test Person", rank: "founder", dob: "2000-01-01", registered: "2026-12-01", renewed: null, photo: JPEG, pin: PIN, email: `m${code}@example.com` });
+const person = (code) => ({ code, full_name: "Test Person", rank: "citizen", dob: "2000-01-01", registered: "2026-12-01", renewed: null, photo: JPEG, pin: PIN, email: `m${code}@example.com` });
 /** Makes a card and signs in with the emailed code. */
 async function makeCard(extra = {}) {
   const code = String(++codes);

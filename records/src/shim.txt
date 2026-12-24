@@ -214,6 +214,13 @@
     rename: async (id, name) => api('PATCH', FO + '/' + encodeURIComponent(id), { name }),
     remove: async id => api('DELETE', FO + '/' + encodeURIComponent(id)),
   };
+  /* public or private: changed by a Founder, with the record's earlier versions, files and Notary book lines */
+  const visibility = {
+    set: async (id, priv, seen) => {
+      const again = () => { for (const col of ['docs', 'versions', 'notary']) { const c = C(col); c.gen++; if (c.loaded) load(col).catch(() => {}); } };
+      try { const r = await api('POST', '/api/visibility/' + encodeURIComponent(id), { private: priv, seen }); const c = C('docs'); c.docs.set(id, r.data); c.sig = ''; emit('docs'); return r; } finally { again(); }
+    },
+  };
   /* editing locks: one official edits a draft at a time */
   const locks = {
     acquire: async id => { await tabReady; return api('POST', '/api/lock/' + encodeURIComponent(id), {}); },
@@ -221,7 +228,7 @@
     // When the page is closed: let go of the lock at once rather than when it lapses.
     releaseOnExit: id => { try { fetch('/api/lock/' + encodeURIComponent(id), { method: 'DELETE', credentials: 'same-origin', headers: H, keepalive: true }); } catch {} },
   };
-  window.claude = { use: async n => { const s = await sess; return ({ db, user, downloads, officials, folders, registrations: s.me?.founder ? registrations : null, assets: s.me ? assets : null, locks: s.me ? locks : null })[n] ?? null; } };
+  window.claude = { use: async n => { const s = await sess; return ({ db, user, downloads, officials, folders, registrations: s.me?.founder ? registrations : null, visibility: s.me?.founder ? visibility : null, assets: s.me ? assets : null, locks: s.me ? locks : null })[n] ?? null; } };
 
   /* ---- editor sign-in ---- */
   function signIn(fromLink, me, once, member) {

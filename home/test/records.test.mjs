@@ -281,7 +281,7 @@ test("a Founder makes one unsigned registration record per card, and only offici
   assert.equal((await boss(RECORDS, "/api/col/docs", undefined, { headers: { "if-none-match": tag } })).status, 200);
 });
 
-test("a private record's files, earlier versions and Notary book lines are private, and it stays private", async () => {
+test("a private record's files, earlier versions and Notary book lines follow it, and an ordinary save can't change that", async () => {
   const send = async (id, d, method = "PUT") => { const r = await boss(RECORDS, `/api/doc/docs/${id}`, d, { method }); assert.equal(r.status, 200, r.text); return r.data.data; };
   const upload = async (text) => {
     const cookie = (await (await w.mf.dispatchFetch(`${RECORDS}/api/login`, { method: "POST", headers: { "x-cg": "1", "content-type": "application/json", "CF-Connecting-IP": "192.0.2.77" }, body: JSON.stringify({ code: RECOVERY }) })).headers.getSetCookie())[0].split(";")[0];
@@ -313,6 +313,58 @@ test("a private record's files, earlier versions and Notary book lines are priva
   assert.equal((await list(pub, "versions")).length, 0);
   assert.equal((await pub(RECORDS, "/api/doc/versions/privfile~v1")).data.exists, false);
   assert.equal((await list(pub)).some((x) => x.id === "pubfile"), true);
+
+  // A Founder makes it public, with its earlier version, its files and its line in the Notary book, and back again.
+  const flip = async (id, priv, by = boss) => {
+    const seen = (await boss(RECORDS, `/api/doc/docs/${id}`)).data.data?.updated ?? 0;
+    return by(RECORDS, `/api/visibility/${id}`, { private: priv, seen });
+  };
+  const bytes = async () => Number(await w.records.prepare("SELECT v FROM meta WHERE k = 'bytes'").first("v")) - (await w.records.prepare("SELECT SUM(length(data)) AS n FROM records").first("n"));
+  const drift = await bytes(), seal = (await boss(RECORDS, "/api/doc/versions/privfile~v1")).data.data.snap.seal;
+  const tag = async () => (await w.mf.dispatchFetch(`${RECORDS}/api/col/docs`)).headers.get("etag");
+  const before = await tag();
+  assert.equal((await pub(RECORDS, "/api/visibility/privfile", { private: false, seen: 0 })).status, 401);
+  assert.equal((await boss(RECORDS, "/api/visibility/privfile", { private: false, seen: 1 })).status, 409);
+  assert.equal((await boss(RECORDS, "/api/visibility/privfile", { private: "no", seen: 1 })).status, 400);
+  assert.equal((await flip("no-such-record", false)).status, 404);
+  const open = await flip("privfile", false);
+  assert.equal(open.status, 200, open.text);
+  assert.equal("private" in open.data.data, false);
+  assert.equal(open.data.data.log.at(-1).what, "Made public");
+  assert.notEqual(await tag(), before);
+  assert.equal((await pub(RECORDS, `/_blob/${f.id}`)).status, 200);
+  assert.equal((await list(pub, "notary")).length, 2);
+  const old = (await pub(RECORDS, "/api/doc/versions/privfile~v1")).data.data;
+  assert.deepEqual(old.snap.seal, seal);
+  assert.equal(await bytes(), drift);
+
+  assert.equal((await flip("privfile", true)).status, 200);
+  assert.equal((await pub(RECORDS, `/_blob/${f.id}`)).status, 404);
+  assert.equal((await list(pub, "notary")).length, 1);
+  assert.equal((await list(pub, "versions")).length, 0);
+  assert.equal((await list(pub)).some((x) => x.id === "privfile"), false);
+  assert.equal(await bytes(), drift);
+
+  // A file that a public record also uses stays open when the other record is made private.
+  await send("pubfile2", plain({ format: "file", name: "Same file", file: file(g) }));
+  assert.equal((await flip("pubfile2", true)).status, 200);
+  assert.equal((await pub(RECORDS, `/_blob/${g.id}`)).status, 200);
+  assert.equal((await flip("pubfile", true)).status, 200);
+  assert.equal((await pub(RECORDS, `/_blob/${g.id}`)).status, 404);
+  assert.equal((await flip("pubfile2", false)).status, 200);
+  assert.equal((await pub(RECORDS, `/_blob/${g.id}`)).status, 404, "still needed private by the other record");
+});
+
+test("only a Founder makes records public or private; registration records and records being edited stay as they are", async () => {
+  const { b, o } = await connected({ perms: ["draft", "file", "seal"] });
+  const h = { "x-cg-me": o.id };
+  assert.equal((await b(RECORDS, "/api/doc/docs/vis-1", plain({ name: "Mine", private: true }), { method: "PUT", headers: h })).status, 200);
+  const seen = (await boss(RECORDS, "/api/doc/docs/vis-1")).data.data.updated;
+  assert.equal((await b(RECORDS, "/api/visibility/vis-1", { private: false, seen }, { headers: h })).status, 403);
+  assert.equal((await b(RECORDS, "/api/lock/vis-1", {}, { headers: { ...h, "x-cg-tab": "tabtabtab1" } })).status, 200);
+  assert.equal((await boss(RECORDS, "/api/visibility/vis-1", { private: false, seen })).status, 409);
+  const reg = (await list(boss)).find((d) => d.id.startsWith("reg-"));
+  assert.equal((await boss(RECORDS, `/api/visibility/${reg.id}`, { private: false, seen: reg.data.updated })).status, 403);
 });
 
 test("folders: made, filled, renamed and deleted by officials, without touching the records", async () => {

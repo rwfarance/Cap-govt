@@ -173,6 +173,24 @@ try {
   assert.ok(await w.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   ok("a visitor opens the folder and is not told of the private file in it");
 
+  // The Founder makes the first file in the folder private, then public again; the visitor's list follows.
+  await p.locator(".cardw a.card").first().click();
+  await p.getByRole("button", { name: "Make private" }).click();
+  await shot(p, "visibility");
+  await p.locator("dialog").getByRole("button", { name: "Make private" }).click();
+  await p.getByText("Private: only officials", { exact: true }).waitFor();
+  await w.reload();
+  await w.locator(".cardw").first().waitFor();
+  assert.equal(await w.locator(".cardw").count(), 2);
+  await p.getByRole("button", { name: "Make public" }).click();
+  await p.locator("dialog").getByRole("button", { name: "Make public" }).click();
+  await p.getByText("Public: anyone", { exact: true }).waitFor();
+  await w.reload();
+  await w.locator(".cardw").nth(2).waitFor();
+  await p.goBack();
+  await p.locator("#fobar").waitFor();
+  ok("a Founder makes a file private and public again");
+
   await p.setViewportSize({ width: 390, height: 844 });
   await shot(p, "folder-phone");
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

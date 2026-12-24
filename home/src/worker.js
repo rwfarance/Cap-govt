@@ -35,7 +35,10 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 /** The sites a sign-in can be carried to, and the only addresses a pass is ever sent to. */
 const SITES = {
   cards: { name: "CAP Cards", origin: "https://cards.capgov.workers.dev" },
-  records: { name: "Government Records", origin: "https://cap-records.capgov.workers.dev" },
+  // `admins`: told when a member is an admin, though the master login isn't carried here.
+  records: { name: "Government Records", origin: "https://cap-records.capgov.workers.dev", admins: true },
+  // `master`: the master login can be carried here too. Only for a site that keeps everyone else out of what it opens.
+  information: { name: "Bureau of Information", origin: "https://information.capgov.workers.dev", master: true },
 };
 const RANKS = ["founder", "governor", "chancellor", "magistrate", "bureau-director", "treasurer", "registrar", "archivist", "schoolmaster", "chartered-member", "citizen", "resident"];
 
@@ -102,12 +105,28 @@ export class Sso extends WorkerEntrypoint {
   async check(site, ref) {
     if (!TOKEN_RE.test(ref ?? "")) return null;
     const s = await this.env.DB.prepare(
-      "SELECT s.* FROM grants g JOIN sessions s ON s.id = g.session WHERE g.ref = ? AND g.site = ? AND g.used IS NOT NULL AND s.until > ? AND s.role = 'member'",
+      "SELECT s.* FROM grants g JOIN sessions s ON s.id = g.session WHERE g.ref = ? AND g.site = ? AND g.used IS NOT NULL AND s.until > ?",
     )
       .bind(ref, site, Date.now())
       .first();
+    // The master login has no card. Sites that take it get only {master, until}.
+    if (s?.role === "master") return SITES[site]?.master && s.pin_ver === (await masterPinVer(this.env)) ? { master: true, until: s.until } : null;
     const card = s && (await sessionCard(this.env, s));
-    return card ? { card_id: s.card_id, code: card.code, full_name: card.full_name, rank: card.rank, status: card.status, pin_epoch: card.pin_epoch, until: s.until } : null;
+    if (!card) return null;
+    // `admin`: a founder's card, which also opens what the master login opens. Said only to the sites that act on it.
+    const admin = !!(SITES[site]?.master || SITES[site]?.admins) && (await isAdmin(this.env, s.card_id, card));
+    return { card_id: s.card_id, code: card.code, full_name: card.full_name, rank: card.rank, status: card.status, pin_epoch: card.pin_epoch, until: s.until, ...(admin ? { admin } : {}) };
+  }
+
+  /** Gives an approved founder's card the admin tools, under the PIN it has now. False if it isn't one or has no PIN.
+   *  Call it only for something an admin just did: approving the card, giving it the rank, or vouching for it. */
+  async trustFounder(card_id) {
+    return makeAdmin(this.env, String(card_id), await this.env.CARDS_DB.prepare("SELECT c.rank, c.status, p.epoch AS pin_epoch FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.card_id = ?").bind(String(card_id)).first());
+  }
+
+  /** The cards given the admin tools and the PIN epoch it was done under. They count only while the card is an approved founder's. */
+  async admins() {
+    return (await this.env.DB.prepare("SELECT card_id, epoch FROM admins").all()).results;
   }
 
   /** Cards calls this for a new card: saves the email as the member's contact and emails them. A card made on the
@@ -261,6 +280,8 @@ async function login(request, env, input) {
     const who = tokenBody(data.token);
     if (data.role === "master" && Number.isInteger(who?.v)) {
       await attempt.release();
+      const own = tokenBody(data.member);
+      if (own?.i && own?.t && (await makeAdmin(env, own.i, await sessionCard(env, { card_id: own.i, tag: own.t })))) return startSession(env, request, { role: "member", card_id: own.i, tag: own.t }, MASTER_S);
       return startSession(env, request, { role: "master", pin_ver: who.v }, MASTER_S);
     }
     if (data.role === "member" && who?.i && who?.t) {
@@ -291,9 +312,9 @@ async function changePassword(request, env, input) {
   const attempt = await recordTry(env, rateKey(ip || "local"));
   const signedIn = await askCards(env, ip, "/api/login", { code: s.card.code, pin: current });
   const res = signedIn.status === 200 && signedIn.data.token
-    ? await askCards(env, ip, "/api/me/pin", { current, next }, signedIn.data.token)
+    ? await askCards(env, ip, signedIn.data.role === "master" ? "/api/admin/pin" : "/api/me/pin", { current, next }, signedIn.data.token)
     : signedIn;
-  const tag = res.status === 200 && res.data.token ? tokenBody(res.data.token)?.t : null;
+  const tag = res.status === 200 && res.data.token ? tokenBody(res.data.member ?? res.data.token)?.t : null;
   if (tag && res !== signedIn) {
     await attempt.release();
     await env.DB.prepare("UPDATE sessions SET tag = ? WHERE id = ?").bind(tag, s.id).run();
@@ -361,7 +382,20 @@ async function session(request, env) {
   }
   const card = await sessionCard(env, s);
   if (!card) throw new HttpError(401, "Your sign-in has ended. Please sign in again.");
-  return { ...s, card: toCard(card), pin_epoch: card.pin_epoch };
+  return { ...s, card: toCard(card), pin_epoch: card.pin_epoch, admin: await isAdmin(env, s.card_id, card) };
+}
+
+/** Gives a founder's card the admin tools under its present PIN. False if it isn't an approved founder's card with a PIN. */
+async function makeAdmin(env, card_id, card) {
+  if (card?.rank !== "founder" || card.status !== "approved" || !card.pin_epoch) return false;
+  await env.DB.prepare("INSERT INTO admins (card_id, epoch, added) VALUES (?1, ?2, ?3) ON CONFLICT (card_id) DO UPDATE SET epoch = ?2, added = ?3 WHERE epoch != ?2").bind(card_id, card.pin_epoch, Date.now()).run();
+  return true;
+}
+
+/** Whether a member's card also opens what the master login opens: an approved founder's card, listed in `admins`. The rank
+ *  alone isn't enough: anyone can choose it for a new card, and after a PIN reset whoever has the number chooses the PIN. */
+async function isAdmin(env, card_id, { rank, status, pin_epoch }) {
+  return rank === "founder" && status === "approved" && !!pin_epoch && !!(await env.DB.prepare("SELECT 1 FROM admins WHERE card_id = ? AND epoch = ?").bind(card_id, pin_epoch).first());
 }
 
 async function member(request, env) {
@@ -371,7 +405,8 @@ async function member(request, env) {
 }
 
 async function master(request, env) {
-  if ((await session(request, env)).role !== "master") throw new HttpError(403, "Only the master login can do that.");
+  const s = await session(request, env);
+  if (s.role !== "master" && !s.admin) throw new HttpError(403, "Only the master login can do that.");
 }
 
 async function masterPinVer(env) {
@@ -400,7 +435,7 @@ async function me(request, env) {
   const now = Date.now();
   if (s.role === "member") {
     const { email, confirmed } = await readContact(env, s);
-    return json({ role: "member", card: s.card, links, now, unconfirmed: email && !confirmed ? email : "" });
+    return json({ role: "member", card: s.card, links, now, unconfirmed: email && !confirmed ? email : "", ...(s.admin ? { admin: true } : {}) });
   }
   const n = await env.CARDS_DB.prepare("SELECT COUNT(*) AS total, COALESCE(SUM(created > ?), 0) AS recent FROM cards").bind(now - NEW_MS).first();
   return json({ role: "master", links, now, stats: { total: n.total, recent: n.recent } });
@@ -411,7 +446,7 @@ async function me(request, env) {
 async function makePass(env, s, input) {
   const site = Object.hasOwn(SITES, input.site) ? input.site : null;
   if (!site || !/^[0-9a-f]{64}$/.test(input.challenge ?? "")) throw new HttpError(400, "That sign-in request isn't valid. Go back and try again.");
-  if (s.role !== "member") throw new HttpError(403, `The master login works only here. Sign in to ${SITES[site].name} on its own page.`);
+  if (s.role !== "member" && !SITES[site].master) throw new HttpError(403, `The master login works only here. Sign in to ${SITES[site].name} on its own page.`);
   const pass = randomToken();
   await env.DB.prepare("INSERT INTO grants (ref, pass, session, site, challenge, pass_until) VALUES (?, ?, ?, ?, ?, ?)")
     .bind(randomToken(), await sha256(pass), s.id, site, input.challenge, Date.now() + PASS_MS)

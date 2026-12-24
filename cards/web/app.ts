@@ -126,8 +126,8 @@ function updateHeader(): void {
 function go(view: View, render: () => unknown, replace = false, k?: string): void {
   nav++;
   const state: NavState = k ? { v: view, k } : { v: view };
-  if (replace) history.replaceState(state, "", "/");
-  else history.pushState(state, "", "/");
+  if (replace) history.replaceState(state, "", "./");
+  else history.pushState(state, "", "./");
   run(render);
 }
 
@@ -1200,7 +1200,7 @@ async function renderMaster(message = ""): Promise<void> {
           try {
             const res = await api.review(c.code, decision).catch((e: unknown) => {
               if (!(e instanceof ApiError && e.unconfirmed)) throw e;
-              return confirm(`${c.full_name} hasn't confirmed their email yet. Approve the card anyway?`) ? api.review(c.code, decision, true) : null;
+              return confirm(`${c.full_name}: ${e.message} Approve the card anyway?`) ? api.review(c.code, decision, true) : null;
             });
             if (!res) return;
             // Reviewing gives the card a new version: an unsaved edit of it moves along.
@@ -1563,8 +1563,13 @@ function changePinPanel(o: { summary: string; min: number; hint: string; change:
 
 const HOME_URL = "https://home.capgov.workers.dev/";
 const VERIFIER_KEY = "cap-cards-verifier";
+/** Shown inside the Bureau of Information, whose sign-in counts here too (class Bureau in src/worker.ts). */
+const AT_BUREAU = location.pathname.startsWith("/cards/");
+/** What a button at the Bureau asked to open: "design", "new" or a member number. Read once. */
+const OPEN_KEY = "cap-cards-open";
 
 async function signInWithCap(): Promise<void> {
+  if (AT_BUREAU) return location.assign("/#enter-cards");
   const verifier = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
   const challenge = [...hash].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -1577,7 +1582,7 @@ async function arriveFromHome(): Promise<string> {
   const q = new URLSearchParams(location.hash.slice(1));
   const pass = q.get("pass");
   if (!pass && !q.has("cap")) return "";
-  history.replaceState(history.state, "", "/");
+  history.replaceState(history.state, "", "./");
   if (!pass) {
     if (!getToken()) await signInWithCap();
     return "";
@@ -1596,7 +1601,7 @@ async function arriveFromHome(): Promise<string> {
 
 /** Handles #photo=… (the personal link in a photo reminder email). Returns a message to show, if it failed. */
 async function arriveFromPhotoLink(token: string): Promise<string> {
-  history.replaceState(history.state, "", "/"); // keep the link out of the address bar and history
+  history.replaceState(history.state, "", "./"); // keep the link out of the address bar and history
   try {
     const res = await api.photoLink(token);
     setToken(res.token);
@@ -1619,7 +1624,11 @@ function start(): Promise<void> {
 
 async function startOnce(): Promise<void> {
   loadCardFonts();
+  if (AT_BUREAU && !getToken()) setToken("bureau"); // not a real token: the Bureau adds the sign-in, if there is one
+  const wanted = AT_BUREAU ? sessionStorage.getItem(OPEN_KEY) : null;
+  sessionStorage.removeItem(OPEN_KEY);
   const photoToken = new URLSearchParams(location.hash.slice(1)).get("photo");
+  const fromHome = new URLSearchParams(location.hash.slice(1)).has("cap");
   const problem = photoToken ? await arriveFromPhotoLink(photoToken) : await arriveFromHome();
   if (getToken()) {
     const epoch = sessionEpoch;
@@ -1632,12 +1641,17 @@ async function startOnce(): Promise<void> {
       updateHeader();
       // Back/Forward meanwhile: show the entry the person is on now, signed in.
       if (at !== nav) return routeTo(history.state as NavState | null);
-      if (res.role === "master") return go("master", () => renderMaster(), true);
+      if (res.role === "master") {
+        go("master", () => renderMaster(), true);
+        return wanted ? await openFromBureau(wanted) : undefined;
+      }
       return go("card", () => renderMyCard(res.card, undefined, "", !!photoToken && !problem), true);
     } catch (e) {
       if (epoch !== sessionEpoch) return;
       if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
         setToken(null);
+        // Opened from Home, whose sign-in hasn't reached the Bureau yet: fetch it.
+        if (AT_BUREAU && fromHome) return await signInWithCap();
       } else {
         // Offline or a server hiccup: keep the sign-in and offer to try again.
         const retry = h("button", { type: "button", class: "btn primary", onclick: () => void start() }, "Try again");
@@ -1657,6 +1671,21 @@ async function startOnce(): Promise<void> {
   }
   updateHeader();
   go("home", () => renderHome("", problem), true);
+  if (wanted === "design") go("design", () => renderDesigner({ mode: "public" }));
 }
 
+/** Opens the master's new card, or the card with this number, on top of the list. */
+async function openFromBureau(wanted: string): Promise<void> {
+  if (!CODE_RE.test(wanted)) return go("edit", () => renderDesigner({ mode: "master-new" }), false, "new");
+  const at = nav;
+  const [card] = (await api.lookup([wanted])).cards;
+  const photo = card?.has_photo ? await photoFor(card) : null;
+  if (card && at === nav) go("edit", () => renderDesigner({ mode: "master-edit", card, photo }), false, editKey(card));
+}
+
+if (AT_BUREAU) {
+  document.querySelector(".brand-sub")!.textContent = "Bureau of Information";
+  document.querySelector<HTMLAnchorElement>(".brand")!.href = "/";
+  document.querySelector(".top-nav")!.prepend(h("a", { class: "top-link", href: "/" }, "Bureau"));
+}
 void start();

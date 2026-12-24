@@ -8,6 +8,7 @@
 // The server, not the page, decides what a change may touch. Every record is checked against a fixed
 // schema; each step in a record's life (drafting, sealing, notarizing, amending) may change only its
 // own fields; and the server itself writes the seal, the history, the amendment snapshot and who did it.
+import { WorkerEntrypoint } from 'cloudflare:workers';
 import HTML from './index.html';
 import SHIM from './shim.txt';
 import PDFJS from './lib-pdf.txt';
@@ -134,7 +135,7 @@ const DOC = {
   nb: vo({ on: vbool, state: vstr(200), county: vstr(200) }), drive: vurl,
   file: vnull(vo(FILE, ['asset', 'sha'])), a4: vnull(vo(A4, ['asset', 'sha', 'pages'])),
   notary: vnull(vo(NOTARY, ['name', 'date'])), seal: vnull(vo(SEAL, ['hash', 'v'])), amend: vnull(vo(AMEND, ['method'])),
-  private: vbool,   // only signed-in officials may see it; set when the record is made and never changed
+  private: vbool,   // only signed-in officials may see it; changed only by setVisibility(), never by an ordinary save
   log: varr(vo({ at: vint, what: vstr(4000), by: vstr(200), file: vhex32 }, ['at', 'what']), 5000), created: vint, updated: vint,
 };
 const NOTE = { notary: vstr(200), doc: vstr(200), docId: vid, date: vdate, note: vstr(2000), created: vint, by: vstr(200) };
@@ -224,6 +225,8 @@ async function identify(req, env) {
   if (!cap) return { official: null, member: null };
   const { who } = cap, member = { name: who.full_name, approved: who.status === 'approved', relink: false };
   const o = await env.DB.prepare('SELECT * FROM officials WHERE card_id = ?').bind(who.card_id).first();
+  // A founder's CAP card is an admin on every site, so here it is a Founder too. Home says so only while that holds.
+  if (who.admin && member.approved) return { official: { ...(o ? view(o) : { id: 'cap-' + who.card_id, name: who.full_name, title: '' }), role: 'Founder', active: true, founder: true, perms: [...PERMS], cap: true }, member };
   if (!o || !o.active || !member.approved) return { official: null, member };
   // After a PIN reset, whoever has the member number chooses the next PIN. So the card gives an official's
   // powers only under the PIN it was connected with, until a Founder's new one-time link connects it again.
@@ -849,6 +852,109 @@ const HIDDEN = {
 };
 const shown = (col, me) => me || !own(HIDDEN, col) ? '' : ` AND NOT COALESCE(${HIDDEN[col]}, 0)`;
 
+/* ---------- public or private ---------- */
+// Makes a record public or private, with everything that belongs to it: its earlier versions, its Notary book lines
+// (HIDDEN looks them up) and its files. It isn't part of the document, so the seal and the fingerprint stay as they
+// are, and the history says who changed it. Registration records name members, many of them children: always private.
+async function setVisibility(env, by, id, priv, seen) {
+  if (typeof priv !== 'boolean') return bad('Choose public or private.', 400);
+  const row = await env.DB.prepare("SELECT data FROM records WHERE col = 'docs' AND id = ?").bind(id).first();
+  if (!row) return bad('No such record.', 404);
+  const cur = JSON.parse(row.data);
+  if (cur.status === 'template') return bad('Templates are always public.', 409);
+  if (id.startsWith('reg-')) return bad('Registration records are always private.', 403);
+  if (!!cur.private === priv) return json({ ok: true, data: cur });
+  if (seen !== (cur.updated ?? 0)) return bad('This record changed since you opened it. Look at it again, then try again.', 409);
+  const now = Date.now();
+  if (await env.DB.prepare('SELECT 1 AS x FROM locks WHERE id = ? AND until > ?').bind(id, now).first()) return bad('Someone is editing this record right now. Try again when they have finished.', 409);
+  const mark = ({ private: _, ...d }) => priv ? { ...d, private: true } : d;
+  const next = { ...mark(cur), updated: now, log: [...(cur.log || []), { at: now, what: priv ? 'Made private: only officials can see it' : 'Made public', by }] };
+  const text = JSON.stringify(next), files = new Set();
+  const collect = d => { for (const a of [d.file?.asset, d.file?.thumb, d.a4?.asset, ...(d.log || []).map(l => l.file)]) if (HEX32.test(a || '')) files.add(a); };
+  collect(cur);
+  let delta = text.length - row.data.length;
+  const olds = (await env.DB.prepare("SELECT id, data FROM records WHERE col = 'versions' AND json_extract(data, '$.doc') = ?").bind(id).all()).results.map(v => {
+    const d = JSON.parse(v.data); collect(d.snap);
+    const t = JSON.stringify({ ...d, snap: mark(d.snap) }); delta += t.length - v.data.length;
+    return [t, v.id];
+  });
+  const flag = 'w:' + rand(), MINE = 'EXISTS (SELECT 1 FROM meta WHERE k = ?)';
+  const r = await env.DB.batch([   // all of it or none, as in record() below
+    env.DB.prepare("INSERT INTO meta (k, v) SELECT ?, '1' WHERE EXISTS (SELECT 1 FROM records WHERE col = 'docs' AND id = ? AND data = ?)").bind(flag, id, row.data),
+    env.DB.prepare(`UPDATE records SET data = ?, updated = ? WHERE col = 'docs' AND id = ? AND ${MINE}`).bind(text, now, id, flag),
+    ...olds.map(([t, vid]) => env.DB.prepare(`UPDATE records SET data = ? WHERE col = 'versions' AND id = ? AND ${MINE}`).bind(t, vid, flag)),
+    // A file that another record on the other side also uses stays as that record needs it.
+    env.DB.prepare(`UPDATE files SET priv = ? WHERE id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM records o WHERE o.col = 'docs' AND o.id != ? AND COALESCE(json_extract(o.data, '$.private'), 0) != ? AND instr(o.data, files.id) > 0) AND ${MINE}`).bind(+priv, JSON.stringify([...files]), id, +priv, flag),
+    env.DB.prepare(`UPDATE meta SET v = CAST(CAST(v AS INTEGER) + ? AS TEXT) WHERE k = 'bytes' AND ${MINE}`).bind(delta, flag),
+    ...['docs', 'versions', 'notary'].map(c => env.DB.prepare(`INSERT INTO meta (k, v) SELECT ?, '1' WHERE ${MINE} ON CONFLICT (k) DO UPDATE SET v = CAST(CAST(v AS INTEGER) + 1 AS TEXT)`).bind('gen:' + c, flag)),
+    env.DB.prepare('DELETE FROM meta WHERE k = ?').bind(flag),
+  ]);
+  return r[0].meta.changes ? json({ ok: true, data: next }) : bad('This record changed at the same moment. Try again.', 409);
+}
+
+// For the Bureau of Information only (a service binding, not reachable from the web): its admin sign-in sees every
+// record there, can make one public or private, and sets what each CAP card may do here. Home is asked each time whose sign-in the `ref` is.
+export class Bureau extends WorkerEntrypoint {
+  // Who changes it, for the history: the master login, or a member whose card Home has made an admin. Null for anyone else.
+  async admin(ref) { const who = await this.env.HOME.check('information', ref); return who?.master ? 'Admin sign-in (Bureau of Information)' : who?.admin ? who.full_name : null; }
+  async docs(ref) {
+    if (!await this.admin(ref)) return null;
+    await schema(this.env);
+    const rs = (await this.env.DB.prepare("SELECT id, data FROM records WHERE col = 'docs' ORDER BY id").all()).results;
+    return rs.map(({ id, data }) => { const d = JSON.parse(data); return { id, name: d.name, title: d.title, num: d.num, kind: d.kind, date: d.date, status: d.status, private: !!d.private, fixed: id.startsWith('reg-') || d.status === 'template', updated: d.updated ?? 0 }; });
+  }
+  async setPrivate(ref, id, priv, seen) {
+    const by = await this.admin(ref);
+    if (!by) return { status: 403, error: 'Sign in again as the admin.' };
+    await schema(this.env);
+    const r = await setVisibility(this.env, by, String(id), priv, seen);
+    return { status: r.status, error: (await r.json()).error };
+  }
+  // The officials with a CAP card, and the PIN their powers were given under.
+  async officials(ref) {
+    if (!await this.admin(ref)) return null;
+    await schema(this.env);
+    const rs = (await this.env.DB.prepare('SELECT * FROM officials WHERE card_id IS NOT NULL AND active = 1').all()).results;
+    return rs.map(o => ({ card_id: o.card_id, epoch: o.card_pin, founder: o.role === 'Founder', perms: permsOf(o) }));
+  }
+  // Makes the card's owner an official with these permissions. With none, the official is switched off, because any
+  // official can see the private records.
+  async setPerms(ref, cardId, perms) {
+    const { env } = this, fail = (status, error) => ({ status, error });
+    if (!await this.admin(ref)) return fail(403, 'Sign in again as the admin.');
+    if (!env.CARDS_DB) return fail(503, 'The CAP cards are not connected to Government Records.');
+    await schema(env);
+    const list = PERMS.filter(p => Array.isArray(perms) && perms.includes(p)), now = Date.now();
+    const o = await env.DB.prepare('SELECT * FROM officials WHERE card_id = ?').bind(cardId).first();
+    if (o?.role === 'Founder') return fail(409, 'They are a Founder in Government Records. Change that on its Officials page.');
+    if (!list.length) {
+      if (o) await env.DB.batch([
+        env.DB.prepare("UPDATE officials SET perms = '[]', active = 0, sess = ?, updated = ? WHERE id = ? AND role != 'Founder'").bind(rand(), now, o.id),
+        env.DB.prepare('DELETE FROM link_tokens WHERE official = ? AND used IS NULL').bind(o.id),
+      ]);
+      return { status: 200, perms: [] };
+    }
+    const card = await env.CARDS_DB.prepare("SELECT c.full_name, p.epoch FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.card_id = ? AND c.status = 'approved'").bind(cardId).first();
+    if (!card?.epoch) return fail(409, 'Approve this card first, and have its owner choose a PIN.');
+    if (o) {
+      await env.DB.prepare("UPDATE officials SET perms = ?, active = 1, card_pin = ?, card_name = ?, updated = ? WHERE id = ? AND role != 'Founder'").bind(JSON.stringify(list), card.epoch, card.full_name, now, o.id).run();
+      return { status: 200, perms: list };
+    }
+    // Someone who already signs in there with a code would become two officials.
+    if (await env.DB.prepare('SELECT 1 AS x FROM officials WHERE card_id IS NULL AND active = 1 AND name = ? COLLATE NOCASE').bind(card.full_name).first())
+      return fail(409, `${card.full_name} is already an official in Government Records with a sign-in code. On its Officials page, make them a one-time link and have them connect their CAP card. Then you can set this here.`);
+    const code = newCode();
+    try {
+      await env.DB.prepare("INSERT INTO officials (id, name, role, title, code, code_hash, perms, active, sess, created, updated, card_id, card_pin, card_name) VALUES (?, ?, 'Official', '', ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)")
+        .bind('o' + hex(crypto.getRandomValues(new Uint8Array(6))), card.full_name, code, await codeHash(code), JSON.stringify(list), rand(), now, now, cardId, card.epoch, card.full_name).run();
+    } catch (e) {
+      if (/UNIQUE/i.test(e.message)) return fail(409, 'This card changed at the same moment. Try again.');
+      throw e;
+    }
+    return { status: 200, perms: list };
+  }
+}
+
 /* ---------- folders ---------- */
 // Everyone else sees a folder only while it holds a record they can see, and is never told that a private record is
 // in one. So a folder's name stays with the officials until a public record is put in it.
@@ -1103,6 +1209,11 @@ async function handle(req, env) {
   if (p === '/api/registrations') return registrations(req, env, me);
   if (m = /^\/api\/folders(?:\/([a-z0-9]{1,40}))?$/.exec(p)) return folders(req, env, me, m[1]);
   if (p === '/api/upload' && method === 'POST') return upload(req, env, me);
+  if ((m = /^\/api\/visibility\/([^/]+)$/.exec(p)) && method === 'POST') {
+    if (!me.founder) return bad('Only a Founder can make a record public or private.', 403);
+    const b = await readJSON(req, 1024);
+    return setVisibility(env, me.name, decodeURIComponent(m[1]), b.private, b.seen);
+  }
   if (m = /^\/api\/lock\/([^/]+)$/.exec(p)) {
     const id = decodeURIComponent(m[1]);
     if (!ID.test(id)) return bad('Unknown record.', 404);
