@@ -179,6 +179,8 @@ try {
   await shot("info-error-phone");
   await own.getByLabel("Email", { exact: true }).fill("photo@example.com");
   await own.getByLabel("Phone number").fill("555 010 0200");
+  assert.ok(!(await own.getByLabel(/^Let the Founders see this/).isChecked()));
+  await own.getByLabel(/^Let the Founders see this/).check();
   await own.getByRole("button", { name: "Save", exact: true }).click();
   await own.getByText(/^Saved\. We sent photo@example\.com/).waitFor();
   await shot("info-phone");
@@ -189,6 +191,7 @@ try {
   await own.goForward();
   await own.reload();
   await own.waitForFunction(() => document.getElementById("info-email")?.value === "photo@example.com");
+  assert.ok(await own.getByLabel(/^Let the Founders see this/).isChecked());
   await own.setViewportSize({ width: 1200, height: 900 });
   await shot("info-desktop");
   await own.emulateMedia({ colorScheme: "dark" });

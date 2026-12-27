@@ -1,4 +1,4 @@
-// The page. Views are named in the address: #news, #documents, #calendar, #cards, #mail, #distribution, #chat-<id>, #report-<id>.
+// The page. Views are named in the address: #news, #documents, #calendar, #cards, #contacts, #mail, #distribution, #chat-<id>, #report-<id>, #contact-<id>.
 
 const HOME = "https://home.capgov.workers.dev/";
 const DEPT = { mail: "Department of Mail", distribution: "Department of Distribution of Information" };
@@ -68,6 +68,7 @@ async function refreshMe() {
   const sign = $("sign");
   sign.hidden = false;
   sign.textContent = me ? "Sign out" : "Sign in";
+  $("tab-contacts").hidden = !me?.admin;
   for (const [id, n] of [["n-mail", (me?.newMail ?? 0) + (me?.reports ?? 0)], ["n-distribution", me?.newIssues ?? 0]]) {
     $(id).hidden = !n;
     $(id).textContent = n;
@@ -467,6 +468,7 @@ const bubble = (m) => el("article", { class: `msg${m.mine ? " mine" : ""}` },
   m.text && prose(m.text),
   m.files.map((f) => el("a", { class: "doc", href: `/api/files/${f.id}`, download: f.name }, `${f.name} (${size(f.size)})`)),
   m.records.map((r) => el("a", { class: "doc", href: `${RECORDS}#${encodeURIComponent(r.id)}`, target: "_blank", rel: "noopener" }, `Record: ${r.name}`)),
+  (m.contacts ?? []).map((c) => el("a", { class: "doc", href: `#contact-${c.id}` }, `Contact details: ${c.name}`)),
   el("p", { class: "byline" }, `${m.mine ? "You" : m.name} · ${whenExact(m.created)}`));
 
 function chatView(id) {
@@ -622,7 +624,7 @@ function memberCard(c, redraw) {
       c.photo ? el("img", { src: globalThis.preview ? "" : `/api/cards/${c.id}/photo`, alt: "", loading: "lazy" }) : face(c.name),
       el("div", {}, el("h3", {}, c.name), el("p", {}, RANKS[c.rank] ?? c.rank), el("p", { class: "number" }, c.code))),
     el("dl", {}, row("Status", STATUS[c.status] ?? c.status), row("Born", date(c.dob)), row("Issued", date(c.registered)), row("Renewed", date(c.renewed))),
-    actions, jobs, details);
+    c.contact && el("a", { href: `#contact-${c.id}` }, "Contact details"), actions, jobs, details);
 }
 
 async function cardsView() {
@@ -647,28 +649,90 @@ async function cardsView() {
     el("div", { class: "filters" }, field("Search by name or number", q), field("Rank", rank), field("Status", state)), count, list)];
 }
 
+// ---------- contact details, for the Founders ----------
+
+function contactCard(c, founders) {
+  const row = (k, v) => v && [el("dt", {}, k), el("dd", {}, v)];
+  const place = el("div", { hidden: true });
+  // Someone under 18 can be passed on only to a Founder under 18.
+  const to = founders.filter((f) => f.young || !c.young);
+  const share = () => {
+    place.hidden = false;
+    if (!to.length) return place.replaceChildren(el("p", { class: "note" }, "There's no other Founder you can share this with yet."));
+    place.replaceChildren(form({
+      id: `share-${c.id}`, button: "Share",
+      fields: [{ name: "to", label: "Share with", options: Object.fromEntries(to.map((f) => [f.id, f.name])) }, { name: "body", label: "Note (optional)", long: true, max: 4000 }],
+      send: async (v) => {
+        const { id } = await api("POST", "/api/chats", { to: v.to });
+        const data = new FormData();
+        data.set("body", v.body);
+        data.append("contact", c.id);
+        await api("POST", `/api/chats/${id}/send`, data);
+        place.replaceChildren(el("p", { class: "note", role: "status" }, `Shared with ${to.find((f) => f.id === v.to).name}. `, el("a", { href: `#chat-${id}` }, "Open the conversation")));
+      },
+      cancel: () => (place.hidden = true),
+    }));
+    $(`share-${c.id}-to`).focus();
+  };
+  const write = el("button", { class: "btn", type: "button", onclick: () => busy(write, async () => { const { id } = await api("POST", "/api/chats", { to: c.id }); location.hash = `chat-${id}`; }) }, "Send a message");
+  return el("li", { class: "panel" },
+    el("div", { class: "person" }, face(c.name), el("div", {}, el("h2", {}, c.name), el("p", { class: "small mute" }, RANKS[c.rank] ?? c.rank))),
+    el("dl", {},
+      row("Email", c.email && [el("a", { href: `mailto:${encodeURIComponent(c.email).replace("%40", "@")}` }, c.email), !c.confirmed && el("span", { class: "small mute" }, " (not confirmed)")]),
+      row("Phone", c.phone && el("a", { href: `tel:${c.phone.replace(/[^+\d]/g, "")}` }, c.phone)),
+      row("Other", c.other && el("span", { class: "lines" }, c.other))),
+    me.card && el("div", { class: "acts" }, write, el("button", { class: "btn", type: "button", onclick: share }, "Share with a Founder")),
+    place);
+}
+
+async function contactsView(only) {
+  const head = pageHead("Members' contact details", "How to contact the members who let the Founders see this. Share it only with other Founders.", ...(only ? [el("a", { class: "btn", href: "#contacts" }, "See everyone")] : []));
+  if (!me) return [el("div", { class: "wrap page" }, head, gate("Founders can see contact details"))];
+  if (!me.admin) return [el("div", { class: "wrap page" }, head, el("p", { class: "empty" }, "Only Founders can see this page."))];
+  const { contacts, founders } = await api("GET", "/api/contacts");
+  if (only) {
+    const c = contacts.find((x) => x.id === only);
+    return [el("div", { class: "wrap page" }, head, c ? el("ul", { class: "cards" }, contactCard(c, founders)) : el("p", { class: "empty" }, "You can't see this member's contact details. They may have stopped sharing them."))];
+  }
+  const list = el("ul", { class: "cards" });
+  const count = el("p", { class: "mute", role: "status" });
+  const draw = () => {
+    const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const found = contacts.filter((c) => words.every((w) => `${c.name} ${RANKS[c.rank] ?? ""} ${c.email} ${c.phone}`.toLowerCase().includes(w)));
+    count.textContent = `${found.length} of ${contacts.length} members`;
+    list.replaceChildren(...found.map((c) => contactCard(c, founders)));
+  };
+  const q = el("input", { type: "search", id: "contacts-q", oninput: draw });
+  draw();
+  return [el("div", { class: "wrap page" }, head,
+    !me.card && el("p", { class: "note" }, "To send a message or share details, sign in with your own card. The admin sign-in has no mail."),
+    contacts.length ? [el("div", { class: "filters" }, el("div", { class: "field" }, el("label", { for: "contacts-q" }, "Search"), q)), count, list]
+      : el("p", { class: "empty" }, "Nobody shares their contact details yet. Members turn it on in Home, on their Information tab."),
+    el("p", { class: "note" }, "Members under 18 are listed only for Founders who are under 18 too."))];
+}
+
 // ---------- moving between views ----------
 
-const VIEWS = { news: newsView, documents: documentsView, cards: cardsView, "enter-cards": enterCards, calendar: calendarView, mail: mailView, distribution: distributionView };
+const VIEWS = { news: newsView, documents: documentsView, cards: cardsView, contacts: () => contactsView(), "enter-cards": enterCards, calendar: calendarView, mail: mailView, distribution: distributionView };
 /** CAP Cards sends people here to sign in, and gets them back. */
 async function enterCards() {
   return me ? location.replace("/cards/") : signIn();
 }
 const viewName = () => {
   const h = location.hash.slice(1);
-  return VIEWS[h] || /^(chat|report)-[\w-]+$/.test(h) ? h : "news";
+  return VIEWS[h] || /^(chat|report|contact)-[\w-]+$/.test(h) ? h : "news";
 };
 
 async function show({ moved = false, trouble = "" } = {}) {
   const mine = ++turn;
   const name = viewName();
-  const [, kind, id] = /^(chat|report)-(.+)$/.exec(name) ?? [];
-  const section = kind ? "mail" : name;
+  const [, kind, id] = /^(chat|report|contact)-(.+)$/.exec(name) ?? [];
+  const section = kind === "contact" ? "contacts" : kind ? "mail" : name;
   for (const a of document.querySelectorAll(".tabs a")) a.hash === `#${section}` ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   let nodes;
   try {
     await refreshMe();
-    nodes = await (kind === "chat" ? chatView(id) : kind ? reportView(id) : VIEWS[name]());
+    nodes = await (kind === "chat" ? chatView(id) : kind === "contact" ? contactsView(id) : kind ? reportView(id) : VIEWS[name]());
   } catch (err) {
     nodes = [el("div", { class: "wrap page" }, el("h1", {}, "That didn't work"), el("p", {}, err.message), el("div", { class: "acts" }, el("button", { class: "btn primary", type: "button", onclick: () => show() }, "Try again"), el("a", { class: "btn", href: "#news" }, "Go to News")))];
   }

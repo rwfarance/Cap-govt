@@ -181,7 +181,7 @@ test("Home stores no usable secret, and the Sso methods aren't on the web", asyn
 });
 
 const contact = (cookie, body) => call(HOME, "/api/me/contact", { cookie, body });
-const EMPTY = { email: "", phone: "", other: "", updated: null, confirmed: null };
+const EMPTY = { email: "", phone: "", other: "", updated: null, confirmed: null, shared: null };
 const DETAILS = { email: "kid@example.com", phone: "+1 (555) 010-0200", other: "Ask at the front desk" };
 /** A card with nothing on its Information tab: a new card starts with the email it was made with. */
 async function makeCardNoContact() {
@@ -199,7 +199,7 @@ test("a member saves, changes and clears their own contact details", async () =>
   assert.equal(saved.status, 200, saved.text);
   const again = (await contact(await signIn(code))).data.contact;
   assert.ok(again.updated);
-  assert.deepEqual({ ...again, updated: null }, { ...DETAILS, updated: null, confirmed: null });
+  assert.deepEqual({ ...again, updated: null }, { ...DETAILS, updated: null, confirmed: null, shared: null });
   assert.equal((await contact(cookie, { ...DETAILS, phone: "" })).status, 200);
   assert.equal((await contact(cookie)).data.contact.phone, "");
   assert.equal((await contact(cookie, { email: "", phone: "", other: " " })).status, 200);
@@ -234,6 +234,25 @@ test("nobody else sees a member's contact details", async () => {
     (await call(HOME, "/api/admin/accounts", { cookie: master })).data,
   ];
   assert.ok(!/kid@example|010-0200|front desk/.test(JSON.stringify(shown)));
+});
+
+test("sharing with the Founders is the member's choice, and only an admin's sign-in at the Bureau reads it", async () => {
+  const cookie = await signIn((await makeCardNoContact()).code);
+  assert.equal((await contact(cookie, DETAILS)).data.contact.shared, null, "private unless they agree");
+  assert.ok((await contact(cookie, { ...DETAILS, share: true })).data.contact.shared);
+  assert.ok((await contact(cookie, { ...DETAILS, phone: "" })).data.contact.shared, "a page from before the choice changes nothing");
+  assert.equal((await contact(cookie, { ...DETAILS, share: "yes" })).data.contact.shared, null);
+  await contact(cookie, { ...DETAILS, share: true });
+  await contact(cookie, { email: "", phone: "", other: "", share: true });
+  assert.equal((await contact(cookie, DETAILS)).data.contact.shared, null, "clearing everything ends it");
+  await contact(cookie, { ...DETAILS, share: true });
+  const { verifier, challenge } = asker();
+  for (const site of ["records", "information"]) {
+    const { pass } = await getPass(cookie, site, challenge);
+    const { ref } = await sso("redeem", site, pass, verifier);
+    assert.equal(await sso("sharedContacts", site, ref), null);
+  }
+  assert.equal(await sso("sharedContacts", "information", "x".repeat(43)), null);
 });
 
 test("details survive a new PIN, but not a reset PIN or a deleted card", async () => {
