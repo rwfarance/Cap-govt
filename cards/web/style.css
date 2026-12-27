@@ -98,6 +98,7 @@ h1[tabindex="-1"]:focus-visible { outline: none; }
 .foot p { margin-block: 0; padding-block: 18px; }
 
 /* Panels and fields */
+.verify { max-width: 560px; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 20px; }
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
 .field > label, .sliders label { font-weight: 700; font-size: .95rem; }

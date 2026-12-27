@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { CARDS, HOME, MASTER, MASTER_PIN, start } from "./setup.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
-const { mf } = await start();
+const { mf, makeCard } = await start();
 const browser = await chromium.launch();
 const errors = [];
 const urls = [];
@@ -35,7 +35,7 @@ const signInOnHome = async (p, code, pin) => {
 let failed = false;
 try {
   const code = "3000000000001";
-  const made = await mf.dispatchFetch(`${CARDS}/api/cards`, { method: "POST", body: JSON.stringify({ code, full_name: "Shared Person", rank: "citizen", dob: "2001-02-03", registered: "2026-12-01", renewed: null, pin: "shared-pin-1" }) });
+  const made = await makeCard({ code, full_name: "Shared Person", rank: "citizen", dob: "2001-02-03", registered: "2026-12-01", renewed: null, email: `m${Math.random()}@example.com`, pin: "shared-pin-1" });
   assert.equal(made.status, 201);
   await mf.dispatchFetch(`${HOME}/api/me`);
 
@@ -113,8 +113,8 @@ try {
     g.fillStyle = "#c81e1e", g.fillRect(0, 0, 624, 800);
     return c.toDataURL("image/jpeg", 0.9).split(",")[1];
   });
-  const withPhoto = { code: "3000000000002", full_name: "Photo Person", rank: "governor", dob: "2001-02-03", registered: "2026-12-01", renewed: null, pin: "photo-pin-01", photo };
-  assert.equal((await mf.dispatchFetch(`${CARDS}/api/cards`, { method: "POST", body: JSON.stringify(withPhoto) })).status, 201);
+  const withPhoto = { code: "3000000000002", full_name: "Photo Person", rank: "governor", dob: "2001-02-03", registered: "2026-12-01", renewed: null, email: `m${Math.random()}@example.com`, pin: "photo-pin-01", photo };
+  assert.equal((await makeCard(withPhoto)).status, 201);
   // The middle of the photo frame and of the card's background, as drawn on the open card.
   const drawn = (page) => page.locator("dialog canvas").evaluate((c) => {
     const at = (x, y) => [...c.getContext("2d").getImageData(Math.round((c.width * x) / 243), Math.round((c.height * y) / 153), 1, 1).data];
@@ -166,6 +166,37 @@ try {
   await own.locator("dialog").waitFor({ state: "detached" });
   if (process.env.SHOTS) await own.screenshot({ path: `${process.env.SHOTS}/home-own-phone.png` });
   ok("a member's own photo opens their card, also on a phone");
+
+  // ---- the Information tab ----
+  const shot = (name) => process.env.SHOTS && own.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
+  await own.getByRole("link", { name: "Information", exact: true }).click();
+  await own.getByRole("heading", { name: "Your information" }).waitFor();
+  assert.ok(!(await own.getByRole("heading", { name: "Your account" }).isVisible()));
+  await own.getByLabel("Email", { exact: true }).fill("nope");
+  await own.getByRole("button", { name: "Save", exact: true }).click();
+  await own.getByText("Enter an email address like").waitFor();
+  assert.ok(await own.getByLabel("Email", { exact: true }).evaluate((el) => el === document.activeElement));
+  await shot("info-error-phone");
+  await own.getByLabel("Email", { exact: true }).fill("photo@example.com");
+  await own.getByLabel("Phone number").fill("555 010 0200");
+  await own.getByRole("button", { name: "Save", exact: true }).click();
+  await own.getByText(/^Saved\. We sent photo@example\.com/).waitFor();
+  await shot("info-phone");
+  assert.ok(await own.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "fits a phone");
+  await own.goBack();
+  await own.getByRole("heading", { name: "Your account" }).waitFor();
+  await shot("info-home-phone");
+  await own.goForward();
+  await own.reload();
+  await own.waitForFunction(() => document.getElementById("info-email")?.value === "photo@example.com");
+  await own.setViewportSize({ width: 1200, height: 900 });
+  await shot("info-desktop");
+  await own.emulateMedia({ colorScheme: "dark" });
+  await shot("info-dark");
+  await own.getByRole("button", { name: "Sign out" }).click();
+  await own.getByRole("heading", { name: "Sign in" }).waitFor();
+  assert.equal(await own.getByLabel("Email", { exact: true }).count(), 0);
+  ok("the Information tab saves contact details, checks them and keeps them after a reload");
   assert.deepEqual(errors, []);
 } catch (e) {
   failed = true;

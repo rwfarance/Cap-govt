@@ -1,11 +1,11 @@
 // The CAP card designer page: home, designer, "my card" and the master view.
 // Only the master view offers PDF downloads (owner's rule).
 
-import { cardFace, cleanName, CODE_RE, NAME_MAX, validateFields, type CardFields, type CardRecord, type CardStatus, type FieldErrors } from "../src/shared/card";
+import { cardFace, cleanName, isEmail, CODE_RE, NAME_MAX, validateFields, type CardFields, type CardRecord, type CardStatus, type FieldErrors } from "../src/shared/card";
 import { expiresOn, formatYmd, localToday, parseYmd, toIso } from "../src/shared/dates";
 import { sheetPdf, singleCardPdf, type PrintCard } from "../src/shared/pdf";
 import { RANKS, rankOf } from "../src/shared/ranks";
-import { api, ApiError, getToken, setToken, type CardList } from "./api";
+import { api, ApiError, getToken, setToken, type CardList, type LoginResult } from "./api";
 import { drawCard, fitCanvas, loadCardFonts, stampFor, type PhotoSource } from "./canvas";
 import { base64ToBytes, canvasToJpegBase64, cropToCanvas, DEFAULT_CROP, loadImage, type Crop } from "./photo";
 
@@ -99,7 +99,7 @@ interface Session {
   role: "member" | "master";
   card?: CardRecord;
 }
-type View = "home" | "design" | "card" | "master" | "edit";
+type View = "home" | "design" | "card" | "master" | "edit" | "verify";
 /** A history entry: the view, and for "edit" which draft ("new" or the card's `code:updated`). */
 interface NavState {
   v?: View;
@@ -465,6 +465,10 @@ function renderHome(prefill = "", problem = ""): void {
           newPin.focus();
           return;
         }
+        if ("needCode" in res) {
+          const secret = newPinRow.hidden ? pin.value : newPin.value;
+          return go("verify", () => renderVerify(digits, secret, ""));
+        }
         setToken(res.token);
         sessionEpoch++;
         photoRequests.clear();
@@ -709,6 +713,8 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
   const pin = h("input", { type: "password", autocomplete: "new-password", maxlength: 128, required: true });
   const pinAgain = h("input", { id: "f-pin-again", type: "password", autocomplete: "new-password", maxlength: 128, required: true });
 
+  const email = h("input", { type: "email", autocomplete: opts.mode === "public" ? "email" : "off", maxlength: 254, required: opts.mode === "public" });
+
   const save = h("button", { type: "submit", class: "btn primary" }, editing ? "Save changes" : "Save card");
   const cancel = h("button", { type: "button", class: "btn" }, "Cancel");
   cancel.addEventListener("click", () => {
@@ -743,6 +749,11 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
           h("div", { class: "field" }, h("label", { for: "f-pin-again" }, "Enter it again"), pinAgain),
         ]
       : []),
+    ...(opts.mode === "public"
+      ? [field("email", "Email", email, "We'll email you a link and a code to sign in with. If you're under 18, ask a parent or guardian first.")]
+      : opts.mode === "master-new"
+        ? [field("email", "Member's email (optional)", email, "They're sent their member number and a starter PIN. Without it, whoever signs in first with the number chooses the PIN.")]
+        : []),
     h("div", { class: "actions" }, save, cancel),
     status,
   );
@@ -753,7 +764,11 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
       for (const id of Object.keys(errors)) setFieldError(id, "");
       const check = validateFields(current() as unknown as Record<string, unknown>, localToday());
       const pinProblem = opts.mode === "public" ? newPinProblem(pin.value, pinAgain.value) : "";
-      if (!check.ok || pinProblem) return showErrors({ ...(check.ok ? {} : check.errors), ...(pinProblem ? { pin: pinProblem } : {}) });
+      const address = email.value.trim();
+      const emailProblem = editing || (!address && opts.mode !== "public") || isEmail(address) ? "" : "Enter an email address like name@example.com.";
+      if (!check.ok || pinProblem || emailProblem) {
+        return showErrors({ ...(check.ok ? {} : check.errors), ...(pinProblem ? { pin: pinProblem } : {}), ...(emailProblem ? { email: emailProblem } : {}) });
+      }
       setStatus(status, "Saving…");
       const navAt = nav;
       const epoch = sessionEpoch;
@@ -761,20 +776,22 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
         let photoB64: string | null | undefined = undefined;
         if (!editing || photoChanged) photoB64 = sourceImg ? await canvasToJpegBase64(cropToCanvas(sourceImg, crop, cropCanvas)) : null;
         if (opts.mode === "public") {
-          const res = await api.create(check.fields, photoB64 ?? null, pin.value);
+          const res = await api.create(check.fields, photoB64 ?? null, pin.value, address);
           setDraft(undefined);
           if (epoch !== sessionEpoch) return; // someone signed in or out meanwhile: leave their session alone
-          setToken(res.token);
-          sessionEpoch++;
-          session = { role: "member", card: res.card };
-          updateHeader();
           // The card exists now, so its number must be shown, even if the person pressed Back meanwhile.
-          go("card", () => renderMyCard(res.card, photoB64 ?? null, true), navAt === nav);
+          go("verify", () => renderVerify(res.card.code, pin.value, address), navAt === nav);
         } else {
-          const res = await api.save(editing ? opts.card!.code : null, check.fields, editing ? photoB64 : (photoB64 ?? null));
+          const res = await api.save(editing ? opts.card!.code : null, check.fields, editing ? photoB64 : (photoB64 ?? null), editing || !address ? undefined : address);
           setDraft(undefined);
           if (epoch !== sessionEpoch) return;
-          const message = `Saved ${res.card.full_name}'s card.`;
+          const mail =
+            res.emailed === undefined
+              ? ""
+              : res.emailed
+                ? ` Their sign-in email was sent to ${address}.`
+                : " The sign-in email couldn't be sent, so the card has no PIN. Ask them to sign in now and choose one.";
+          const message = `Saved ${res.card.full_name}'s card.${mail}`;
           if (navAt === nav) {
             pendingMasterMessage = message;
             history.back(); // to the list's own history entry: no second "All cards" entry
@@ -843,16 +860,146 @@ async function renderDesigner(opts: DesignerOptions): Promise<void> {
   for (const el of [name, rank, dob, registered, renewed, code, fileInput]) el.addEventListener("change", update);
 }
 
+// ---------- confirming a new member's email ----------
+
+/** `email` is "" when they come back later by signing in. The PIN is kept only while this view is up. */
+function renderVerify(code: string, pin: string, email: string): void {
+  const status = statusLine();
+  const input = h("input", { id: "email-code", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 12, required: true, class: "mono", "aria-describedby": "email-code-hint" });
+  const submit = h("button", { type: "submit", class: "btn primary" }, "Sign in");
+  const resend = h("button", { type: "button", class: "btn" }, "Email me a new code");
+  const attempt = (btn: HTMLButtonElement, busyText: string, ask: () => Promise<LoginResult>) =>
+    busy(btn, async () => {
+      setStatus(status, busyText);
+      const at = nav;
+      try {
+        const res = await ask();
+        if (at !== nav) return;
+        if ("needCode" in res) {
+          setStatus(status, "Sent. Check your inbox and your spam folder.");
+          return input.focus();
+        }
+        if (!("role" in res) || res.role !== "member") return go("home", () => renderHome(code)); // the PIN was reset meanwhile
+        setToken(res.token);
+        sessionEpoch++;
+        photoRequests.clear();
+        clearMasterDrafts();
+        session = { role: "member", card: res.card };
+        updateHeader();
+        go("card", () => renderMyCard(res.card, undefined, "new"), true);
+      } catch (e) {
+        if (at !== nav) return;
+        setStatus(status, e instanceof ApiError ? e.message : "Something went wrong.", "error");
+        input.select();
+      }
+    });
+  resend.addEventListener("click", () => void attempt(resend, "Sending…", () => api.sendCode(code, pin)));
+  const form = h(
+    "form",
+    { class: "panel verify", novalidate: true },
+    h("h1", {}, "Check your email"),
+    h("p", {}, email ? `We sent an email to ${email}. Open its link to sign in, or type the code here.` : "Open the link in the email we sent when this card was made, or type its code here."),
+    h("p", {}, "Your member number is ", h("strong", { class: "mono", id: "verify-number" }, code), ". Write it down: you'll sign in with it and your PIN or password."),
+    h("div", { class: "field" }, h("label", { for: "email-code" }, "6-digit code"), input, h("p", { class: "hint", id: "email-code-hint" }, "The code and the link work for 1 hour. If you don't see the email, look in your spam folder.")),
+    h("div", { class: "actions" }, submit, resend),
+    status,
+  );
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const digits = input.value.replace(/\D/g, "");
+    if (digits.length !== 6) {
+      setStatus(status, "Enter the 6 digits.", "error");
+      return input.focus();
+    }
+    void attempt(submit, "Checking…", () => api.verify(code, pin, digits));
+  });
+  show(form);
+  input.focus();
+}
+
 // ---------- my card ----------
 
-async function renderMyCard(card: CardRecord, photoB64?: string | null, justSaved = false): Promise<void> {
+/** Add or change your photo. `show` draws the pick on the card's preview, or null to go back to the saved one. */
+function photoPanel(hasPhoto: boolean, show: (photo: PhotoSource) => void): HTMLElement {
+  const status = statusLine();
+  const file = h("input", { type: "file", accept: "image/*", id: "my-photo", "aria-describedby": "my-photo-hint" });
+  const slider = (min: number, value: number) => h("input", { type: "range", min, max: min === 1 ? 3 : 1, step: 0.01, value });
+  const zoom = slider(1, DEFAULT_CROP.zoom);
+  const panX = slider(-1, DEFAULT_CROP.x);
+  const panY = slider(-1, DEFAULT_CROP.y);
+  const sliders = h("div", { class: "sliders", hidden: true }, h("label", {}, "Zoom", zoom), h("label", {}, "Left / right", panX), h("label", {}, "Up / down", panY));
+  const save = h("button", { type: "button", class: "btn primary", hidden: true }, "Save photo");
+  const canvas = document.createElement("canvas");
+  let img: HTMLImageElement | null = null;
+  let seq = 0; // the latest pick wins, even if an earlier one finishes loading later
+  const cropped = () => cropToCanvas(img!, { zoom: Number(zoom.value), x: Number(panX.value), y: Number(panY.value) }, canvas);
+  const sync = () => {
+    sliders.hidden = save.hidden = !img;
+    show(img ? cropped() : null);
+  };
+  for (const r of [zoom, panX, panY]) r.addEventListener("input", sync);
+  file.addEventListener("change", async () => {
+    const picked = file.files?.[0];
+    const mine = ++seq;
+    img = null;
+    setStatus(status, "");
+    if (picked) {
+      try {
+        if (!picked.type.startsWith("image/")) throw new Error("Choose a picture file (JPEG, PNG, HEIC…).");
+        if (picked.size > 25 * 1024 * 1024) throw new Error("That picture is over 25 MB. Choose a smaller one.");
+        const loaded = await loadImage(picked);
+        if (mine !== seq) return;
+        img = loaded;
+        zoom.value = String(DEFAULT_CROP.zoom);
+        panX.value = String(DEFAULT_CROP.x);
+        panY.value = String(DEFAULT_CROP.y);
+      } catch (e) {
+        if (mine !== seq) return;
+        setStatus(status, e instanceof Error ? e.message : "Couldn't open that picture.", "error");
+      }
+    }
+    sync();
+  });
+  save.addEventListener("click", () =>
+    busy(save, async () => {
+      if (!img) return;
+      const navAt = nav;
+      const epoch = sessionEpoch;
+      setStatus(status, "Saving…");
+      try {
+        const b64 = await canvasToJpegBase64(cropped());
+        const { card } = await api.setMyPhoto(b64);
+        if (epoch !== sessionEpoch) return; // signed out meanwhile
+        session = { role: "member", card };
+        if (navAt === nav) go("card", () => renderMyCard(card, b64, "Your photo is on your card."), true);
+      } catch (e) {
+        if (navAt !== nav || epoch !== sessionEpoch) return;
+        setStatus(status, e instanceof Error ? e.message : "Couldn't save the photo.", "error");
+        if (e instanceof ApiError && e.status === 401) signOutSoon(epoch);
+      }
+    }),
+  );
+  return h(
+    "div",
+    { class: "field photo-panel" },
+    h("label", { for: "my-photo" }, hasPhoto ? "Change your photo" : "Add your photo"),
+    h("p", { class: "hint", id: "my-photo-hint" }, `${hasPhoto ? "" : "Your card has no photo yet. "}A head-and-shoulders picture works best. Check how it looks on the card, then press Save photo.`),
+    file,
+    sliders,
+    save,
+    status,
+  );
+}
+
+async function renderMyCard(card: CardRecord, photoB64?: string | null, saved = "", toPhoto = false): Promise<void> {
   const status = statusLine();
   const fields = fieldsOf(card);
   const preview = cardPreview("Your card");
   let eurion = false;
-  let img: HTMLImageElement | null = null;
+  let img: HTMLImageElement | null = null; // the saved photo
+  let picked: PhotoSource = null; // one being chosen, not saved yet
   const stamp = stampFor(card.status);
-  const redraw = () => preview.draw(fields, img, eurion, stamp);
+  const redraw = () => preview.draw(fields, picked ?? img, eurion, stamp);
   const exp = expiresOn(parseYmd(card.registered)!, parseYmd(card.renewed));
   const statusText =
     card.status === "pending"
@@ -860,7 +1007,7 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
       : card.status === "rejected"
         ? "This card wasn't approved. Ask the Founder's office."
         : "";
-  const savedText = justSaved ? `Card saved. Write down your member number, ${card.code}, and remember your PIN or password: you'll need both to open the card again.` : "";
+  const savedText = saved === "new" ? `Card saved. Write down your member number, ${card.code}, and remember your PIN or password: you'll need both to open the card again.` : saved;
   const notice =
     savedText || statusText
       ? h("p", { class: `notice${card.status === "rejected" ? " notice-error" : ""}`, id: "saved-note" }, [savedText, statusText].filter(Boolean).join(" "))
@@ -891,6 +1038,10 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
           { class: "panel" },
           h("h2", {}, "Card details"),
           // Only the master login can download print-ready PDFs (owner's rule).
+          photoPanel(card.has_photo, (photo) => {
+            picked = photo;
+            redraw();
+          }),
           h("p", {}, "Printed cards are made by the Founder's office. Give them your member number to get yours printed."),
           status,
           h(
@@ -903,7 +1054,7 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
             h("dt", {}, "Expires"),
             h("dd", {}, formatYmd(exp)),
           ),
-          h("p", { class: "hint" }, "To change anything on this card, ask the Founder's office. Keep your PIN or password private."),
+          h("p", { class: "hint" }, "To change anything else on this card, ask the Founder's office. Keep your PIN or password private."),
           changePinPanel({ summary: "Set a password or change your PIN", min: 8, hint: NEW_PIN_HINT, change: api.changeMyPin }),
         ),
       ),
@@ -911,6 +1062,11 @@ async function renderMyCard(card: CardRecord, photoB64?: string | null, justSave
   );
   viewCleanup = preview.dispose;
   redraw();
+  if (toPhoto) {
+    const input = document.getElementById("my-photo")!;
+    input.focus({ preventScroll: true });
+    input.closest(".photo-panel")!.scrollIntoView({ block: "center" });
+  }
   const epoch = sessionEpoch;
   try {
     const b64 = photoB64 !== undefined ? photoB64 : card.has_photo ? (await api.myPhoto()).photo : null;
@@ -1042,7 +1198,11 @@ async function renderMaster(message = ""): Promise<void> {
           if (decision === "reject" && !confirm(`Reject ${c.full_name}'s card (${c.code})? It stays on the list as rejected until you delete it.`)) return;
           const epoch = sessionEpoch;
           try {
-            const res = await api.review(c.code, decision);
+            const res = await api.review(c.code, decision).catch((e: unknown) => {
+              if (!(e instanceof ApiError && e.unconfirmed)) throw e;
+              return confirm(`${c.full_name} hasn't confirmed their email yet. Approve the card anyway?`) ? api.review(c.code, decision, true) : null;
+            });
+            if (!res) return;
             // Reviewing gives the card a new version: an unsaved edit of it moves along.
             const draft = designerDrafts.masterEdit.get(editKey(c));
             if (draft) {
@@ -1434,6 +1594,19 @@ async function arriveFromHome(): Promise<string> {
   }
 }
 
+/** Handles #photo=… (the personal link in a photo reminder email). Returns a message to show, if it failed. */
+async function arriveFromPhotoLink(token: string): Promise<string> {
+  history.replaceState(history.state, "", "/"); // keep the link out of the address bar and history
+  try {
+    const res = await api.photoLink(token);
+    setToken(res.token);
+    sessionEpoch++;
+    return "";
+  } catch (e) {
+    return e instanceof Error ? e.message : "Couldn't open that link. Please try again.";
+  }
+}
+
 // ---------- start ----------
 
 let starting: Promise<void> | null = null;
@@ -1446,7 +1619,8 @@ function start(): Promise<void> {
 
 async function startOnce(): Promise<void> {
   loadCardFonts();
-  const problem = await arriveFromHome();
+  const photoToken = new URLSearchParams(location.hash.slice(1)).get("photo");
+  const problem = photoToken ? await arriveFromPhotoLink(photoToken) : await arriveFromHome();
   if (getToken()) {
     const epoch = sessionEpoch;
     const at = nav;
@@ -1459,7 +1633,7 @@ async function startOnce(): Promise<void> {
       // Back/Forward meanwhile: show the entry the person is on now, signed in.
       if (at !== nav) return routeTo(history.state as NavState | null);
       if (res.role === "master") return go("master", () => renderMaster(), true);
-      return go("card", () => renderMyCard(res.card), true);
+      return go("card", () => renderMyCard(res.card, undefined, "", !!photoToken && !problem), true);
     } catch (e) {
       if (epoch !== sessionEpoch) return;
       if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {

@@ -4,6 +4,7 @@
 //
 // On the live site add SKIP_PIN_CHANGE=1, so a failed run can never leave the PIN changed.
 //
+// Needs the Home stand-in that `npm run dev` starts: every emailed code is 123456.
 // Covers: designing and saving a card, the duplicate-number error, opening a card by number,
 // both Letter PDFs, the master login (wrong PIN, right PIN), editing, "download all", deleting,
 // and changing the PIN (and back). Downloads and screenshots go to e2e/out/; then run
@@ -127,6 +128,7 @@ try {
   check("expiry follows renewal", (await a.locator("#expires-note").textContent()).includes("Nov 11, 2027"));
   await a.getByLabel("Member number (13 digits)").fill(code);
   await a.getByLabel("Choose a PIN").fill(MPIN);
+  await a.getByLabel("Email", { exact: true }).fill("member@example.com");
   await a.getByLabel("Enter it again").fill(MPIN);
   await a.getByLabel("Zoom").fill("1.3");
   await a.getByLabel("Show the EURion pattern").check();
@@ -134,6 +136,9 @@ try {
   await a.screenshot({ path: join(OUT, "designer.png"), fullPage: true });
   check("the public designer's preview is stamped NOT APPROVED YET", ((await a.locator("canvas.card-canvas").first().getAttribute("aria-label")) ?? "").includes("not approved yet"));
   await a.getByRole("button", { name: "Save card" }).click();
+  await a.getByRole("heading", { name: "Check your email" }).waitFor();
+  await a.getByLabel("6-digit code").fill("123456");
+  await a.getByRole("button", { name: "Sign in", exact: true }).click();
   await a.getByRole("heading", { name: `${name}'s card` }).waitFor();
   check("saved card opens", true);
   check("a new public card waits for approval", ((await a.locator("#saved-note").textContent()) ?? "").includes("Waiting for approval"));
@@ -149,12 +154,14 @@ try {
   await a.getByLabel("Date of birth").fill("2011-01-01");
   await a.getByLabel("Member number (13 digits)").fill(code);
   await a.getByLabel("Choose a PIN").fill(MPIN);
+  await a.getByLabel("Email", { exact: true }).fill("member@example.com");
   await a.getByLabel("Enter it again").fill(MPIN);
   await a.getByRole("button", { name: "Save card" }).click();
   await a.locator("#code-error").waitFor({ state: "visible" });
   check("duplicate number refused", (await a.locator("#code-error").textContent()).includes("already taken"));
   await a.getByLabel("Member number (13 digits)").fill(ADMIN_CODE);
   await a.getByLabel("Choose a PIN").fill(MPIN);
+  await a.getByLabel("Email", { exact: true }).fill("member@example.com");
   await a.getByLabel("Enter it again").fill(MPIN);
   await a.getByRole("button", { name: "Save card" }).click(); // clears the earlier error at once
   await a.locator("#code-error").waitFor({ state: "visible" });
@@ -371,7 +378,7 @@ try {
     void toBase64;
     const bCode = randomCode();
     const made = await ctxD.request.post(`${BASE}/api/cards`, {
-      data: { code: bCode, full_name: "Broken Photo Test", rank: "citizen", dob: "2011-04-04", registered: "2026-11-11", renewed: null, pin: MPIN, photo: toBase64(fakeJpeg()) },
+      data: { code: bCode, full_name: "Broken Photo Test", rank: "citizen", dob: "2011-04-04", registered: "2026-11-11", renewed: null, email: "member@example.com", pin: MPIN, photo: toBase64(fakeJpeg()) },
     });
     check("server stores a photo that only breaks past its header", made.status() === 201, String(made.status()));
     await d.getByLabel("Search").fill("Broken Photo Test");
@@ -478,12 +485,16 @@ try {
     await g.getByLabel("Date of birth").fill("2011-04-04");
     await g.getByLabel("Member number (13 digits)").fill(lCode);
     await g.getByLabel("Choose a PIN").fill(MPIN);
+    await g.getByLabel("Email", { exact: true }).fill("member@example.com");
     await g.getByLabel("Enter it again").fill(MPIN);
     await g.getByRole("button", { name: "Save card" }).click();
     await g.waitForTimeout(300);
     await g.goBack();
-    await g.getByRole("heading", { name: "Late Save Test's card" }).waitFor({ timeout: 10_000 });
-    check("a save finished after Back still shows the new card's number", ((await g.locator("#saved-note").textContent()) ?? "").includes(lCode));
+    await g.getByRole("heading", { name: "Check your email" }).waitFor({ timeout: 10_000 });
+    check("a save finished after Back still shows the new card's number", (await g.locator("#verify-number").textContent()) === lCode);
+    await g.getByLabel("6-digit code").fill("123456");
+    await g.getByRole("button", { name: "Sign in", exact: true }).click();
+    await g.getByRole("heading", { name: "Late Save Test's card" }).waitFor();
     await d.getByLabel("Search").fill(lCode);
     const lItem = cardsList.getByRole("listitem").filter({ hasText: lCode });
     await lItem.waitFor();
@@ -538,8 +549,9 @@ try {
   {
     const temp2 = `temporary-pin-b-${Date.now()}`;
     const mCode = randomCode();
-    const madeCard = await ctxE.request.post(`${BASE}/api/cards`, { data: { code: mCode, full_name: "Next Person Test", rank: "citizen", dob: "2011-04-04", registered: "2026-11-11", renewed: null, pin: MPIN } });
+    const madeCard = await ctxE.request.post(`${BASE}/api/cards`, { data: { code: mCode, full_name: "Next Person Test", rank: "citizen", dob: "2011-04-04", registered: "2026-11-11", renewed: null, email: "member@example.com", pin: MPIN } });
     if (madeCard.status() !== 201) throw new Error(`couldn't make the member card: ${madeCard.status()}`);
+    await ctxE.request.post(`${BASE}/api/login`, { data: { code: mCode, pin: MPIN, emailCode: "123456" } });
     let releasePin;
     const heldPin = new Promise((r) => (releasePin = r));
     await e.route("**/api/admin/pin", async (route) => {
