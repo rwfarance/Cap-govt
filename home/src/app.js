@@ -361,14 +361,14 @@ function ie(t) {
   const p = e("dl", { class: "facts" }, e("dt", {}, "Name"), e("dd", {}, s.full_name), e("dt", {}, "Rank"), e("dd", {}, `${n.title} (Tier ${n.tier})`), e("dt", {}, "13-digit code"), e("dd", {}, d, l), e("dt", {}, "Date of birth"), e("dd", {}, a.dob ? `${S(a.dob)} \xB7 ${te(a.dob)} years` : "\u2014"), e("dt", {}, "Issued"), e("dd", {}, a.issued ? S(a.issued) : "\u2014"), a.renewed ? [e("dt", {}, "Renewed"), e("dd", {}, S(a.renewed))] : null, e("dt", {}, "Expires"), e("dd", {}, a.expires ? S(a.expires) : "\u2014"), e("dt", {}, "Status"), e("dd", {}, e("span", { class: `pill ${a.status.kind}` }, a.status.label)));
   x.replaceChildren(e("section", { class: "greet" }, e("div", { class: "greet-copy" }, e("p", { class: "eyebrow" }, "Your CAP account"), e("h1", {}, `${V()}, ${ne(s.full_name)}.`), e("p", { class: "lede" }, "Your member card and every Cap Government site are below.")), e("span", { class: "chip" }, e("span", { class: "dot", style: `background:${n.dot}` }), `${n.title} \xB7 Tier ${n.tier}`)), e("div", { class: "layout" }, e("section", { class: "panel", "aria-labelledby": "acct-h" }, e("div", { class: "panel-head" }, e("h2", { id: "acct-h" }, "Your account")), i, p, e("a", { class: "btn", href: `${N}#cap` }, "Open your card in CAP Cards")), W(t, !!t.admin)), ...(t.admin ? [e("div", { class: "stack", style: "margin-top:24px" }, de())] : []), passwordPanel(s));
   t.unconfirmed && x.prepend(confirmNote(t.unconfirmed));
-  addTabs();
+  addTabs(s);
 }
 
 // ---------- the member's tabs: Home and Information ----------
 let showTab = () => {};
 /** Puts what is on the page under a Home tab, with an Information tab beside it. The address says which is open. */
-function addTabs() {
-  const info = informationTab();
+function addTabs(card) {
+  const info = informationTab(card);
   const views = { home: e("div", {}, [...x.childNodes]), information: info.el };
   const links = { home: e("a", { href: "#home" }, "Home"), information: e("a", { href: "#information" }, "Information") };
   x.replaceChildren(e("nav", { class: "tabs", "aria-label": "Your account" }, Object.values(links)), ...Object.values(views));
@@ -382,7 +382,7 @@ function addTabs() {
   };
   showTab();
 }
-function informationTab() {
+function informationTab(card) {
   const status = e("p", { class: "status", role: "status", "aria-live": "polite" });
   const save = e("button", { class: "btn primary", type: "submit" }, "Save");
   const inputs = {
@@ -398,13 +398,18 @@ function informationTab() {
     input.addEventListener("input", () => { input.removeAttribute("aria-invalid"), errs[k].hidden = true, b(status, ""); });
     return e("div", { class: "field" }, e("label", { for: input.id }, labels[k]), input, errs[k]);
   });
-  const fill = (c) => { for (const k of Object.keys(inputs)) inputs[k].value = c[k]; };
-  const form = e("form", { class: "info-form", novalidate: true, hidden: true }, fields, e("div", { class: "actions" }, save));
+  const share = e("input", { id: "info-share", type: "checkbox", "aria-describedby": "info-share-hint" });
+  share.addEventListener("change", () => b(status, ""));
+  const young = te(j(card).dob) < 18;
+  const sharing = e("div", { class: "field" }, e("label", { class: "check", for: "info-share" }, share, "Let the Founders see this so they can contact me"),
+    e("p", { class: "hint", id: "info-share-hint" }, young ? "You're under 18, so only Founders who are under 18 too can see it, and pass it on to each other. Ask a parent or guardian before you turn this on." : "Founders can see it on the Bureau of Information and pass it on to other Founders. You can turn this off at any time."));
+  const fill = (c) => { for (const k of Object.keys(inputs)) inputs[k].value = c[k]; share.checked = !!c.shared; };
+  const form = e("form", { class: "info-form", novalidate: true, hidden: true }, fields, sharing, e("div", { class: "actions" }, save));
   form.addEventListener("submit", (ev) => {
     ev.preventDefault(), E(save, async () => {
       b(status, "Saving\u2026");
       try {
-        const { contact, emailed } = await T("/api/me/contact", { method: "POST", body: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value])) });
+        const { contact, emailed } = await T("/api/me/contact", { method: "POST", body: { ...Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value])), share: share.checked } });
         fill(contact), b(status, emailed === "sent" ? `Saved. We sent ${contact.email} a link to confirm it.` : emailed ? "Saved, but we couldn't email you a link to confirm the address. Check it, or try again later." : contact.updated ? "Saved." : "Saved. You have no contact info on file.", "ok");
       } catch (err) {
         if (err.handled) return;
@@ -428,7 +433,7 @@ function informationTab() {
       if (!err.handled) b(status, err.message, "error"), retry.hidden = false;
     }
   }
-  const el = e("section", { class: "panel info", "aria-labelledby": "info-h" }, e("h1", { id: "info-h" }, "Your information"), e("p", { class: "lede" }, "Put down how to contact you. Fill in only what you want to. To remove something, clear it and save."), e("p", { class: "info-note" }, "This isn't shown to other members, on other CAP sites or on the Founder's desk. When we email you, the Founder's office can see the address in its mailbox. If you're under 18, ask a parent or guardian first."), form, status, retry);
+  const el = e("section", { class: "panel info", "aria-labelledby": "info-h" }, e("h1", { id: "info-h" }, "Your information"), e("p", { class: "lede" }, "Put down how to contact you. Fill in only what you want to. To remove something, clear it and save."), e("p", { class: "info-note" }, "Nobody else sees this unless you let the Founders see it below. Other members never do. When we email you, the Founder's office can see the address in its mailbox. If you're under 18, ask a parent or guardian first."), form, status, retry);
   return { el, open };
 }
 function oe(t, s) {
@@ -522,7 +527,7 @@ function de() {
   }
   return t.addEventListener("input", () => {
     clearTimeout(i), i = setTimeout(l, 250);
-  }), s.addEventListener("change", l), l(), e("section", { class: "panel", "aria-labelledby": "acct-h" }, e("div", { class: "panel-head" }, e("h2", { id: "acct-h" }, "Everybody's accounts"), e("p", {}, "Every CAP card, newest first. New cards appear here the moment they're made. ", e("a", { href: N }, "Edit cards in CAP Cards"))), e("div", { class: "filters" }, e("div", { class: "field" }, e("label", { for: "acct-q" }, "Search"), t), e("div", { class: "field narrow" }, e("label", { for: "acct-rank" }, "Rank"), s)), n, a, r);
+  }), s.addEventListener("change", l), l(), e("section", { class: "panel", "aria-labelledby": "acct-h" }, e("div", { class: "panel-head" }, e("h2", { id: "acct-h" }, "Everybody's accounts"), e("p", {}, "Every CAP card, newest first. New cards appear here the moment they're made. ", e("a", { href: N }, "Edit cards in CAP Cards"), " \xB7 ", e("a", { href: "https://information.capgov.workers.dev/#contacts" }, "Members' contact details"))), e("div", { class: "filters" }, e("div", { class: "field" }, e("label", { for: "acct-q" }, "Search"), t), e("div", { class: "field narrow" }, e("label", { for: "acct-rank" }, "Rank"), s)), n, a, r);
 }
 function ue(t, s) {
   return t.length ? e("div", { class: "table-wrap" }, e("table", {}, e("caption", { class: "sr-only" }, "Member accounts"), e("thead", {}, e("tr", {}, e("th", { scope: "col" }, "Member"), e("th", { scope: "col" }, "Rank"), e("th", { scope: "col" }, "Code"), e("th", { scope: "col" }, "Issued"), e("th", { scope: "col" }, "Expires"))), e("tbody", {}, t.map((n) => {

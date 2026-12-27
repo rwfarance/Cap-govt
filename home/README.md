@@ -37,7 +37,11 @@ Bindings: `DB` (cap-home), `CARDS_DB` (cap-cards) and `CARDS` (the `cards` Worke
 
 ## The Information tab
 
-Members write their contact details there (`contacts` in `cap-home`). Many members are under 18, so the details are returned only to the member who wrote them, never by an admin route or by `Sso`. (An email the office sends stays in its Gmail, so it can see that address.) Clearing every box deletes the row. After a PIN reset the old details are no longer shown, and they are erased, like those of deleted cards, as members sign in.
+Members write their contact details there (`contacts` in `cap-home`). Many members are under 18, so the details are private unless the member ticks **Let the Founders see this so they can contact me** (`contacts.shared`, `migrations/0006`). Details saved before there was a choice stay private until their owner ticks it.
+
+Only `Sso.sharedContacts` returns shared details, only to a site with `master`, and only for an admin's sign-in. Someone under 18 is left out unless the Founder asking is under 18 too; the master login counts as an adult. The Bureau of Information shows them on its Contacts page.
+
+(An email the office sends stays in its Gmail, so it can see that address.) Clearing every box deletes the row. After a PIN reset the old details are no longer shown, and they are erased, like those of deleted cards, as members sign in.
 
 ## Emails
 

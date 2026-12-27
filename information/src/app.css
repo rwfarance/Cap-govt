@@ -119,6 +119,10 @@ textarea { min-height: 150px; resize: vertical; }
 .idcard img, .idcard .face { width: 100%; height: auto; aspect-ratio: 624 / 800; border-radius: 6px; object-fit: cover; border: 2px solid #ffffff80; background: #ffffff1f; font-size: 26px; }
 .idcard .number { margin-top: 10px; font-weight: 700; letter-spacing: .04em; font-size: 15px; color: #e2cd8f; }
 .cards dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 0; font-size: 15px; }
+.person { display: flex; align-items: center; gap: 12px; }
+.person h2 { font-size: 21px; }
+.lines { white-space: pre-line; }
+.cards dd { overflow-wrap: anywhere; }
 .cards dt { color: var(--mute); }
 .cards dd { margin: 0; font-weight: 600; }
 summary { min-height: 32px; cursor: pointer; font-weight: 600; font-size: 15px; }

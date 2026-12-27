@@ -24,6 +24,14 @@ Sign-in is Home's (`../home/README.md`). Officials are rows in `staff`, tied to 
 
 **CAP Cards is shown here too**, under `/cards/`: the same pages and API as `cards.capgov.workers.dev`, through the `Bureau` entrypoint of the `cards` Worker, with this site's sign-in. The variable `MOVED_TO` = `https://information.capgov.workers.dev/cards/` on `cards` makes the old address open here: keep it when you deploy Cards. **Never delete the `cards` Worker or its database**: Home checks every PIN with it, and all the cards are in it.
 
+## Contacts
+
+Admins see how to contact the members who agreed to it on Home's Information tab, and can pass a member on to another Founder. Home keeps the details and decides who may see them (`Sso.sharedContacts`, `../home/README.md`), so deploy Home first.
+
+- Passing on sends a mail message with the member's name and a link, never the details. They are asked for again when the link is opened, so nothing is left behind when a member stops sharing or their PIN is reset.
+- Only an admin can pass a member on, and only to another approved Founder with admin tools.
+- **Under 18.** They are listed only for Founders under 18, and can be passed on only between them.
+
 ## Mail
 
 - Members are found by name in the Cards database. Only the name and rank are shown.

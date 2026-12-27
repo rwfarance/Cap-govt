@@ -3,7 +3,7 @@
 //   POST /api/login        {code, pin?, newPin?, emailCode?, sendCode?} -> signed in, or needPin / needNewPin / needCode first
 //   POST /api/logout                             -> ends the sign-in here and on every site it was carried to
 //   GET  /api/me, /api/me/photo                  -> the signed-in card, and the list of sites
-//   GET, POST /api/me/contact                  -> the member's own contact details, which nobody else can read
+//   GET, POST /api/me/contact                  -> the member's own contact details; the Founders see them only if the member agrees
 //   POST /api/me/confirm                      -> sends the member's confirmation email again
 //   POST /api/verify       {token}               -> signed in, with the link emailed to a new member
 //   POST /api/confirm-email {token}              -> confirms the email the link was sent to; no sign-in needed
@@ -127,6 +127,37 @@ export class Sso extends WorkerEntrypoint {
   /** The cards given the admin tools and the PIN epoch it was done under. They count only while the card is an approved founder's. */
   async admins() {
     return (await this.env.DB.prepare("SELECT card_id, epoch FROM admins").all()).results;
+  }
+
+  /** For the Founders: the contact details of the members who agreed to it, and the other Founders they can be passed on to.
+   *  Null unless the sign-in is an admin's. A `young` contact (under 18) is there only for a Founder who is under 18 too,
+   *  as in the Bureau's mail; pass one on only to a Founder who is `young` as well. */
+  async sharedContacts(site, ref) {
+    const who = SITES[site]?.master ? await this.check(site, ref) : null;
+    if (!who?.master && !who?.admin) return null;
+    const [rows, admins] = await this.env.DB.batch([
+      this.env.DB.prepare("SELECT card_id, epoch, email, phone, other, updated, confirmed FROM contacts WHERE shared IS NOT NULL"),
+      this.env.DB.prepare("SELECT card_id, epoch FROM admins"),
+    ]);
+    const ids = [...new Set([who.card_id, ...rows.results.map((r) => r.card_id), ...admins.results.map((a) => a.card_id)].filter(Boolean))];
+    const { results } = await this.env.CARDS_DB.prepare(
+      `SELECT c.card_id AS id, c.full_name AS name, c.rank, c.dob, p.epoch FROM cards c JOIN pins p ON p.card_id = c.card_id
+       WHERE c.status = 'approved' AND c.unverified = 0 AND c.card_id IN (SELECT value FROM json_each(?)) ORDER BY c.full_name COLLATE NOCASE`,
+    ).bind(JSON.stringify(ids)).all();
+    const born = adultBorn();
+    const cards = results.map(({ dob, ...c }) => ({ ...c, young: dob > born }));
+    // The master login says nothing about age, so it counts as an adult.
+    const seesYoung = cards.some((c) => c.id === who.card_id && c.young);
+    const mine = new Map(rows.results.map((r) => [`${r.card_id} ${r.epoch}`, r]));
+    const trusted = new Set(admins.results.map((a) => `${a.card_id} ${a.epoch}`));
+    const seen = cards.filter((c) => c.id !== who.card_id && (seesYoung || !c.young));
+    return {
+      contacts: seen.flatMap(({ epoch, ...c }) => {
+        const r = mine.get(`${c.id} ${epoch}`);
+        return r ? [{ ...c, email: r.email, confirmed: !!r.confirmed, phone: r.phone, other: r.other, updated: r.updated }] : [];
+      }),
+      founders: seen.filter((c) => c.rank === "founder" && trusted.has(`${c.id} ${c.epoch}`)).map(({ id, name, young }) => ({ id, name, young })),
+    };
   }
 
   /** Cards calls this for a new card: saves the email as the member's contact and emails them. A card made on the
@@ -456,12 +487,18 @@ async function makePass(env, s, input) {
 }
 
 // ---------- contact details ----------
-// Private to the member: no admin route and no Sso method returns them. (The office can see the address of an email
-// it sent in its Gmail.)
+// Private to the member until they agree to share them with the Founders (`shared`). Then Sso.sharedContacts returns them,
+// and nothing else does. (The office can see the address of an email it sent in its Gmail.)
+
+/** The day someone turning 18 today was born, in Arizona. */
+const adultBorn = () => {
+  const today = new Date(Date.now() - 7 * 3600e3).toISOString().slice(0, 10);
+  return `${Number(today.slice(0, 4)) - 18}${today.slice(4)}`;
+};
 
 async function readContact(env, s) {
-  const row = await env.DB.prepare("SELECT email, phone, other, updated, confirmed FROM contacts WHERE card_id = ? AND epoch = ?").bind(s.card_id, s.pin_epoch).first();
-  return row ?? { email: "", phone: "", other: "", updated: null, confirmed: null };
+  const row = await env.DB.prepare("SELECT email, phone, other, updated, confirmed, shared FROM contacts WHERE card_id = ? AND epoch = ?").bind(s.card_id, s.pin_epoch).first();
+  return row ?? { email: "", phone: "", other: "", updated: null, confirmed: null, shared: null };
 }
 
 async function saveContact(env, s, input) {
@@ -479,7 +516,9 @@ async function saveContact(env, s, input) {
   if (!email && !phone && !other) {
     await env.DB.prepare("DELETE FROM contacts WHERE card_id = ?").bind(s.card_id).run();
   } else {
-    await writeContact(env, s, { email, phone, other });
+    // A page from before there was a choice sends none, which changes nothing.
+    const shared = input.share === undefined ? old.shared : input.share === true ? (old.shared ?? Date.now()) : null;
+    await writeContact(env, s, { email, phone, other, shared });
   }
   const changed = email && email !== old.email;
   const emailed = changed ? await sendLink(env, s.card_id, email, confirmText) : undefined;
@@ -487,15 +526,15 @@ async function saveContact(env, s, input) {
 }
 
 /** Saves the details. A different email, or details from before a PIN reset, must be confirmed (again). */
-async function writeContact(env, s, { email, phone, other }) {
+async function writeContact(env, s, { email, phone, other, shared = null }) {
   const same = "contacts.email = excluded.email AND contacts.epoch = excluded.epoch";
   const keep = (c) => `${c} = CASE WHEN ${same} THEN contacts.${c} END`;
   await env.DB.prepare(
-    `INSERT INTO contacts (card_id, epoch, email, phone, other, updated) VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO contacts (card_id, epoch, email, phone, other, updated, shared) VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (card_id) DO UPDATE SET epoch = excluded.epoch, email = excluded.email, phone = excluded.phone, other = excluded.other,
-       updated = excluded.updated, ${keep("confirmed")}, ${keep("token")}, ${keep("token_until")}, ${keep("code")}`,
+       updated = excluded.updated, shared = excluded.shared, ${keep("confirmed")}, ${keep("token")}, ${keep("token_until")}, ${keep("code")}`,
   )
-    .bind(s.card_id, s.pin_epoch, email, phone, other, Date.now())
+    .bind(s.card_id, s.pin_epoch, email, phone, other, Date.now(), shared)
     .run();
 }
 

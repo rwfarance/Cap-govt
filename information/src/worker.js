@@ -12,9 +12,10 @@
 //                                        master login; POST /api/records/:id {private, seen} -> it makes one public or private
 //   GET  /api/chats, /api/chats/:id   -> the member's conversations
 //   POST /api/chats {to}              -> opens the conversation with that member
-//   POST /api/chats/:id/send (form: body, record, file), /block, /report
+//   POST /api/chats/:id/send (form: body, record, contact, file), /block, /report
 //   GET  /api/files/:id               -> a document from a conversation
 //   GET  /api/cards, /api/cards/:id/photo; POST /api/cards/:id/desks, /records, /admin -> every card and what its owner may do, for admins only
+//   GET  /api/contacts              -> the contact details members share with the Founders, for admins only
 //        /cards/...                 -> CAP Cards itself, shown here with this site's sign-in
 //   GET  /api/reports, /api/reports/:id; POST /api/reports/:id/close -> officials of the Department of Mail
 
@@ -153,13 +154,16 @@ async function route(request, env) {
     case "GET chats/:id":
       return openChat(env, cardholder(await identify(request, env)), id);
     case "POST chats/:id/send":
-      return send(env, cardholder(await identify(request, env)), id, request);
+      return send(env, cardholder(await identify(request, env)), id, request, cookieOf(request));
     case "POST chats/:id/block":
       return block(env, cardholder(await identify(request, env)), id, await body(request));
     case "POST chats/:id/report":
       return report(env, cardholder(await identify(request, env)), id, await body(request));
     case "GET files/:id":
       return download(env, cardholder(await identify(request, env)), id);
+    case "GET contacts":
+      master(await identify(request, env));
+      return json(await contacts(env, cookieOf(request)));
     case "GET cards":
       master(await identify(request, env));
       return listCards(env, cookieOf(request));
@@ -472,7 +476,7 @@ async function openChat(env, who, id) {
   return json({ chat: { id, name: them.name, blocked }, messages });
 }
 
-async function send(env, who, id, request) {
+async function send(env, who, id, request, ref) {
   const { them } = await chatFor(env, who, id);
   const raw = await readUpTo(request, LIMITS.files * LIMITS.fileBytes + 100_000, "Those documents are too big. Each one can be 5 MB.");
   let form;
@@ -485,8 +489,9 @@ async function send(env, who, id, request) {
   if (text.length > LIMITS.message) throw new HttpError(400, "Please fix the highlighted fields.", { body: `Keep this to ${LIMITS.message.toLocaleString("en-US")} characters.` });
   const uploads = form.getAll("file").filter((f) => typeof f !== "string" && f.size);
   const wanted = [...new Set(form.getAll("record").map(String))];
-  if (!text && !uploads.length && !wanted.length) throw new HttpError(400, "Please fix the highlighted fields.", { body: "Write something or add a document." });
-  if (uploads.length + wanted.length > LIMITS.files) throw new HttpError(400, `Send up to ${LIMITS.files} documents at a time.`);
+  const people = [...new Set(form.getAll("contact").map(String))];
+  if (!text && !uploads.length && !wanted.length && !people.length) throw new HttpError(400, "Please fix the highlighted fields.", { body: "Write something or add a document." });
+  if (uploads.length + wanted.length + people.length > LIMITS.files) throw new HttpError(400, `Send up to ${LIMITS.files} documents at a time.`);
   for (const f of uploads) {
     if (f.size > LIMITS.fileBytes) throw new HttpError(413, `"${f.name}" is too big. Each document can be 5 MB.`);
     if (!typeOf(f.name)) throw new HttpError(415, `"${f.name}" can't be sent. Send a PDF, picture, text, Word, Excel, PowerPoint, Pages, Numbers or Keynote file.`);
@@ -494,6 +499,8 @@ async function send(env, who, id, request) {
   const all = wanted.length ? await publicRecords(env) : [];
   const records = wanted.map((r) => all.find((x) => x.id === r)).map((r) => r && { id: r.id, name: r.name });
   if (records.includes(undefined)) throw new HttpError(404, "One of those records is no longer public.");
+
+  const shared = people.length ? await passOn(env, master(who) && ref, them, people) : [];
 
   const pin = await env.CARDS_DB.prepare(`SELECT p.epoch FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.card_id = ? AND ${REACHABLE}`).bind(them.card_id).first();
   const stopped = await env.DB.prepare("SELECT card_id FROM blocks WHERE (card_id = ?1 AND other = ?2) OR (card_id = ?2 AND other = ?1)").bind(who.card_id, them.card_id).all();
@@ -509,7 +516,7 @@ async function send(env, who, id, request) {
   }
   const message = newId();
   const files = uploads.map((f) => ({ id: newId(), name: f.name.slice(-150), size: f.size }));
-  const sealed = await sealJson(env, `message:${id}:${message}`, { text, files, records });
+  const sealed = await sealJson(env, `message:${id}:${message}`, { text, files, records, contacts: shared });
   const there = "SELECT 1 FROM messages WHERE id = ?"; // the rest goes in only if the message did
   const [made] = await env.DB.batch([
     env.DB.prepare("INSERT INTO messages (id, chat, by_card, sealed, created) SELECT ?1, ?2, ?3, ?4, ?5 WHERE (SELECT COUNT(*) FROM messages WHERE by_card = ?3 AND created > ?6) < ?7").bind(message, id, who.card_id, sealed, now, now - DAY_MS, LIMITS.messagesPerDay),
@@ -611,6 +618,29 @@ async function closeReport(env, who, id) {
   return json({ ok: true });
 }
 
+// ---------- contact details, for the Founders ----------
+// Home keeps them (home/README.md) and returns only those whose owner agreed. Nothing is copied here: a message passes on
+// a name and a link, and the details are asked for again when it's opened, so a member who changes their mind is obeyed.
+
+async function contacts(env, ref) {
+  const found = await env.HOME.sharedContacts(SITE, ref);
+  if (!found) throw new HttpError(403, "Only Founders can see contact details.");
+  return found;
+}
+
+/** The members `people` as {id, name}, once it's certain that both this Founder and `them` may see their details. */
+async function passOn(env, ref, them, people) {
+  const { contacts: seen, founders } = await contacts(env, ref);
+  const to = founders.find((f) => f.id === them.card_id);
+  if (!to) throw new HttpError(403, "Contact details can be shared only with another Founder.");
+  return people.map((id) => {
+    const c = seen.find((x) => x.id === id);
+    if (!c) throw new HttpError(404, "That member no longer shares their contact details.");
+    if (c.young && !to.young) throw new HttpError(403, `${c.name} is under 18, so only a Founder under 18 can see their details.`);
+    return { id: c.id, name: c.name };
+  });
+}
+
 // ---------- Government Records ----------
 
 /** What anyone can see on Government Records: asked without a sign-in, so officials-only records never come back. */
@@ -661,7 +691,7 @@ function cardsSite(request, env, url) {
 // Everything on every card, birth dates and member numbers included, so only for the master login. The page changes cards through /cards/api/admin.
 
 async function listCards(env, ref) {
-  const [cards, staff, officials, admins] = await Promise.all([
+  const [cards, staff, officials, admins, shared] = await Promise.all([
     env.CARDS_DB.prepare(
       `SELECT c.card_id AS id, c.code, c.full_name AS name, c.rank, c.dob, c.registered, c.renewed, c.status, c.has_photo AS photo, c.updated, p.epoch
        FROM cards c LEFT JOIN pins p ON p.card_id = c.card_id ORDER BY c.full_name COLLATE NOCASE, c.code LIMIT 2000`,
@@ -669,13 +699,15 @@ async function listCards(env, ref) {
     env.DB.prepare("SELECT card_id, epoch, desks FROM staff").all(),
     env.RECORDS_DESK.officials(ref),
     env.HOME.admins(),
+    env.HOME.sharedContacts(SITE, ref),
   ]);
+  const reachable = new Set(shared?.contacts.map((c) => c.id));
   const inRecords = new Map((officials ?? []).map((o) => [`${o.card_id}:${o.epoch}`, o.founder ? "founder" : o.perms]));
   const trusted = new Set(admins.map((a) => `${a.card_id}:${a.epoch}`));
   const desks = new Map(staff.results.map((r) => [`${r.card_id}:${r.epoch}`, r.desks.split(",").filter(Boolean)]));
   // `ready`: approved, with a PIN, so it can be given permissions. `records`: what they may do in Government Records.
-  // `admin`: a founder with every power on every site.
-  return json({ cards: cards.results.map(({ epoch, ...c }) => ({ ...c, photo: !!c.photo, ready: c.status === "approved" && !!epoch, desks: desks.get(`${c.id}:${epoch}`) ?? [], records: inRecords.get(`${c.id}:${epoch}`) ?? [], admin: c.rank === "founder" && c.status === "approved" && trusted.has(`${c.id}:${epoch}`) })) });
+  // `admin`: a founder with every power on every site. `contact`: this Founder can see how to contact them.
+  return json({ cards: cards.results.map(({ epoch, ...c }) => ({ ...c, photo: !!c.photo, ready: c.status === "approved" && !!epoch, desks: desks.get(`${c.id}:${epoch}`) ?? [], records: inRecords.get(`${c.id}:${epoch}`) ?? [], admin: c.rank === "founder" && c.status === "approved" && trusted.has(`${c.id}:${epoch}`), contact: reachable.has(c.id) })) });
 }
 
 async function photo(env, id) {

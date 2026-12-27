@@ -154,15 +154,48 @@ try {
 
   await cards.prepare("UPDATE cards SET rank = 'founder' WHERE card_id = ?").bind(ada.card_id).run();
   await home.prepare("INSERT INTO admins (card_id, epoch, added) VALUES (?, ?, 0)").bind(ada.card_id, ada.epoch).run();
+  assert.equal((await makeCard({ code: "5000000000003", full_name: "Dee Founder", rank: "citizen", dob: "1990-02-03", registered: "2026-12-01", renewed: null, email: "d@example.com", pin: "a-test-pin-1" })).status, 201);
+  await cards.prepare("UPDATE cards SET status = 'approved'").run();
   await a.goto("https://home.capgov.workers.dev/");
   await a.getByRole("heading", { name: "Manage the list" }).waitFor();
   await a.getByText("ben member", { exact: false }).first().waitFor();
   if (process.env.SHOTS) await a.screenshot({ path: `${process.env.SHOTS}/home-admin-card.png`, fullPage: true });
   await a.goto(`${INFORMATION}/#cards`);
-  await a.getByText("2 of 2 cards").waitFor();
+  await a.getByText("3 of 3 cards").waitFor();
   await a.goto(`${INFORMATION}/#mail`);
   await a.getByRole("heading", { name: "Write to a member" }).waitFor();
   ok("a member whose card is an admin gets the admin tools and keeps their own mail");
+
+  // A member agrees on Home; a Founder finds the details and passes them on to another Founder.
+  await cards.prepare("UPDATE cards SET rank = 'founder' WHERE full_name = 'Dee Founder'").run();
+  const dee = await cards.prepare("SELECT c.card_id, p.epoch FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE full_name = 'Dee Founder'").first();
+  await home.prepare("INSERT INTO admins (card_id, epoch, added) VALUES (?, ?, 0)").bind(dee.card_id, dee.epoch).run();
+  assert.equal(await b.getByRole("link", { name: "Contacts", exact: true }).count(), 0);
+  await b.goto("https://home.capgov.workers.dev/#information");
+  await b.getByLabel("Phone number").fill("555 010 0200");
+  await b.getByLabel(/^Let the Founders see this/).check();
+  await b.getByRole("button", { name: "Save", exact: true }).click();
+  await b.getByText(/^Saved/).waitFor();
+  if (process.env.SHOTS) await b.screenshot({ path: `${process.env.SHOTS}/home-share.png`, fullPage: true });
+  await a.goto("https://home.capgov.workers.dev/");
+  await a.getByRole("link", { name: "Members' contact details" }).click();
+  await a.getByRole("link", { name: "555 010 0200" }).waitFor();
+  assert.equal(await a.getByRole("link", { name: "555 010 0200" }).getAttribute("href"), "tel:5550100200");
+  assert.equal(await a.getByRole("link", { name: "Contacts", exact: true }).getAttribute("aria-current"), "page");
+  await a.getByRole("button", { name: "Share with a Founder" }).click();
+  await a.getByLabel("Share with").selectOption({ label: "Dee Founder" });
+  await a.getByLabel("Note (optional)").fill("Please call Ben");
+  if (process.env.SHOTS) await a.screenshot({ path: `${process.env.SHOTS}/contacts.png`, fullPage: true });
+  await a.getByRole("button", { name: "Share", exact: true }).click();
+  await a.getByText("Shared with Dee Founder.").waitFor();
+  const d2 = await enter("5000000000003");
+  await d2.getByRole("link", { name: /Ada Official/ }).click();
+  await d2.getByRole("link", { name: "Contact details: Ben Member" }).click();
+  await d2.getByRole("link", { name: "555 010 0200" }).waitFor();
+  await d2.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await d2.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "fits a phone");
+  if (process.env.SHOTS) await d2.screenshot({ path: `${process.env.SHOTS}/contact-phone.png`, fullPage: true });
+  ok("a member shares contact details, and Founders see them and pass them on");
   assert.deepEqual(errors, []);
 } catch (err) {
   failed = true;

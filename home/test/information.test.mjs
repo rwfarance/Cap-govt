@@ -426,3 +426,58 @@ test("a founder sets what others may do in the Bureau and in Government Records"
   const twin = await post("fresh", `/api/cards/${who.adult.id}/records`, { perms: ["draft"] });
   assert.deepEqual([twin.status, /one-time link/.test(twin.data.error)], [409, true]);
 });
+
+test("Founders see the contact details members agreed to share, and pass them on only to Founders", async () => {
+  const save = (name, details) => homePost("/api/me/contact", details, who[name].home);
+  const listed = async (as) => (await get(as, "/api/contacts")).data.contacts.map((c) => c.name);
+  const review = (code) => post("admin", "/cards/api/admin/review", { code, decision: "approve", anyway: true });
+  for (const [name, code, dob] of [["ivy", "31", "1990-01-01"], ["kid", "32", "2012-01-01"], ["gus", "33", "1970-01-01"], ["zoe", "34", "2011-01-01"], ["plain", "35", "1990-01-01"]]) {
+    await signIn(name, `40000000000${code}`, dob, ["gus", "zoe"].includes(name) ? "pending" : "approved");
+  }
+  for (const code of ["33", "34"]) assert.equal((await review(`40000000000${code}`)).status, 200);
+
+  // Nothing is listed until its owner agrees, and only for admins.
+  assert.deepEqual(await listed("fresh"), []);
+  const ivy = { email: "ivy@example.com", phone: "555 010 0300", other: "Evenings" };
+  assert.equal((await save("ivy", { ...ivy, share: true })).status, 200);
+  assert.equal((await save("kid", { email: "", phone: "555 010 0400", other: "", share: true })).status, 200);
+  assert.equal((await get(null, "/api/contacts")).status, 403);
+  assert.equal((await get("ivy", "/api/contacts")).status, 403);
+  assert.equal((await get("plain", "/api/contacts")).status, 403);
+  const { contacts, founders } = (await get("fresh", "/api/contacts")).data;
+  assert.deepEqual(contacts.map((c) => [c.name, c.email, c.confirmed, c.phone, c.other]), [["Test ivy", ivy.email, true, ivy.phone, ivy.other]]);
+  assert.ok(!("dob" in contacts[0]) && !("epoch" in contacts[0]));
+  assert.deepEqual(founders.map((f) => f.name), ["Test adult", "Test gus"]); // "adult" was made an admin above
+  // Under-18s only for a Founder under 18. The admin sign-in counts as an adult.
+  assert.deepEqual(await listed("admin"), ["Test ivy"]);
+  assert.deepEqual(await listed("zoe"), ["Test ivy", "Test kid"]);
+  assert.deepEqual((await get("zoe", "/api/contacts")).data.founders.map((f) => f.name), ["Test adult", "Test fresh", "Test gus"]);
+  const inCards = (await get("fresh", "/api/cards")).data.cards.filter((c) => c.contact).map((c) => c.name);
+  assert.deepEqual(inCards, ["Test ivy"]);
+
+  // Passing them on: a link in Mail, without the details themselves.
+  const pass = async (from, to, id) => {
+    const f = new FormData();
+    f.set("body", "");
+    f.append("contact", id);
+    const q = new Request("http://x", { method: "POST", body: f });
+    return call(from, "POST", `/api/chats/${await chatWith(from, to)}/send`, new Uint8Array(await q.arrayBuffer()), { "Content-Type": q.headers.get("Content-Type") });
+  };
+  assert.equal((await pass("fresh", "gus", who.ivy.id)).status, 201);
+  const got = (await get("gus", `/api/chats/${await chatWith("gus", "fresh")}`)).data.messages.at(-1);
+  assert.deepEqual(got.contacts, [{ id: who.ivy.id, name: "Test ivy" }]);
+  assert.ok(!JSON.stringify(got).includes(ivy.phone));
+  assert.equal((await pass("fresh", "plain", who.ivy.id)).status, 403, "not to a member");
+  assert.equal((await pass("plain", "gus", who.ivy.id)).status, 403, "not by a member");
+  assert.equal((await pass("fresh", "gus", who.kid.id)).status, 404, "an adult can't pass on what they can't see");
+  assert.equal((await pass("zoe", "gus", who.kid.id)).status, 403, "nor be given it");
+
+  // Turning it off, or a PIN reset, takes it back from everyone.
+  await save("ivy", { ...ivy, share: false });
+  assert.deepEqual(await listed("gus"), []);
+  assert.equal((await pass("fresh", "gus", who.ivy.id)).status, 404);
+  await save("ivy", { ...ivy, share: true });
+  assert.deepEqual(await listed("gus"), ["Test ivy"]);
+  await cards.prepare("UPDATE pins SET epoch = 'after-a-reset' WHERE card_id = ?").bind(who.ivy.id).run();
+  assert.deepEqual(await listed("gus"), []);
+});
