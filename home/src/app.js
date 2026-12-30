@@ -359,9 +359,66 @@ function ie(t) {
     d.textContent = o ? L(s.code) : H(s.code), l.textContent = o ? "Show" : "Hide", l.setAttribute("aria-pressed", String(!o));
   });
   const p = e("dl", { class: "facts" }, e("dt", {}, "Name"), e("dd", {}, s.full_name), e("dt", {}, "Rank"), e("dd", {}, `${n.title} (Tier ${n.tier})`), e("dt", {}, "13-digit code"), e("dd", {}, d, l), e("dt", {}, "Date of birth"), e("dd", {}, a.dob ? `${S(a.dob)} \xB7 ${te(a.dob)} years` : "\u2014"), e("dt", {}, "Issued"), e("dd", {}, a.issued ? S(a.issued) : "\u2014"), a.renewed ? [e("dt", {}, "Renewed"), e("dd", {}, S(a.renewed))] : null, e("dt", {}, "Expires"), e("dd", {}, a.expires ? S(a.expires) : "\u2014"), e("dt", {}, "Status"), e("dd", {}, e("span", { class: `pill ${a.status.kind}` }, a.status.label)));
-  x.replaceChildren(e("section", { class: "greet" }, e("div", { class: "greet-copy" }, e("p", { class: "eyebrow" }, "Your CAP account"), e("h1", {}, `${V()}, ${ne(s.full_name)}.`), e("p", { class: "lede" }, "Your member card and every Cap Government site are below.")), e("span", { class: "chip" }, e("span", { class: "dot", style: `background:${n.dot}` }), `${n.title} \xB7 Tier ${n.tier}`)), e("div", { class: "layout" }, e("section", { class: "panel", "aria-labelledby": "acct-h" }, e("div", { class: "panel-head" }, e("h2", { id: "acct-h" }, "Your account")), i, p, e("a", { class: "btn", href: `${N}#cap` }, "Open your card in CAP Cards")), W(t, !!t.admin)), ...(t.admin ? [e("div", { class: "stack", style: "margin-top:24px" }, de())] : []), passwordPanel(s));
+  x.replaceChildren(e("section", { class: "greet" }, e("div", { class: "greet-copy" }, e("p", { class: "eyebrow" }, "Your CAP account"), e("h1", {}, `${V()}, ${ne(s.full_name)}.`), e("p", { class: "lede" }, "Your member card and every Cap Government site are below.")), e("span", { class: "chip" }, e("span", { class: "dot", style: `background:${n.dot}` }), `${n.title} \xB7 Tier ${n.tier}`)), e("div", { class: "layout" }, e("section", { class: "panel", "aria-labelledby": "acct-h" }, e("div", { class: "panel-head" }, e("h2", { id: "acct-h" }, "Your account")), i, p, e("a", { class: "btn", href: `${N}#cap` }, "Open your card in CAP Cards")), W(t, !!t.admin)), ...(t.admin ? [e("div", { class: "stack", style: "margin-top:24px" }, de())] : []), ...(s.status === "approved" ? [linksPanel(s)] : []), passwordPanel(s));
   t.unconfirmed && x.prepend(confirmNote(t.unconfirmed));
   addTabs(s);
+}
+
+// ---------- the links a member gives out ----------
+let refreshLinks = () => {}, linksStale = () => {};
+function linksPanel(card) {
+  const young = te(j(card).dob) < 18;
+  const status = e("p", { class: "status", role: "status", "aria-live": "polite" });
+  const row = (id, label, hint) => {
+    const input = e("input", { id, type: "text", readonly: true, "aria-describedby": `${id}-hint`, onfocus: () => input.select() });
+    const copy = e("button", { class: "btn", type: "button", "aria-label": `Copy ${label.toLowerCase()}` }, "Copy");
+    copy.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(input.value), b(status, "Copied. Paste it in a message to anyone.", "ok");
+      } catch {
+        input.focus(), input.select(), b(status, "The link is selected. Copy it from there.");
+      }
+    });
+    return { input, el: e("div", { class: "field" }, e("label", { for: id }, label), e("div", { class: "input-row" }, input, copy), e("p", { class: "hint", id: `${id}-hint` }, hint)) };
+  };
+  const mail = row("link-mail", "Mail link", young ? "Opens Mail with a message addressed to you. Only members under 18 and officials of the Department of Mail can start a conversation with you." : "Opens Mail with a message addressed to you.");
+  const text = row("link-text", "Text link", "They type a message, and it opens in their texting app, ready to send to you.");
+  const texts = e("input", { id: "link-texts", type: "checkbox", "aria-describedby": "link-texts-hint" });
+  const hint = e("p", { class: "hint", id: "link-texts-hint" });
+  const renew = e("button", { class: "btn small", type: "button" }, "Get new links");
+  const body = e("div", { class: "links-body", hidden: true }, mail.el, e("div", { class: "field" }, e("label", { class: "check", for: "link-texts" }, texts, "Let people text my phone"), hint), text.el, e("div", { class: "actions" }, renew));
+  const fill = (l) => {
+    mail.input.value = l.mail, text.input.value = l.text, texts.checked = l.texts && l.phone, texts.disabled = !l.phone, text.el.hidden = !texts.checked, body.hidden = false;
+    hint.replaceChildren(...(l.phone ? [young ? "Members under 18 who have your text link will see your phone number. Adults won't. Ask a parent or guardian before you turn this on." : "Any member who has your text link will see your phone number."] : ["To turn this on, add your phone number on the ", e("a", { href: "#information" }, "Information tab"), "."]));
+  };
+  const save = async (change, done) => {
+    try {
+      fill((await T("/api/me/links", { method: "POST", body: change })).links), b(status, done, "ok");
+    } catch (err) {
+      err.handled || b(status, err.message, "error");
+      if ("texts" in change) texts.checked = !change.texts;
+    }
+  };
+  texts.addEventListener("change", () => save({ texts: texts.checked }, texts.checked ? "Your text link is on." : "Your text link is off. Nobody can see your number with it."));
+  let sure = false;
+  const calm = () => { sure = false, renew.textContent = "Get new links"; };
+  renew.addEventListener("blur", calm);
+  renew.addEventListener("click", () => {
+    if (!sure) return sure = true, renew.textContent = "Stop the old links?", b(status, "The links you already gave out will stop working.");
+    calm(), save({ renew: true }, "These are your new links. The old ones no longer work.");
+  });
+  let loaded = false;
+  refreshLinks = async () => {
+    if (loaded) return;
+    loaded = true;
+    try {
+      fill((await T("/api/me/links")).links);
+    } catch (err) {
+      loaded = false, err.handled || b(status, err.message, "error");
+    }
+  };
+  linksStale = () => { loaded = false; };
+  return e("section", { class: "panel links", "aria-labelledby": "links-h" }, e("h2", { id: "links-h" }, "Links to reach you"), e("p", { class: "hint" }, "Copy a link and give it to someone. They sign in with their CAP card to use it."), body, status);
 }
 
 // ---------- the member's tabs: Home and Information ----------
@@ -379,6 +436,7 @@ function addTabs(card) {
       k === at ? links[k].setAttribute("aria-current", "page") : links[k].removeAttribute("aria-current");
     }
     if (at === "information") info.open();
+    else refreshLinks(); // the phone number may have changed on the other tab
   };
   showTab();
 }
@@ -410,7 +468,7 @@ function informationTab(card) {
       b(status, "Saving\u2026");
       try {
         const { contact, emailed } = await T("/api/me/contact", { method: "POST", body: { ...Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value])), share: share.checked } });
-        fill(contact), b(status, emailed === "sent" ? `Saved. We sent ${contact.email} a link to confirm it.` : emailed ? "Saved, but we couldn't email you a link to confirm the address. Check it, or try again later." : contact.updated ? "Saved." : "Saved. You have no contact info on file.", "ok");
+        fill(contact), linksStale(), b(status, emailed === "sent" ? `Saved. We sent ${contact.email} a link to confirm it.` : emailed ? "Saved, but we couldn't email you a link to confirm the address. Check it, or try again later." : contact.updated ? "Saved." : "Saved. You have no contact info on file.", "ok");
       } catch (err) {
         if (err.handled) return;
         b(status, err.message, "error");
@@ -433,7 +491,7 @@ function informationTab(card) {
       if (!err.handled) b(status, err.message, "error"), retry.hidden = false;
     }
   }
-  const el = e("section", { class: "panel info", "aria-labelledby": "info-h" }, e("h1", { id: "info-h" }, "Your information"), e("p", { class: "lede" }, "Put down how to contact you. Fill in only what you want to. To remove something, clear it and save."), e("p", { class: "info-note" }, "Nobody else sees this unless you let the Founders see it below. Other members never do. When we email you, the Founder's office can see the address in its mailbox. If you're under 18, ask a parent or guardian first."), form, status, retry);
+  const el = e("section", { class: "panel info", "aria-labelledby": "info-h" }, e("h1", { id: "info-h" }, "Your information"), e("p", { class: "lede" }, "Put down how to contact you. Fill in only what you want to. To remove something, clear it and save."), e("p", { class: "info-note" }, "Nobody else sees this unless you let the Founders see it below, or turn on your text link on the Home tab, which shows only your phone number. When we email you, the Founder's office can see the address in its mailbox. If you're under 18, ask a parent or guardian first."), form, status, retry);
   return { el, open };
 }
 function oe(t, s) {

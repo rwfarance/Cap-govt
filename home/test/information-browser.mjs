@@ -33,7 +33,7 @@ try {
   const ada = await cards.prepare("SELECT c.card_id, p.epoch FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE full_name = 'Ada Official'").first();
   await information.prepare("INSERT INTO staff (card_id, epoch, desks, added) VALUES (?, ?, 'news,distribution,mail', 0)").bind(ada.card_id, ada.epoch).run();
 
-  const enter = async (code, pin = "a-test-pin-1", view = "mail", done = "Write to a member") => {
+  const enter = async (code, pin = "a-test-pin-1", view = "mail", done = "Write to a member", at = null) => {
     const p = await open();
     await p.goto(`${INFORMATION}/#${view}`);
     await p.getByRole("button", { name: /^Sign in (with CAP|as admin)$/ }).click();
@@ -43,7 +43,7 @@ try {
     await p.getByLabel("PIN or password", { exact: true }).fill(pin);
     await p.getByRole("button", { name: "Sign in", exact: true }).click();
     await p.getByRole("heading", { name: done }).waitFor();
-    assert.equal(p.url(), `${INFORMATION}/#${view}`);
+    at ? assert.match(p.url(), at) : assert.equal(p.url(), `${INFORMATION}/#${view}`);
     return p;
   };
   const a = await enter("5000000000001"), b = await enter("5000000000002");
@@ -196,6 +196,42 @@ try {
   assert.ok(await d2.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "fits a phone");
   if (process.env.SHOTS) await d2.screenshot({ path: `${process.env.SHOTS}/contact-phone.png`, fullPage: true });
   ok("a member shares contact details, and Founders see them and pass them on");
+
+  // A member copies their links on Home; someone else opens them, signs in and writes.
+  await b.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await b.goto("https://home.capgov.workers.dev/#home");
+  await b.getByLabel("Let people text my phone").check();
+  await b.getByText("Your text link is on.").waitFor();
+  await b.getByRole("button", { name: "Copy mail link" }).click();
+  await b.getByText("Copied.").waitFor();
+  const mailLink = await b.evaluate(() => navigator.clipboard.readText());
+  assert.equal(mailLink, await b.getByLabel("Mail link", { exact: true }).inputValue());
+  const textLink = await b.getByLabel("Text link", { exact: true }).inputValue();
+  if (process.env.SHOTS) await b.locator(".links").screenshot({ path: `${process.env.SHOTS}/home-links.png` });
+  await b.goto(`${INFORMATION}/#mail`);
+  assert.equal(await b.getByLabel("Text link", { exact: true }).inputValue(), textLink);
+  if (process.env.SHOTS) await b.screenshot({ path: `${process.env.SHOTS}/mail-links.png` });
+  const e = await enter("5000000000001", "a-test-pin-1", `to-${mailLink.split("/").at(-1)}`, "Ben Member", /#chat-/);
+  await e.getByLabel("Message to Ben Member").fill("Found you by your link");
+  if (process.env.SHOTS) await e.screenshot({ path: `${process.env.SHOTS}/mail-link-opened.png` });
+  await e.getByRole("button", { name: "Send", exact: true }).click();
+  await e.locator(".msg", { hasText: "Found you by your link" }).waitFor();
+  await e.goto(`${INFORMATION}/#text-${textLink.split("/").at(-1)}`);
+  await e.getByLabel("Text message to Ben Member").fill("Hi Ben & all, 5 o'clock?");
+  assert.equal(await e.getByRole("link", { name: "Open in my texting app" }).getAttribute("href"), "sms:5550100200?&body=Hi%20Ben%20%26%20all%2C%205%20o'clock%3F");
+  await e.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await e.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "fits a phone");
+  if (process.env.SHOTS) await e.screenshot({ path: `${process.env.SHOTS}/text-link-phone.png` });
+  await b.setViewportSize({ width: 390, height: 844 });
+  await b.goto("https://home.capgov.workers.dev/#home");
+  await b.getByRole("button", { name: "Get new links" }).click();
+  await b.getByRole("button", { name: "Stop the old links?" }).click();
+  await b.getByText("These are your new links.").waitFor();
+  assert.ok(await b.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "fits a phone");
+  await e.goto(`${INFORMATION}/#news`);
+  await e.goto(`${INFORMATION}/#to-${mailLink.split("/").at(-1)}`);
+  await e.getByText("This link doesn't work with your card.").waitFor();
+  ok("a member's mail link and text link open a message to them, until they get new links");
   assert.deepEqual(errors, []);
 } catch (err) {
   failed = true;

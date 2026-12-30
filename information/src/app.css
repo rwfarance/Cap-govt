@@ -187,3 +187,5 @@ summary { min-height: 32px; cursor: pointer; font-weight: 600; font-size: 15px; 
 }
 .sr { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .sr:focus-visible + label { outline: 3px solid var(--focus); outline-offset: 2px; }
+.copy-row { display: flex; gap: 8px; }
+.copy-row input { flex: 1; min-width: 0; }

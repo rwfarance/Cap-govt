@@ -39,9 +39,22 @@ Bindings: `DB` (cap-home), `CARDS_DB` (cap-cards) and `CARDS` (the `cards` Worke
 
 Members write their contact details there (`contacts` in `cap-home`). Many members are under 18, so the details are private unless the member ticks **Let the Founders see this so they can contact me** (`contacts.shared`, `migrations/0006`). Details saved before there was a choice stay private until their owner ticks it.
 
-Only `Sso.sharedContacts` returns shared details, only to a site with `master`, and only for an admin's sign-in. Someone under 18 is left out unless the Founder asking is under 18 too; the master login counts as an adult. The Bureau of Information shows them on its Contacts page.
+The phone number is also shown to people with the member's text link, if they turned it on ("Contact links" below). Otherwise only `Sso.sharedContacts` returns shared details, only to a site with `master`, and only for an admin's sign-in. Someone under 18 is left out unless the Founder asking is under 18 too; the master login counts as an adult. The Bureau of Information shows them on its Contacts page.
 
 (An email the office sends stays in its Gmail, so it can see that address.) Clearing every box deletes the row. After a PIN reset the old details are no longer shown, and they are erased, like those of deleted cards, as members sign in.
+
+## Contact links
+
+Every approved member has two links to give out, shown with a Copy button on Home and in the Bureau's Mail (`contact_links` in `cap-home`, `migrations/0007`):
+
+- **Mail link**, `mail.capgov.workers.dev/to/<link>`: opens Mail with a message to them.
+- **Text link**, `mail.capgov.workers.dev/text/<link>`: the visitor types a message, and it opens in their own texting app, addressed to the member's phone. Off until the member ticks **Let people text my phone**, because it shows the number. Nothing is sent from the site.
+
+Both ask for a sign-in and an approved card, so a link that gets around shows nothing by itself. The two have different codes, so the mail link never leads to the number. **Get new links** ends the old ones, and so do a PIN reset and a deleted card. Removing the phone number turns the text link off.
+
+**Under 18.** The mail link follows the rule of Mail: an adult can't start a conversation with someone under 18, link or not, unless they are an official of the Department of Mail. The number of someone under 18 is shown only to members under 18, with no exception. A refused link gives the same answer as one that doesn't exist.
+
+`Sso.linkOwner` and `Sso.linkPhone` answer the Bureau, and `Sso.myLinks` gives it the member's own links.
 
 ## Emails
 

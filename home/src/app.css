@@ -11,3 +11,6 @@ input[type=email],input[type=tel]{width:100%;min-height:46px;padding:10px 12px;b
 .password { margin-top: 20px; }
 .password summary { cursor: pointer; font-weight: 600; padding: 10px 0; }
 .password form { display: grid; gap: 14px; max-width: 420px; margin-top: 12px; }
+.links { margin-top: 20px; display: grid; gap: 14px; }
+.links-body { display: grid; gap: 16px; max-width: 640px; }
+.links > .hint { color: var(--mute); }

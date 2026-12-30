@@ -5,7 +5,7 @@ News, the public documents of Government Records, a calendar, member mail, newsl
 - `src/worker.js`: the server. `src/seal.js`: encryption of messages and documents.
 - `src/app.js`, `src/app.css`, `src/index.html`: the page.
 - `src/preview.js`: a pretend server with sample content, only for `dist/preview.html`.
-- `mail/`: a second, tiny Worker at `mail.capgov.workers.dev` that opens the Department of Mail. (`mail.information.capgov.workers.dev` isn't possible: a workers.dev name can't contain a dot.)
+- `mail/`: a second, tiny Worker at `mail.capgov.workers.dev` that opens the Department of Mail and the links members give out. (`mail.information.capgov.workers.dev` isn't possible: a workers.dev name can't contain a dot.)
 
 ## Who can do what
 
@@ -34,6 +34,7 @@ Admins see how to contact the members who agreed to it on Home's Information tab
 
 ## Mail
 
+- **Links.** `#to-<link>` opens a conversation with the member who gave out the link, and `#text-<link>` a page to write them a text message. `mail/` turns the short addresses into these. Home makes the links and says whose they are (`../home/README.md`, "Contact links"), so deploy Home first, with its migration 0007, then this site, then `mail/`.
 - Members are found by name in the Cards database. Only the name and rank are shown.
 - **Under 18.** Adults can't find members under 18 or start a conversation with them, but can answer. Officials with the `mail` desk can write to anyone. The rule is `mayWriteToAll` in `src/worker.js`.
 - **Encryption.** Text, file names and files are stored encrypted (AES-256-GCM) with the secret `MAIL_KEY`. This isn't end-to-end encryption: whoever controls the Worker and its key can read messages. Names, times and file sizes aren't encrypted.

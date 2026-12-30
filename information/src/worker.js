@@ -11,7 +11,8 @@
 //   GET  /api/records?q=              -> the public documents of Government Records (anyone), the private ones too for the
 //                                        master login; POST /api/records/:id {private, seen} -> it makes one public or private
 //   GET  /api/chats, /api/chats/:id   -> the member's conversations
-//   POST /api/chats {to}              -> opens the conversation with that member
+//   POST /api/chats {to} or {link}    -> opens the conversation with that member, or with the owner of a mail link
+//   GET  /api/links, /api/links/:link -> the member's own links to give out; the name and number behind a text link
 //   POST /api/chats/:id/send (form: body, record, contact, file), /block, /report
 //   GET  /api/files/:id               -> a document from a conversation
 //   GET  /api/cards, /api/cards/:id/photo; POST /api/cards/:id/desks, /records, /admin -> every card and what its owner may do, for admins only
@@ -151,6 +152,15 @@ async function route(request, env) {
       return listChats(env, cardholder(await identify(request, env)));
     case "POST chats":
       return startChat(env, cardholder(await identify(request, env)), await body(request));
+    case "GET links":
+      cardholder(await identify(request, env));
+      return json({ links: await env.HOME.myLinks(SITE, cookieOf(request)) });
+    case "GET links/:id": {
+      cardholder(await identify(request, env));
+      const to = await env.HOME.linkPhone(SITE, cookieOf(request), id);
+      if (!to) throw new HttpError(404, DEAD_LINK);
+      return json({ to });
+    }
     case "GET chats/:id":
       return openChat(env, cardholder(await identify(request, env)), id);
     case "POST chats/:id/send":
@@ -417,6 +427,8 @@ async function people(env, who, q) {
 // ---------- conversations ----------
 
 const NOT_HERE = "That conversation isn't here.";
+/** One answer for every reason, so that a link never tells an adult that its owner is under 18. */
+const DEAD_LINK = "This link doesn't work with your card. Ask the person who gave it to you for a new one, or find them by name in Mail.";
 
 /** The conversation, if `who` is in it with the card's current PIN epoch: {id, me, them}. */
 async function chatFor(env, who, id) {
@@ -436,16 +448,20 @@ async function listChats(env, who) {
   return json({ chats: results });
 }
 
-/** Opens the conversation with a member, and starts it if there is none. */
+/** Opens the conversation with a member, and starts it if there is none. A link only says who: the same rules hold. */
 async function startChat(env, who, input) {
-  const to = String(input.to ?? "");
+  const linked = input.link !== undefined;
+  const missing = () => new HttpError(404, linked ? DEAD_LINK : "That member can't be found.");
+  const to = linked ? await env.HOME.linkOwner(String(input.link)) : String(input.to ?? "");
+  if (!to) throw missing();
+  if (linked && to === who.card_id) throw new HttpError(409, "This is your own link. Give it to someone else, and it will open a message to you.");
   const them = await env.CARDS_DB.prepare(`SELECT c.card_id, c.full_name, c.dob, p.epoch FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.card_id = ? AND ${REACHABLE}`).bind(to).first();
-  if (!them || to === who.card_id) throw new HttpError(404, "That member can't be found.");
+  if (!them || to === who.card_id) throw missing();
   const pair = [`${who.card_id}:${who.epoch}`, `${to}:${them.epoch}`].sort().join("|");
   const find = () => env.DB.prepare("SELECT id FROM chats WHERE pair = ?").bind(pair).first();
   const old = await find();
   if (old) return json(old);
-  if (them.dob > adultBorn() && !(await mayWriteToAll(env, who))) throw new HttpError(404, "That member can't be found.");
+  if (them.dob > adultBorn() && !(await mayWriteToAll(env, who))) throw missing();
   const id = newId(), now = Date.now();
   const party = (card, epoch, name) => env.DB.prepare("INSERT INTO parties (chat, card_id, epoch, name) SELECT id, ?, ?, ? FROM chats WHERE id = ?").bind(card, epoch, name, id);
   const [made] = await env.DB.batch([

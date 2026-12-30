@@ -1,4 +1,5 @@
-// The page. Views are named in the address: #news, #documents, #calendar, #cards, #contacts, #mail, #distribution, #chat-<id>, #report-<id>, #contact-<id>.
+// The page. Views are named in the address: #news, #documents, #calendar, #cards, #contacts, #mail, #distribution, #chat-<id>, #report-<id>, #contact-<id>,
+// and the links members give out: #to-<link>, #text-<link>.
 
 const HOME = "https://home.capgov.workers.dev/";
 const DEPT = { mail: "Department of Mail", distribution: "Department of Distribution of Information" };
@@ -455,13 +456,60 @@ async function mailPage(current, load) {
   if (!me.card) return [el("div", { class: "wrap page" }, head, await load())];
   if (current?.report) current = current.report;
   const main = await load?.();
-  const [{ chats }, reports] = await Promise.all([api("GET", "/api/chats"), can("mail") ? api("GET", "/api/reports") : null]);
+  const [{ chats }, reports, mine] = await Promise.all([api("GET", "/api/chats"), can("mail") ? api("GET", "/api/reports") : null, main ? null : api("GET", "/api/links").catch(() => null)]);
   if (current) await refreshMe();
-  return [el("div", { class: "wrap page" }, head, el("div", { class: `mailbox${current ? " open" : ""}` }, mailSide(chats, reports?.reports, current), main ??
+  return [el("div", { class: "wrap page" }, head, el("div", { class: `mailbox${current ? " open" : ""}` }, mailSide(chats, reports?.reports, current), main ?? el("div", { class: "stack" }, mine?.links && myLinks(mine.links),
     el("section", { class: "panel stack" }, el("h2", {}, "Write to a member"), el("p", {}, "Search for a name, then send a message, a document of your own or a public record from Government Records."),
-      el("p", { class: "note" }, "Messages and documents are stored encrypted. Officials can read a conversation only while someone in it has reported it. Never send anyone your PIN or password. If someone is in danger, call 911 or tell an adult you trust."))))];
+      el("p", { class: "note" }, "Messages and documents are stored encrypted. Officials can read a conversation only while someone in it has reported it. Never send anyone your PIN or password. If someone is in danger, call 911 or tell an adult you trust.")))))];
 }
 const mailView = () => mailPage();
+
+/** The member's own links, to copy. They are changed on Home. */
+function myLinks({ mail, text }) {
+  const status = el("p", { class: "small", role: "status" });
+  const row = (id, label, link) => {
+    const input = el("input", { type: "text", id, readonly: true, value: link, onfocus: () => input.select() });
+    const copy = el("button", { class: "btn", type: "button", "aria-label": `Copy ${label.toLowerCase()}`, onclick: async () => {
+      try {
+        await navigator.clipboard.writeText(link);
+        status.textContent = "Copied. Paste it in a message to anyone.";
+      } catch {
+        input.select();
+        status.textContent = "The link is selected. Copy it from there.";
+      }
+    } }, "Copy");
+    return el("div", { class: "field" }, el("label", { for: id }, label), el("div", { class: "copy-row" }, input, copy));
+  };
+  return el("section", { class: "panel stack", "aria-labelledby": "links-h" }, el("h2", { id: "links-h" }, "Links to reach you"), el("p", { class: "mute" }, "Copy a link and give it to someone. They sign in with their CAP card to use it."),
+    row("my-mail", "Mail link", mail), text && row("my-text", "Text link", text), status, el("a", { href: HOME }, text ? "Change your links on Home" : "Get a text link on Home"));
+}
+
+/** A mail link someone was given: opens the conversation with its owner. */
+async function toView(link) {
+  const blocked = gate("You can write to the person who gave you this link");
+  if (blocked) return [el("div", { class: "wrap page" }, pageHead(DEPT.mail, "Private messages between members."), blocked)];
+  const { id } = await api("POST", "/api/chats", { link });
+  history.replaceState(null, "", `#chat-${id}`); // so Back doesn't open the link again
+  const page = await chatView(id);
+  requestAnimationFrame(() => $("message-body")?.focus());
+  return page;
+}
+
+/** A text link: the visitor types a message, and it opens in their own texting app. Nothing is sent from here. */
+async function textView(link) {
+  const page = (...kids) => [el("div", { class: "wrap page" }, pageHead("Send a text message", "Type it here, and it opens in your own texting app."), ...kids)];
+  const blocked = gate("You can text the person who gave you this link");
+  if (blocked) return page(blocked);
+  const { to } = await api("GET", `/api/links/${link}`);
+  const number = to.phone.replace(/(?!^\+)\D/g, "");
+  const input = el("textarea", { id: "text-body", maxlength: 1000, oninput: () => draw() });
+  const go = el("a", { class: "btn primary" }, "Open in my texting app");
+  // "?&body=" is the one form that both iPhone and Android read.
+  const draw = () => go.setAttribute("href", `sms:${number}?&body=${encodeURIComponent(input.value.trim())}`);
+  draw();
+  return page(el("section", { class: "panel stack" }, el("div", { class: "field" }, el("label", { for: "text-body" }, `Text message to ${to.name}`), input), el("div", { class: "acts" }, go, el("a", { class: "btn", href: `#to-${link}` }, "Write in Mail instead")),
+    el("p", { class: "note" }, `On a computer without a texting app, text ${to.phone} from your phone. ${to.name} will see your phone number. Please keep theirs to yourself.`)));
+}
 
 const size = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`);
 const bubble = (m) => el("article", { class: `msg${m.mine ? " mine" : ""}` },
@@ -720,19 +768,19 @@ async function enterCards() {
 }
 const viewName = () => {
   const h = location.hash.slice(1);
-  return VIEWS[h] || /^(chat|report|contact)-[\w-]+$/.test(h) ? h : "news";
+  return VIEWS[h] || /^(chat|report|contact|to|text)-[\w-]+$/.test(h) ? h : "news";
 };
 
 async function show({ moved = false, trouble = "" } = {}) {
   const mine = ++turn;
   const name = viewName();
-  const [, kind, id] = /^(chat|report|contact)-(.+)$/.exec(name) ?? [];
+  const [, kind, id] = /^(chat|report|contact|to|text)-(.+)$/.exec(name) ?? [];
   const section = kind === "contact" ? "contacts" : kind ? "mail" : name;
   for (const a of document.querySelectorAll(".tabs a")) a.hash === `#${section}` ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   let nodes;
   try {
     await refreshMe();
-    nodes = await (kind === "chat" ? chatView(id) : kind === "contact" ? contactsView(id) : kind ? reportView(id) : VIEWS[name]());
+    nodes = await (kind === "to" ? toView(id) : kind === "text" ? textView(id) : kind === "chat" ? chatView(id) : kind === "contact" ? contactsView(id) : kind ? reportView(id) : VIEWS[name]());
   } catch (err) {
     nodes = [el("div", { class: "wrap page" }, el("h1", {}, "That didn't work"), el("p", {}, err.message), el("div", { class: "acts" }, el("button", { class: "btn primary", type: "button", onclick: () => show() }, "Try again"), el("a", { class: "btn", href: "#news" }, "Go to News")))];
   }
