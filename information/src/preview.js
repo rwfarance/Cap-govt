@@ -78,6 +78,8 @@
         if (!c) chats.push((c = { id: id(), to: v.to, name: people.find((p) => p.id === v.to).name, unread: 0, blocked: false, messages: [] }));
         return { id: c.id };
       }
+      case "GET links":
+        return { links: { mail: "https://mail.capgov.workers.dev/to/SampleLinkOnly00", text: "https://mail.capgov.workers.dev/text/SampleLinkOnly00" } };
       case "GET chats/:id":
         chat || fail(404, "That conversation isn't here.");
         chat.unread = 0;

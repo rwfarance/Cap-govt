@@ -481,3 +481,84 @@ test("Founders see the contact details members agreed to share, and pass them on
   await cards.prepare("UPDATE pins SET epoch = 'after-a-reset' WHERE card_id = ?").bind(who.ivy.id).run();
   assert.deepEqual(await listed("gus"), []);
 });
+
+test("a member's links reach only them, by the same rules as Mail, and the number only if they agree", async () => {
+  await signIn("lee", "4000000000121", "1990-01-01");
+  await signIn("max", "4000000000122", "1990-01-01");
+  await signIn("tia", "4000000000123", "2012-05-05");
+  await signIn("tom", "4000000000124", "2013-05-05");
+  await signIn("pat", "4000000000125", "1990-01-01", "pending");
+  const homeGet = async (as, path) => { const r = await mf.dispatchFetch(HOME + path, { headers: as ? { Cookie: who[as].home } : {} }); return { status: r.status, data: await r.json() }; };
+  const change = async (as, body) => { const r = await homePost("/api/me/links", body, who[as].home); return { status: r.status, data: await r.json() }; };
+  const links = async (as) => (await homeGet(as, "/api/me/links")).data.links;
+  const token = (url) => url.split("/").at(-1);
+  const phone = (as, link) => get(as, `/api/links/${link}`);
+
+  assert.equal((await homeGet(null, "/api/me/links")).status, 401);
+  assert.equal((await homeGet("pat", "/api/me/links")).status, 403);
+  const lee = await links("lee");
+  assert.match(lee.mail, /^https:\/\/mail\.capgov\.workers\.dev\/to\/[\w-]{16}$/);
+  assert.deepEqual(await links("lee"), lee, "the same links every time");
+  assert.deepEqual((await get("lee", "/api/links")).data.links, { mail: lee.mail, text: null });
+  const link = token(lee.mail), text = token(lee.text);
+
+  // The mail link opens the conversation that finding them by name opens.
+  assert.equal((await post(null, "/api/chats", { link })).status, 401);
+  assert.equal((await post("pat", "/api/chats", { link })).status, 403);
+  assert.equal((await post("lee", "/api/chats", { link })).status, 409);
+  assert.equal((await post("max", "/api/chats", { link: "x".repeat(16) })).status, 404);
+  assert.equal((await post("max", "/api/chats", { link: null })).status, 404);
+  const { id } = (await post("max", "/api/chats", { link })).data;
+  assert.equal(id, await chatWith("max", "lee"));
+  // An adult can't start with someone under 18, link or not, and isn't told why.
+  const tia = token((await links("tia")).mail), tiaText = token((await links("tia")).text);
+  const refused = await post("max", "/api/chats", { link: tia });
+  assert.deepEqual([refused.status, refused.data], [404, (await post("max", "/api/chats", { link: "x".repeat(16) })).data]);
+  assert.equal((await post("tom", "/api/chats", { link: tia })).status, 201);
+
+  // The text link: off until they have a number and agree.
+  assert.equal((await change("lee", { texts: true })).status, 400);
+  for (const as of ["lee", "tia"]) await homePost("/api/me/contact", { email: "", phone: "+1 (555) 010-0200", other: "" }, who[as].home);
+  assert.equal((await phone("max", text)).status, 404);
+  assert.equal((await change("lee", { texts: true })).data.links.texts, true);
+  assert.deepEqual((await phone("max", text)).data, { to: { name: "Test lee", phone: "+1 (555) 010-0200" } });
+  assert.ok((await get("lee", "/api/links")).data.links.text.endsWith(`/text/${text}`));
+  assert.equal((await phone("max", link)).status, 404, "the mail link doesn't give the number");
+  assert.equal((await post("max", "/api/chats", { link: text })).data.id, id, "the text link opens Mail too");
+  assert.equal((await phone(null, text)).status, 401);
+  assert.equal((await phone("pat", text)).status, 403);
+  await change("tia", { texts: true });
+  assert.equal((await phone("max", tiaText)).status, 404, "a number under 18 isn't shown to an adult");
+  assert.equal((await phone("tom", tiaText)).status, 200);
+  // Not even to an adult who handles reported mail, who may write to anyone.
+  await db.prepare("INSERT INTO staff (card_id, epoch, desks, added) VALUES (?, ?, 'mail', 0)").bind(who.max.id, who.max.epoch).run();
+  assert.equal((await post("max", "/api/chats", { link: tia })).status, 201);
+  assert.equal((await phone("max", tiaText)).status, 404);
+
+  await change("lee", { texts: false });
+  assert.equal((await phone("max", text)).status, 404);
+  await change("lee", { texts: true });
+  await homePost("/api/me/contact", { email: "lee@example.com", phone: "", other: "" }, who.lee.home);
+  await homePost("/api/me/contact", { email: "lee@example.com", phone: "555 010 0300", other: "" }, who.lee.home);
+  assert.equal((await phone("max", text)).status, 404, "a new number needs a new yes");
+
+  // New links, a PIN reset and a card that is no longer approved end the old ones.
+  const renewed = token((await change("lee", { renew: true })).data.links.mail);
+  assert.notEqual(renewed, link);
+  assert.equal((await post("max", "/api/chats", { link })).status, 404);
+  assert.equal((await post("max", "/api/chats", { link: renewed })).status, 200);
+  await cards.prepare("UPDATE cards SET status = 'rejected' WHERE card_id = ?").bind(who.lee.id).run();
+  assert.equal((await post("max", "/api/chats", { link: renewed })).status, 404);
+  await cards.prepare("UPDATE pins SET epoch = 'after-a-reset' WHERE card_id = ?").bind(who.tia.id).run();
+  assert.equal((await post("tom", "/api/chats", { link: tia })).status, 404);
+  assert.equal((await phone("tom", tiaText)).status, 404);
+});
+
+test("the short address opens Mail, and the links on it", async () => {
+  const { default: mail } = await import("../../information/mail/worker.js");
+  const to = (path) => mail.fetch(new Request(`https://mail.capgov.workers.dev${path}`)).headers.get("Location");
+  assert.equal(to("/"), `${INFORMATION}/#mail`);
+  assert.equal(to("/to/abcDEF123_-xyz00"), `${INFORMATION}/#to-abcDEF123_-xyz00`);
+  assert.equal(to("/text/abcDEF123_-xyz00/"), `${INFORMATION}/#text-abcDEF123_-xyz00`);
+  assert.equal(to("/to/no#way"), `${INFORMATION}/#mail`);
+});

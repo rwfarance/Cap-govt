@@ -4,6 +4,7 @@
 //   POST /api/logout                             -> ends the sign-in here and on every site it was carried to
 //   GET  /api/me, /api/me/photo                  -> the signed-in card, and the list of sites
 //   GET, POST /api/me/contact                  -> the member's own contact details; the Founders see them only if the member agrees
+//   GET, POST /api/me/links                    -> the links a member gives out so that others can write to them
 //   POST /api/me/confirm                      -> sends the member's confirmation email again
 //   POST /api/verify       {token}               -> signed in, with the link emailed to a new member
 //   POST /api/confirm-email {token}              -> confirms the email the link was sent to; no sign-in needed
@@ -160,6 +161,35 @@ export class Sso extends WorkerEntrypoint {
     };
   }
 
+  /** The links of the member signed in here: {mail, text}. `text` is null while they don't take texts. */
+  async myLinks(site, ref) {
+    const who = await this.check(site, ref);
+    if (who?.status !== "approved" || !who.pin_epoch) return null;
+    const { mail, text, texts, phone } = await readLinks(this.env, who);
+    return { mail, text: texts && phone ? text : null };
+  }
+
+  /** Whose mail or text link this is, as a card_id, or null if it was replaced or its owner's PIN was reset. It says nothing about
+   *  who may write to them: the site that asks keeps its own rule about members under 18. */
+  async linkOwner(token) {
+    return (await linkOwner(this.env, token))?.card_id ?? null;
+  }
+
+  /** The name and phone number behind a text link, for an approved member. Null unless its owner agreed to it.
+   *  The number of someone under 18 is given only to members under 18. */
+  async linkPhone(site, ref, token) {
+    const who = await this.check(site, ref);
+    const owner = who?.status === "approved" && who.pin_epoch ? await linkOwner(this.env, token) : null;
+    if (!owner?.texts || !owner.for_text) return null; // the mail link never gives the number
+    const row = await this.env.DB.prepare("SELECT phone FROM contacts WHERE card_id = ? AND epoch = ?").bind(owner.card_id, owner.epoch).first();
+    if (!row?.phone) return null;
+    if (owner.dob > adultBorn()) {
+      const me = await this.env.CARDS_DB.prepare("SELECT dob FROM cards WHERE card_id = ?").bind(who.card_id).first();
+      if (!me || me.dob <= adultBorn()) return null;
+    }
+    return { name: owner.name, phone: row.phone };
+  }
+
   /** Cards calls this for a new card: saves the email as the member's contact and emails them. A card made on the
    *  public page gets a link and a code that sign its maker in; one the master made (`pin` given) gets its starter PIN
    *  and a link that only confirms the address. Returns "sent", "limit" or "failed". */
@@ -196,6 +226,7 @@ export class Sso extends WorkerEntrypoint {
   async forget(card_id) {
     await this.env.DB.batch([
       this.env.DB.prepare("DELETE FROM contacts WHERE card_id = ?").bind(card_id),
+      this.env.DB.prepare("DELETE FROM contact_links WHERE card_id = ?").bind(card_id),
       this.env.DB.prepare("DELETE FROM emails_sent WHERE card_id = ?").bind(card_id),
     ]);
   }
@@ -253,6 +284,10 @@ async function route(request, env) {
       return json({ contact: await readContact(env, await member(request, env)) });
     case "POST /api/me/contact":
       return saveContact(env, await member(request, env), await body(request));
+    case "GET /api/me/links":
+      return json({ links: await readLinks(env, approved(await member(request, env))) });
+    case "POST /api/me/links":
+      return saveLinks(env, approved(await member(request, env)), await body(request));
     case "POST /api/me/confirm":
       return confirmAgain(env, await member(request, env));
     case "POST /api/verify":
@@ -487,8 +522,8 @@ async function makePass(env, s, input) {
 }
 
 // ---------- contact details ----------
-// Private to the member until they agree to share them with the Founders (`shared`). Then Sso.sharedContacts returns them,
-// and nothing else does. (The office can see the address of an email it sent in its Gmail.)
+// Private to the member until they agree to share them with the Founders (`shared`), which Sso.sharedContacts returns, or
+// to show the phone number to people with their text link (`contact_links.texts`), which Sso.linkPhone does. Nothing else does. (The office can see the address of an email it sent in its Gmail.)
 
 /** The day someone turning 18 today was born, in Arizona. */
 const adultBorn = () => {
@@ -520,6 +555,8 @@ async function saveContact(env, s, input) {
     const shared = input.share === undefined ? old.shared : input.share === true ? (old.shared ?? Date.now()) : null;
     await writeContact(env, s, { email, phone, other, shared });
   }
+  // Without a number the text link is off, and a number added later isn't shown until they agree again.
+  if (!phone) await env.DB.prepare("UPDATE contact_links SET texts = NULL WHERE card_id = ?").bind(s.card_id).run();
   const changed = email && email !== old.email;
   const emailed = changed ? await sendLink(env, s.card_id, email, confirmText) : undefined;
   return json({ contact: await readContact(env, s), emailed });
@@ -536,6 +573,45 @@ async function writeContact(env, s, { email, phone, other, shared = null }) {
   )
     .bind(s.card_id, s.pin_epoch, email, phone, other, Date.now(), shared)
     .run();
+}
+
+// ---------- contact links ----------
+// A member gives these out. Opening one needs a sign-in, so a link that gets around shows nothing by itself. The Bureau's
+// mail opens them, through Sso.linkOwner and Sso.linkPhone.
+
+const LINK_RE = /^[A-Za-z0-9_-]{16}$/;
+const linkToken = () => randomToken().slice(0, 16);
+const LINKS_URL = "https://mail.capgov.workers.dev";
+
+function approved(s) {
+  if (s.card.status !== "approved" || !s.pin_epoch) throw new HttpError(403, "Your links open once the Founder's office approves your card.");
+  return s;
+}
+
+/** The member's links, made the first time they are asked for or after a PIN reset. */
+async function readLinks(env, s) {
+  await env.DB.prepare(
+    `INSERT INTO contact_links (card_id, epoch, token, text_token, created) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (card_id) DO UPDATE SET epoch = excluded.epoch, token = excluded.token, text_token = excluded.text_token, texts = NULL, created = excluded.created WHERE contact_links.epoch != excluded.epoch`,
+  ).bind(s.card_id, s.pin_epoch, linkToken(), linkToken(), Date.now()).run();
+  const row = await env.DB.prepare("SELECT token, text_token, texts FROM contact_links WHERE card_id = ?").bind(s.card_id).first();
+  const { phone } = await readContact(env, s);
+  return { mail: `${LINKS_URL}/to/${row.token}`, text: `${LINKS_URL}/text/${row.text_token}`, texts: !!row.texts, phone: !!phone };
+}
+
+/** {texts} turns the text link on or off; {renew: true} replaces both links. */
+async function saveLinks(env, s, input) {
+  const now = await readLinks(env, s);
+  if (input.texts === true && !now.phone) throw new HttpError(400, "Add your phone number on the Information tab first.");
+  if (typeof input.texts === "boolean") await env.DB.prepare("UPDATE contact_links SET texts = ? WHERE card_id = ?").bind(input.texts ? Date.now() : null, s.card_id).run();
+  if (input.renew === true) await env.DB.prepare("UPDATE contact_links SET token = ?, text_token = ?, created = ? WHERE card_id = ?").bind(linkToken(), linkToken(), Date.now(), s.card_id).run();
+  return json({ links: await readLinks(env, s) });
+}
+
+async function linkOwner(env, token) {
+  const row = LINK_RE.test(token ?? "") ? await env.DB.prepare("SELECT card_id, epoch, texts, text_token = ?1 AS for_text FROM contact_links WHERE token = ?1 OR text_token = ?1").bind(token).first() : null;
+  const card = row && (await env.CARDS_DB.prepare("SELECT c.full_name AS name, c.dob FROM cards c JOIN pins p ON p.card_id = c.card_id WHERE c.card_id = ? AND p.epoch = ? AND c.status = 'approved' AND c.unverified = 0").bind(row.card_id, row.epoch).first());
+  return card ? { ...row, ...card } : null;
 }
 
 // ---------- emails ----------
